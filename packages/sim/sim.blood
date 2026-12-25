@@ -1,0 +1,5 @@
+namespace ecs.sim
+
+/// Placeholder marker for the `ecs.sim` package stub.
+@derive(Copy)
+pub struct SimStub {}

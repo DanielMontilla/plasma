@@ -1,0 +1,150 @@
+namespace ecs.entity
+
+/// Generational handle identifying a live or historical entity slot.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct EntityId {
+    pub index: u32
+    pub generation: u32
+}
+
+/// Constructs an `EntityId` from explicit slot `index` and `generation`.
+pub fn EntityId.new(index: u32, generation: u32) -> EntityId {
+    EntityId { index, generation }
+}
+
+/// Packs `id` into a `u64` with `generation` in the high 32 bits and `index` in the low 32 bits.
+pub fn EntityId.to_u64(id: EntityId) -> u64 {
+    (id.generation.to_u64() << 32) | id.index.to_u64()
+}
+
+/// Unpacks a `u64` produced by `EntityId.to_u64` back into an `EntityId`.
+pub fn EntityId.from_u64(raw: u64) -> EntityId {
+    let index: u32 = (raw & 0xFFFF_FFFF).to_u32()
+    let generation: u32 = (raw >> 32).to_u32()
+    EntityId { index, generation }
+}
+
+/// Errors raised by `EntityAllocator` operations.
+@derive(Copy, Eq, Show)
+pub enum EntityError {
+    /// The slot exists, but the entity is already dead or has a newer generation.
+    StaleGeneration
+    /// The entity's index is out of range of allocated slots.
+    InvalidIndex
+    /// No free slots remain and the slot table reached `max_slots`.
+    AllocatorExhausted
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Slot {
+    generation: u32
+    alive: bool
+}
+
+/// Generational entity allocator with free-list slot reuse.
+///
+/// Despawning bumps a slot's generation before returning it to the free list.
+/// When a slot reaches `max_generation`, it is retired permanently instead of
+/// wrapping around, guaranteeing a despawned `EntityId` never aliases a future
+/// live entity.
+@derive(Eq, Hash)
+pub struct EntityAllocator {
+    priv slots: Vec<Slot>
+    priv free_list: Vec<u32>
+    priv alive: u32
+    priv max_slots: u32
+    priv max_generation: u32
+}
+
+/// Creates an empty `EntityAllocator` with full `u32` slot and generation capacity.
+pub fn EntityAllocator.new() -> EntityAllocator
+    ensures { a => a.alive == 0 && a.slots.len() == 0 }
+{
+    EntityAllocator.with_limits(std.u32.MAX, std.u32.MAX)
+}
+
+/// Creates an empty `EntityAllocator` bounded to at most `max_slots` slots and `max_generation` bumps per slot.
+pub fn EntityAllocator.with_limits(max_slots: u32, max_generation: u32) -> EntityAllocator
+    ensures { a => a.alive == 0 && a.slots.len() == 0 && a.max_slots == max_slots && a.max_generation == max_generation }
+{
+    EntityAllocator {
+        slots: [],
+        free_list: [],
+        alive: 0,
+        max_slots,
+        max_generation,
+    }
+}
+
+/// Spawns a new live entity, reusing a freed slot when available.
+pub fn EntityAllocator.spawn(mut alloc: EntityAllocator) -> EntityId fails { EntityError }
+    requires alloc.alive <= alloc.slots.len() && alloc.slots.len() <= alloc.max_slots
+    ensures { id => id.index < alloc.slots.len() && alloc.alive <= alloc.slots.len() && alloc.alive > 0 }
+{
+    if !alloc.free_list.is_empty() {
+        let idx: u32 = alloc.free_list.pop() catch {
+            NotFound => fail .AllocatorExhausted
+        }
+        let slot: Slot = alloc.slots[idx]
+        alloc.slots[idx] = Slot { generation: slot.generation, alive: true }
+        alloc.alive += 1
+        return EntityId { index: idx, generation: slot.generation }
+    }
+    let len: u64 = alloc.slots.len()
+    if len >= alloc.max_slots {
+        fail .AllocatorExhausted
+    }
+    let idx: u32 = len.to_u32()
+    alloc.slots.push(Slot { generation: 0, alive: true })
+    alloc.alive += 1
+    EntityId { index: idx, generation: 0 }
+}
+
+/// Despawns a live entity, bumping its slot generation and recycling the slot unless retired.
+pub fn EntityAllocator.despawn(mut alloc: EntityAllocator, id: EntityId) fails { EntityError }
+    requires alloc.alive <= alloc.slots.len()
+    ensures { _ => alloc.alive <= alloc.slots.len() }
+{
+    if id.index >= alloc.slots.len() {
+        fail .InvalidIndex
+    }
+    let slot: Slot = alloc.slots[id.index]
+    if !slot.alive || slot.generation != id.generation {
+        fail .StaleGeneration
+    }
+    if slot.generation < alloc.max_generation {
+        let next_gen: u32 = slot.generation + 1
+        alloc.slots[id.index] = Slot { generation: next_gen, alive: false }
+        alloc.free_list.push(id.index)
+    } else {
+        alloc.slots[id.index] = Slot { generation: slot.generation, alive: false }
+    }
+    alloc.alive -= 1
+}
+
+/// Returns `true` if `id` refers to a currently live entity.
+pub fn EntityAllocator.is_alive(alloc: EntityAllocator, id: EntityId) -> bool
+    requires alloc.alive <= alloc.slots.len()
+{
+    if id.index >= alloc.slots.len() {
+        return false
+    }
+    let slot: Slot = alloc.slots[id.index]
+    slot.alive && slot.generation == id.generation
+}
+
+/// Returns the number of currently live entities.
+pub fn EntityAllocator.alive_count(alloc: EntityAllocator) -> u32
+    requires alloc.alive <= alloc.slots.len()
+    ensures { n => n <= alloc.slots.len() }
+{
+    alloc.alive
+}
+
+/// Returns the total number of slots allocated so far (live, free, or retired).
+pub fn EntityAllocator.slot_count(alloc: EntityAllocator) -> u32
+    requires alloc.slots.len() <= alloc.max_slots
+    ensures { n => n <= alloc.max_slots }
+{
+    alloc.slots.len().to_u32()
+}

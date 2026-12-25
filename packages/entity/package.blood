@@ -1,0 +1,8 @@
+/// `ecs.entity`: generational entity IDs and free-list slot allocator.
+Package {
+    name: "ecs.entity"
+    caps: []
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
+}

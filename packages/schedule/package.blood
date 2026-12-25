@@ -1,0 +1,9 @@
+/// `ecs.schedule`: explicit pipeline phases and deterministic scheduling (stub).
+Package {
+    name: "ecs.schedule"
+    caps: []
+    deps: [
+        Dep { name: "ecs.entity" }
+        Dep { name: "ecs.command" }
+    ]
+}

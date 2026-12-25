@@ -1,0 +1,4 @@
+/// Root workspace for the agentic-first ECS.
+Workspace {
+    members: ["packages/*"]
+}

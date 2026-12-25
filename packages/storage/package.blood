@@ -1,0 +1,8 @@
+/// `ecs.storage`: typed sparse-set component storage (stub).
+Package {
+    name: "ecs.storage"
+    caps: []
+    deps: [
+        Dep { name: "ecs.entity" }
+    ]
+}

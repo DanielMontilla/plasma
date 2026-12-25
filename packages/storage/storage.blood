@@ -1,0 +1,5 @@
+namespace ecs.storage
+
+/// Placeholder marker for the `ecs.storage` package stub.
+@derive(Copy)
+pub struct StorageStub {}

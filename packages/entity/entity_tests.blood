@@ -1,0 +1,290 @@
+namespace ecs.entity
+
+// --- Unit tests ---
+
+test "spawn and despawn lifecycle" {
+    let alloc: EntityAllocator = EntityAllocator.new()
+    assert alloc.alive_count() == 0
+    assert alloc.slot_count() == 0
+
+    let e0: EntityId = alloc.spawn()?
+    let e1: EntityId = alloc.spawn()?
+    assert e0 == EntityId.new(0, 0)
+    assert e1 == EntityId.new(1, 0)
+    assert e0 != e1
+    assert alloc.alive_count() == 2
+    assert alloc.slot_count() == 2
+    assert alloc.is_alive(e0)
+    assert alloc.is_alive(e1)
+
+    alloc.despawn(e0)?
+    assert alloc.alive_count() == 1
+    assert !alloc.is_alive(e0)
+    assert alloc.is_alive(e1)
+
+    alloc.despawn(e1)?
+    assert alloc.alive_count() == 0
+    assert !alloc.is_alive(e1)
+}
+
+test "slot reuse bumps generation and invalidates stale ids" {
+    let alloc: EntityAllocator = EntityAllocator.new()
+    let e0: EntityId = alloc.spawn()?
+    assert e0.index == 0 && e0.generation == 0
+
+    alloc.despawn(e0)?
+    assert !alloc.is_alive(e0)
+
+    let e0_reused: EntityId = alloc.spawn()?
+    assert e0_reused.index == 0
+    assert e0_reused.generation == 1
+    assert e0_reused != e0
+    assert alloc.slot_count() == 1
+    assert alloc.alive_count() == 1
+    assert alloc.is_alive(e0_reused)
+    assert !alloc.is_alive(e0)
+}
+
+test "double despawn and stale despawn fail with StaleGeneration" {
+    let alloc: EntityAllocator = EntityAllocator.new()
+    let e0: EntityId = alloc.spawn()?
+    alloc.despawn(e0)?
+
+    let double_res: Result<(), EntityError> = try alloc.despawn(e0)
+    assert double_res == .Err(.StaleGeneration)
+
+    let e0_next: EntityId = alloc.spawn()?
+    assert e0_next.index == 0 && e0_next.generation == 1
+
+    let stale_res: Result<(), EntityError> = try alloc.despawn(e0)
+    assert stale_res == .Err(.StaleGeneration)
+    assert alloc.is_alive(e0_next)
+}
+
+test "out-of-range index fails with InvalidIndex and is not alive" {
+    let alloc: EntityAllocator = EntityAllocator.new()
+    let bogus: EntityId = EntityId.new(42, 0)
+    assert !alloc.is_alive(bogus)
+
+    let res: Result<(), EntityError> = try alloc.despawn(bogus)
+    assert res == .Err(.InvalidIndex)
+}
+
+test "allocator exhaustion and generation retirement without overflow" {
+    let alloc: EntityAllocator = EntityAllocator.with_limits(1, 2)
+
+    let g0: EntityId = alloc.spawn()?
+    assert g0 == EntityId.new(0, 0)
+    assert (try alloc.spawn()) == .Err(.AllocatorExhausted)
+    alloc.despawn(g0)?
+
+    let g1: EntityId = alloc.spawn()?
+    assert g1 == EntityId.new(0, 1)
+    alloc.despawn(g1)?
+
+    let g2: EntityId = alloc.spawn()?
+    assert g2 == EntityId.new(0, 2)
+    alloc.despawn(g2)?
+
+    // Slot 0 reached max_generation (2) and was retired rather than wrapping back to 0.
+    assert !alloc.is_alive(g0)
+    assert !alloc.is_alive(g1)
+    assert !alloc.is_alive(g2)
+    assert alloc.alive_count() == 0
+    assert (try alloc.spawn()) == .Err(.AllocatorExhausted)
+}
+
+test "EntityId u64 pack and unpack round-trips" {
+    let id: EntityId = EntityId.new(0x1234_5678, 0x9ABC_DEF0)
+    let packed: u64 = id.to_u64()
+    assert EntityId.from_u64(packed) == id
+}
+
+// --- Property-based tests (`std.Tape`) ---
+
+priv fn run_oracle_sequence(mut t: std.Tape, max_slots: u32, max_gen: u32, max_ops: u64) -> bool {
+    let alloc: EntityAllocator = EntityAllocator.with_limits(max_slots, max_gen)
+    let oracle_live: Set<EntityId> = Set.new()
+    let oracle_dead: Set<EntityId> = Set.new()
+    let seen: Vec<EntityId> = []
+    let ops: u64 = t.uint_span(1, max_ops)
+
+    for _ in 0..ops {
+        let action: u64 = t.pick(3)
+        if action == 0 {
+            let res: Result<EntityId, EntityError> = try alloc.spawn()
+            match res {
+                .Ok(id) => {
+                    if oracle_live.contains(id) { return false }
+                    if oracle_dead.contains(id) { return false }
+                    let inserted: bool = oracle_live.insert(id)
+                    if !inserted { return false }
+                    seen.push(id)
+                    if !alloc.is_alive(id) { return false }
+                },
+                .Err(err) => {
+                    if err != .AllocatorExhausted { return false }
+                    if alloc.slot_count() != max_slots { return false }
+                },
+            }
+        } else if action == 1 && !seen.is_empty() {
+            let pick_idx: u64 = t.pick(seen.len())
+            let id: EntityId = seen[pick_idx]
+            let was_live: bool = oracle_live.contains(id)
+            let res: Result<(), EntityError> = try alloc.despawn(id)
+            if was_live {
+                if !(res is .Ok(_)) { return false }
+                let _ = oracle_live.remove(id)
+                let _ = oracle_dead.insert(id)
+                if alloc.is_alive(id) { return false }
+            } else {
+                if res != .Err(.StaleGeneration) { return false }
+            }
+        } else {
+            let bad_idx: u32 = max_slots + t.uint_span(0, 4).to_u32()
+            let bogus: EntityId = EntityId.new(bad_idx, 0)
+            if alloc.is_alive(bogus) { return false }
+            let res: Result<(), EntityError> = try alloc.despawn(bogus)
+            if res != .Err(.InvalidIndex) { return false }
+        }
+
+        if alloc.alive_count().to_u64() != oracle_live.len() { return false }
+        for live_id in oracle_live.items_view() {
+            if !alloc.is_alive(live_id) { return false }
+        }
+        for dead_id in oracle_dead.items_view() {
+            if alloc.is_alive(dead_id) { return false }
+        }
+    }
+    true
+}
+
+test "tape fuzz: spawn/despawn sequences match reference oracle" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    assert run_oracle_sequence(mut t, 8, 4, 48)
+}
+
+test "verify.property: 500 tape trials against reference oracle" {
+    verify.property(seed: 42, trials: 500) { mut t =>
+        run_oracle_sequence(mut t, 8, 4, 64)
+    }
+}
+
+// --- Bounded finite-state model check (`pkg/verify`) ---
+
+priv const MODEL_MAX_SLOTS: u32 = 3
+priv const MODEL_MAX_GEN: u32 = 2
+priv const MODEL_GEN_STRIDE: u32 = 3
+
+priv fn entity_bit(id: EntityId) -> u64 {
+    let shift: u64 = (id.index * MODEL_GEN_STRIDE + id.generation).to_u64()
+    1u64 << shift
+}
+
+@derive(Copy, Eq, Hash)
+priv enum AllocAction {
+    Spawn
+    DespawnSlot(u32)
+}
+
+@derive(Eq, Hash)
+priv struct AllocModelState {
+    alloc: EntityAllocator
+    despawned_mask: u64
+    alias_violated: bool
+}
+
+@derive(Copy)
+priv struct AllocModel {}
+
+impl verify.Named<AllocAction> for AllocModel {
+    fn action_name(_m: Self, a: AllocAction) -> str {
+        match a {
+            .Spawn => "spawn",
+            .DespawnSlot(i) => "despawn_${i}",
+        }
+    }
+}
+
+impl verify.Model<AllocModelState, AllocAction> for AllocModel {
+    fn init(_m: Self, mut out: Vec<AllocModelState>) {
+        out.push(AllocModelState {
+            alloc: EntityAllocator.with_limits(MODEL_MAX_SLOTS, MODEL_MAX_GEN),
+            despawned_mask: 0,
+            alias_violated: false,
+        })
+    }
+
+    fn actions(_m: Self, s: AllocModelState, mut out: Vec<AllocAction>) {
+        let probe: EntityAllocator = s.alloc.clone()
+        if (try probe.spawn()) is .Ok(_) {
+            out.push(.Spawn)
+        }
+        for i in 0..MODEL_MAX_SLOTS {
+            for g in 0..=MODEL_MAX_GEN {
+                let candidate: EntityId = EntityId.new(i, g)
+                if s.alloc.is_alive(candidate) {
+                    out.push(.DespawnSlot(i))
+                }
+            }
+        }
+    }
+
+    fn step(_m: Self, s: AllocModelState, a: AllocAction) -> Option<AllocModelState> {
+        let next_alloc: EntityAllocator = s.alloc.clone()
+        let next_mask: u64 = s.despawned_mask
+        let violated: bool = s.alias_violated
+        match a {
+            .Spawn => {
+                let .Ok(id) = (try next_alloc.spawn()) else { return .None }
+                let bit: u64 = entity_bit(id)
+                if (next_mask & bit) != 0 {
+                    violated = true
+                }
+                .Some(AllocModelState {
+                    alloc: next_alloc,
+                    despawned_mask: next_mask,
+                    alias_violated: violated,
+                })
+            },
+            .DespawnSlot(idx) => {
+                for g in 0..=MODEL_MAX_GEN {
+                    let candidate: EntityId = EntityId.new(idx, g)
+                    if next_alloc.is_alive(candidate) {
+                        let .Ok(_) = (try next_alloc.despawn(candidate)) else { return .None }
+                        next_mask = next_mask | entity_bit(candidate)
+                        return .Some(AllocModelState {
+                            alloc: next_alloc,
+                            despawned_mask: next_mask,
+                            alias_violated: violated,
+                        })
+                    }
+                }
+                .None
+            },
+        }
+    }
+
+    fn check(_m: Self, s: AllocModelState, mut broken: Vec<verify.FailureId>) {
+        if s.alias_violated {
+            broken.push(verify.FailureId.invariant("spawn", .Custom("despawned_id_aliased")))
+        }
+        for i in 0..MODEL_MAX_SLOTS {
+            for g in 0..=MODEL_MAX_GEN {
+                let candidate: EntityId = EntityId.new(i, g)
+                if (s.despawned_mask & entity_bit(candidate)) != 0 && s.alloc.is_alive(candidate) {
+                    broken.push(verify.FailureId.invariant("is_alive", .Custom("despawned_id_alive")))
+                }
+            }
+        }
+    }
+}
+
+test "verify.explore: bounded 3-slot model proves no despawned EntityId ever aliases" {
+    let sp = verify.spec<AllocModel, AllocModelState, AllocAction>(AllocModel {})
+    let explored = sp.try_explore(.{ name: "entity_allocator_3slots", deadlock: false })
+    explored.verdict.assert_proved()
+    assert explored.space.is_exhausted()
+    assert explored.space.states_len() == 351
+    assert explored.space.generated_edges() == 686
+}

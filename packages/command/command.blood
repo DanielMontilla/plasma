@@ -1,0 +1,5 @@
+namespace ecs.command
+
+/// Placeholder marker for the `ecs.command` package stub.
+@derive(Copy)
+pub struct CommandStub {}

@@ -1,0 +1,8 @@
+/// `ecs.command`: deterministic deferred command buffers (stub).
+Package {
+    name: "ecs.command"
+    caps: []
+    deps: [
+        Dep { name: "ecs.entity" }
+    ]
+}

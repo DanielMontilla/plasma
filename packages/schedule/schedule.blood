@@ -1,0 +1,5 @@
+namespace ecs.schedule
+
+/// Placeholder marker for the `ecs.schedule` package stub.
+@derive(Copy)
+pub struct ScheduleStub {}

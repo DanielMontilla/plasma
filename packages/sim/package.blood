@@ -1,0 +1,11 @@
+/// `ecs.sim`: simulation harness tying entity, storage, command, and schedule together (stub).
+Package {
+    name: "ecs.sim"
+    caps: []
+    deps: [
+        Dep { name: "ecs.entity" }
+        Dep { name: "ecs.storage" }
+        Dep { name: "ecs.command" }
+        Dep { name: "ecs.schedule" }
+    ]
+}
