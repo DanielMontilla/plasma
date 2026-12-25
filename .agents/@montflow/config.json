@@ -1,0 +1,19 @@
+{
+  "$schema": "../../node_modules/@montflow/cli/config.schema.json",
+  "traits": {
+    "pack": {
+      "coding": true,
+      "effect": false
+    }
+  },
+  "mode": {
+    "workspace": {
+      "workspace": {
+        "preset": "herdr-app"
+      },
+      "issue": {
+        "preset": "github"
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "devDependencies": {
+    "@montflow/cli": "1.1.1",
+    "@montflow/mode": "^1.1.1",
+    "@montflow/playbooks": "^1.1.1",
+    "@montflow/principles": "^1.1.1",
+    "@montflow/profiles": "^1.1.1",
+    "@montflow/prompts": "^1.1.1",
+    "@montflow/references": "^1.1.1",
+    "@montflow/skills": "^1.1.1",
+    "@montflow/traits": "^1.1.1",
+    "@montflow/wiki": "^1.1.1",
+    "@montflow/worktree": "^1.1.1"
+  },
+  "scripts": {
+    "postinstall": "mf worktree snatch"
+  }
+}
