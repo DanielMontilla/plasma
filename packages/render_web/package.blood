@@ -1,0 +1,9 @@
+/// `ecs.render.web`: pure browser render export layout and numeric input translation over `ecs.render.grid` and `ecs.kbm`.
+Package {
+    name: "ecs.render.web"
+    caps: []
+    deps: [
+        Dep { name: "ecs.render.grid" }
+        Dep { name: "ecs.kbm" }
+    ]
+}
