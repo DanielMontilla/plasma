@@ -148,51 +148,101 @@ pub fn run_controlled(
     executed_ticks
 }
 
-// --- Effectful Clock Boundary (`needs { std.sys.Clock }`) ---
+// --- Pure Integer-Nanosecond Fixed-Timestep Accumulator (`needs {}`) ---
 
-/// Host-clock accumulator bridging monotonic wall time to pure fixed-timestep ticks.
+/// Number of nanoseconds in one second.
+pub const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000
+
+/// Pure integer-nanosecond fixed-timestep accumulator bridging monotonic timestamps
+/// to deterministic simulation ticks without floating-point drift.
 @derive(Copy, Eq, Show)
-pub struct ClockAccumulator {
+pub struct FixedStepAccumulator {
     pub last_timestamp_nanoseconds: u64
-    pub accumulated_delta_seconds: f64
-    pub max_ticks_per_frame: u64
+    pub accumulated_nanoseconds: u64
+    pub max_ticks_per_step: u64
 }
 
-/// Captures the initial monotonic timestamp from `std.sys.Clock`.
-pub fn ClockAccumulator.start(max_ticks_per_frame: u64) -> ClockAccumulator needs { std.sys.Clock }
-    requires max_ticks_per_frame > 0
+/// Constructs a `FixedStepAccumulator` anchored at `now_nanoseconds` with a cap of
+/// `max_ticks_per_step` ticks executed per step call.
+pub fn FixedStepAccumulator.new(
+    now_nanoseconds: u64,
+    max_ticks_per_step: u64,
+) -> FixedStepAccumulator needs {}
+    requires max_ticks_per_step > 0
+    ensures { accumulator =>
+        accumulator.last_timestamp_nanoseconds == now_nanoseconds
+            && accumulator.accumulated_nanoseconds == 0
+            && accumulator.max_ticks_per_step == max_ticks_per_step
+    }
 {
-    ClockAccumulator {
-        last_timestamp_nanoseconds: std.sys.Clock.now(),
-        accumulated_delta_seconds: 0.0,
-        max_ticks_per_frame,
+    FixedStepAccumulator {
+        last_timestamp_nanoseconds: now_nanoseconds,
+        accumulated_nanoseconds: 0,
+        max_ticks_per_step,
     }
 }
 
-/// Samples `std.sys.Clock`, accumulates elapsed seconds, and executes up to
-/// `accumulator.max_ticks_per_frame` pure fixed-timestep ticks. Returns the ticks run in this frame.
-pub fn step_fixed_updates(
-    mut accumulator: ClockAccumulator,
-    mut state: TickState,
-    step: (Phase, TickState) -> () fails E,
-) -> u64 needs { std.sys.Clock } fails E
-    requires state.fixed_delta_seconds > 0.0 && accumulator.max_ticks_per_frame > 0
-    ensures { executed_ticks => executed_ticks <= accumulator.max_ticks_per_frame }
+/// Returns the remaining nanoseconds until the next fixed tick of duration
+/// `tick_interval_nanoseconds` is due, or `0` when at least one tick is ready to execute.
+pub fn FixedStepAccumulator.nanoseconds_until_next_tick(
+    accumulator: FixedStepAccumulator,
+    tick_interval_nanoseconds: u64,
+) -> u64 needs {}
+    requires tick_interval_nanoseconds > 0
+    ensures { remaining_nanoseconds => remaining_nanoseconds <= tick_interval_nanoseconds }
 {
-    let now_nanoseconds: u64 = std.sys.Clock.now()
+    if accumulator.accumulated_nanoseconds >= tick_interval_nanoseconds {
+        0
+    } else {
+        tick_interval_nanoseconds - accumulator.accumulated_nanoseconds
+    }
+}
+
+/// Advances `accumulator` to `now_nanoseconds` in integer nanoseconds and executes up to
+/// `accumulator.max_ticks_per_step` fixed-timestep ticks of duration `tick_interval_nanoseconds`.
+///
+/// When the backlog exceeds `accumulator.max_ticks_per_step` ticks (spiral-of-death protection),
+/// excess accumulated nanoseconds are dropped cleanly so the simulation does not permanently lag
+/// behind real time. Returns the number of ticks executed in this step.
+pub fn step_fixed_updates(
+    mut accumulator: FixedStepAccumulator,
+    mut state: TickState,
+    now_nanoseconds: u64,
+    tick_interval_nanoseconds: u64,
+    step: (Phase, TickState) -> () fails E,
+) -> u64 needs {} fails E
+    requires state.fixed_delta_seconds > 0.0
+        && tick_interval_nanoseconds > 0
+        && accumulator.max_ticks_per_step > 0
+    ensures { executed_ticks =>
+        executed_ticks <= accumulator.max_ticks_per_step
+            && accumulator.accumulated_nanoseconds < tick_interval_nanoseconds
+    }
+{
     let delta_nanoseconds: u64 = if now_nanoseconds >= accumulator.last_timestamp_nanoseconds {
         now_nanoseconds - accumulator.last_timestamp_nanoseconds
     } else {
         0
     }
     accumulator.last_timestamp_nanoseconds = now_nanoseconds
-    accumulator.accumulated_delta_seconds += delta_nanoseconds.to_f64() / 1_000_000_000.0
+
+    let headroom_nanoseconds: u64 = std.u64.MAX - accumulator.accumulated_nanoseconds
+    if delta_nanoseconds > headroom_nanoseconds {
+        accumulator.accumulated_nanoseconds = std.u64.MAX
+    } else {
+        accumulator.accumulated_nanoseconds += delta_nanoseconds
+    }
 
     let executed_ticks: u64 = 0
-    while accumulator.accumulated_delta_seconds >= state.fixed_delta_seconds && executed_ticks < accumulator.max_ticks_per_frame {
+    while accumulator.accumulated_nanoseconds >= tick_interval_nanoseconds && executed_ticks < accumulator.max_ticks_per_step {
         run_tick(mut state, step)?
-        accumulator.accumulated_delta_seconds -= state.fixed_delta_seconds
+        accumulator.accumulated_nanoseconds -= tick_interval_nanoseconds
         executed_ticks += 1
     }
+
+    if executed_ticks == accumulator.max_ticks_per_step && accumulator.accumulated_nanoseconds >= tick_interval_nanoseconds {
+        accumulator.accumulated_nanoseconds = 0
+    }
+
     executed_ticks
 }

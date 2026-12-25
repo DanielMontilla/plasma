@@ -79,46 +79,136 @@ test "run_controlled finishes Flush phase of stopping tick before exiting" {
     assert flushed_ticks[2] == 2
 }
 
-test "effectful ClockAccumulator drives pure fixed-timestep ticks deterministically" {
-    provide { std.sys.Clock.Test } {
-        std.sys.Clock.Test.reset()
-        let accumulator: ClockAccumulator = ClockAccumulator.start(4)
-        let state: TickState = TickState.new(0.25)
-        let flush_count: u64 = 0
+test "pure FixedStepAccumulator accumulates integer nanoseconds without Clock capability" {
+    let tick_interval_nanoseconds: u64 = 250_000_000
+    let start_nanoseconds: u64 = 1_000_000_000
+    let accumulator: FixedStepAccumulator = FixedStepAccumulator.new(start_nanoseconds, 4)
+    let state: TickState = TickState.new(0.25)
+    let flush_count: u64 = 0
 
-        // Advance test clock by 0.6s -> 2 full 0.25s ticks, 0.1s remainder.
-        std.sys.Clock.Test.advance(std.time.millis(600))
-        let first_frame_ticks: u64 = step_fixed_updates(mut accumulator, mut state) { phase, _tick_state =>
-            if phase is .Flush {
-                flush_count += 1
-            }
-        }
-        assert first_frame_ticks == 2
-        assert state.tick == 2
-        assert state.elapsed_seconds == 0.5
-        assert flush_count == 2
+    assert accumulator.nanoseconds_until_next_tick(tick_interval_nanoseconds) == 250_000_000
 
-        // Advance another 0.4s -> 0.5s accumulated -> 2 more ticks.
-        std.sys.Clock.Test.advance(std.time.millis(400))
-        let second_frame_ticks: u64 = step_fixed_updates(mut accumulator, mut state) { phase, _tick_state =>
-            if phase is .Flush {
-                flush_count += 1
-            }
+    // Advance by 600ms -> 2 full 250ms ticks, 100ms remainder (150ms until next tick).
+    let first_step_ticks: u64 = step_fixed_updates(
+        mut accumulator,
+        mut state,
+        start_nanoseconds + 600_000_000,
+        tick_interval_nanoseconds,
+    ) { phase, _tick_state =>
+        if phase is .Flush {
+            flush_count += 1
         }
-        assert second_frame_ticks == 2
-        assert state.tick == 4
-        assert state.elapsed_seconds == 1.0
-        assert flush_count == 4
-
-        // Huge jump clamps to max_ticks_per_frame (4).
-        std.sys.Clock.Test.advance(std.time.seconds(10))
-        let third_frame_ticks: u64 = step_fixed_updates(mut accumulator, mut state) { phase, _tick_state =>
-            if phase is .Flush {
-                flush_count += 1
-            }
-        }
-        assert third_frame_ticks == 4
-        assert state.tick == 8
-        assert flush_count == 8
     }
+    assert first_step_ticks == 2
+    assert state.tick == 2
+    assert state.elapsed_seconds == 0.5
+    assert flush_count == 2
+    assert accumulator.accumulated_nanoseconds == 100_000_000
+    assert accumulator.nanoseconds_until_next_tick(tick_interval_nanoseconds) == 150_000_000
+
+    // Advance by another 400ms -> 500ms accumulated -> 2 more ticks, 0ns remainder.
+    let second_step_ticks: u64 = step_fixed_updates(
+        mut accumulator,
+        mut state,
+        start_nanoseconds + 1_000_000_000,
+        tick_interval_nanoseconds,
+    ) { phase, _tick_state =>
+        if phase is .Flush {
+            flush_count += 1
+        }
+    }
+    assert second_step_ticks == 2
+    assert state.tick == 4
+    assert state.elapsed_seconds == 1.0
+    assert flush_count == 4
+    assert accumulator.accumulated_nanoseconds == 0
+    assert accumulator.nanoseconds_until_next_tick(tick_interval_nanoseconds) == 250_000_000
+
+    // Backward timestamp does not underflow or execute spurious ticks.
+    let backward_step_ticks: u64 = step_fixed_updates(
+        mut accumulator,
+        mut state,
+        start_nanoseconds + 500_000_000,
+        tick_interval_nanoseconds,
+    ) { phase, _tick_state =>
+        if phase is .Flush {
+            flush_count += 1
+        }
+    }
+    assert backward_step_ticks == 0
+    assert state.tick == 4
+    assert accumulator.accumulated_nanoseconds == 0
+    assert accumulator.last_timestamp_nanoseconds == start_nanoseconds + 500_000_000
+}
+
+test "FixedStepAccumulator clamps spiral-of-death backlog and preserves exact cap remainder" {
+    let tick_interval_nanoseconds: u64 = 250_000_000
+    let accumulator: FixedStepAccumulator = FixedStepAccumulator.new(0, 4)
+    let state: TickState = TickState.new(0.25)
+    let flush_count: u64 = 0
+
+    // Exactly 4 ticks + 50ms sub-tick remainder does NOT trigger spiral-of-death drop.
+    let exact_cap_ticks: u64 = step_fixed_updates(
+        mut accumulator,
+        mut state,
+        1_050_000_000,
+        tick_interval_nanoseconds,
+    ) { phase, _tick_state =>
+        if phase is .Flush {
+            flush_count += 1
+        }
+    }
+    assert exact_cap_ticks == 4
+    assert state.tick == 4
+    assert accumulator.accumulated_nanoseconds == 50_000_000
+    assert accumulator.nanoseconds_until_next_tick(tick_interval_nanoseconds) == 200_000_000
+
+    // Huge 10s jump exceeds max_ticks_per_step (4) -> runs 4 ticks and drops excess backlog to 0.
+    let clamped_ticks: u64 = step_fixed_updates(
+        mut accumulator,
+        mut state,
+        11_050_000_000,
+        tick_interval_nanoseconds,
+    ) { phase, _tick_state =>
+        if phase is .Flush {
+            flush_count += 1
+        }
+    }
+    assert clamped_ticks == 4
+    assert state.tick == 8
+    assert flush_count == 8
+    assert accumulator.accumulated_nanoseconds == 0
+    assert accumulator.nanoseconds_until_next_tick(tick_interval_nanoseconds) == tick_interval_nanoseconds
+
+    // Subsequent 100ms step does not lag behind real time: 0 ticks executed, 150ms remaining.
+    let post_clamp_ticks: u64 = step_fixed_updates(
+        mut accumulator,
+        mut state,
+        11_150_000_000,
+        tick_interval_nanoseconds,
+    ) { phase, _tick_state =>
+        if phase is .Flush {
+            flush_count += 1
+        }
+    }
+    assert post_clamp_ticks == 0
+    assert state.tick == 8
+    assert accumulator.accumulated_nanoseconds == 100_000_000
+    assert accumulator.nanoseconds_until_next_tick(tick_interval_nanoseconds) == 150_000_000
+}
+
+test "nanoseconds_until_next_tick returns zero when a tick is ready and exact remainder otherwise" {
+    let tick_interval_nanoseconds: u64 = 1_000_000_000
+    let accumulator: FixedStepAccumulator = FixedStepAccumulator.new(0, 2)
+
+    assert accumulator.nanoseconds_until_next_tick(tick_interval_nanoseconds) == 1_000_000_000
+
+    accumulator.accumulated_nanoseconds = 400_000_000
+    assert accumulator.nanoseconds_until_next_tick(tick_interval_nanoseconds) == 600_000_000
+
+    accumulator.accumulated_nanoseconds = 1_000_000_000
+    assert accumulator.nanoseconds_until_next_tick(tick_interval_nanoseconds) == 0
+
+    accumulator.accumulated_nanoseconds = 2_500_000_000
+    assert accumulator.nanoseconds_until_next_tick(tick_interval_nanoseconds) == 0
 }

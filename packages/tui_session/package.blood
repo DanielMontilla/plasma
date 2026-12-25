@@ -1,0 +1,6 @@
+/// `tui.session`: scoped terminal raw-mode, signal-watcher, and pull-based event polling session.
+Package {
+    name: "tui.session"
+    caps: []
+    deps: []
+}
