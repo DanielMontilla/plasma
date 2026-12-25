@@ -1,0 +1,379 @@
+namespace ecs.render.grid
+
+// --- Render Components & Pure Color ---
+
+/// 2D integer grid coordinate component in FrameBuffer cell space.
+@derive(Copy, Eq, Hash, Show)
+pub struct GridPos {
+    pub x: i32
+    pub y: i32
+}
+
+/// Constructs a `GridPos` at `(x, y)`.
+pub fn GridPos.new(x: i32, y: i32) -> GridPos needs {} {
+    GridPos { x, y }
+}
+
+/// Target-agnostic color representation for 2D grid cells.
+@derive(Copy, Eq, Hash, Show)
+pub enum Color {
+    Default
+    Black
+    Red
+    Green
+    Yellow
+    Blue
+    Magenta
+    Cyan
+    White
+    BrightBlack
+    BrightRed
+    BrightGreen
+    BrightYellow
+    BrightBlue
+    BrightMagenta
+    BrightCyan
+    BrightWhite
+    Rgb { r: u8, g: u8, b: u8 }
+}
+
+/// Styled character cell component rendered at an entity's `GridPos`.
+@derive(Copy, Eq, Hash, Show)
+pub struct Glyph {
+    pub ch: std.text.Char
+    pub fg: Color
+    pub bg: Color
+}
+
+/// Constructs a `Glyph` with character `ch`, foreground `fg`, and background `bg`.
+pub fn Glyph.new(ch: std.text.Char, fg: Color, bg: Color) -> Glyph needs {} {
+    Glyph { ch, fg, bg }
+}
+
+/// Returns a blank space cell with default foreground and background colors.
+pub fn Glyph.blank() -> Glyph needs {} {
+    Glyph { ch: std.text.Char(' '), fg: .Default, bg: .Default }
+}
+
+/// Viewport mapping logical entity `GridPos` coordinates into scaled `cell_width x cell_height`
+/// character blocks anchored at `(origin_x, origin_y)` inside a `FrameBuffer`.
+@derive(Copy, Eq, Hash, Show)
+pub struct GridViewport {
+    pub origin_x: i32
+    pub origin_y: i32
+    pub cell_width: i32
+    pub cell_height: i32
+}
+
+/// Constructs a `GridViewport` with explicit origin and per-cell character dimensions.
+pub fn GridViewport.new(
+    origin_x: i32,
+    origin_y: i32,
+    cell_width: i32,
+    cell_height: i32,
+) -> GridViewport needs {} {
+    GridViewport {
+        origin_x,
+        origin_y,
+        cell_width: if cell_width > 0 { cell_width } else { 1 },
+        cell_height: if cell_height > 0 { cell_height } else { 1 },
+    }
+}
+
+/// Returns the default 1:1 viewport at `(0, 0)`.
+pub fn GridViewport.identity() -> GridViewport needs {} {
+    GridViewport { origin_x: 0, origin_y: 0, cell_width: 1, cell_height: 1 }
+}
+
+// --- Pure 2D Cell FrameBuffer (`needs {}`) ---
+
+/// Fixed-size 2D grid of styled cells composed purely in memory before target presentation.
+@derive(Eq)
+pub struct FrameBuffer {
+    priv width: u32
+    priv height: u32
+    priv cells: Vec<Glyph>
+}
+
+/// Allocates a `width x height` `FrameBuffer` filled with blank cells.
+pub fn FrameBuffer.new(width: u32, height: u32) -> FrameBuffer needs {}
+    ensures { fb => fb.cells.len() == width.to_u64() * height.to_u64() }
+{
+    let total: u64 = width.to_u64() * height.to_u64()
+    FrameBuffer {
+        width,
+        height,
+        cells: Vec.filled(total, Glyph.blank()),
+    }
+}
+
+/// Returns the width of `fb` in columns.
+pub fn FrameBuffer.width(fb: FrameBuffer) -> u32 needs {} {
+    fb.width
+}
+
+/// Returns the height of `fb` in rows.
+pub fn FrameBuffer.height(fb: FrameBuffer) -> u32 needs {} {
+    fb.height
+}
+
+/// Resizes `fb` to `width x height` and resets all cells to blank.
+pub fn FrameBuffer.resize(mut fb: FrameBuffer, width: u32, height: u32) needs {}
+    ensures { _ => fb.cells.len() == width.to_u64() * height.to_u64() }
+{
+    let total: u64 = width.to_u64() * height.to_u64()
+    fb.width = width
+    fb.height = height
+    fb.cells = Vec.filled(total, Glyph.blank())
+}
+
+/// Returns `true` when `(x, y)` lies within `[0, width) x [0, height)`.
+pub fn FrameBuffer.in_bounds(fb: FrameBuffer, x: i32, y: i32) -> bool needs {} {
+    x >= 0 && y >= 0 && x.to_u32() < fb.width && y.to_u32() < fb.height
+}
+
+/// Resets every cell in `fb` to `fill` without reallocating.
+pub fn FrameBuffer.clear_with(mut fb: FrameBuffer, fill: Glyph) needs {}
+    requires fb.cells.len() == fb.width.to_u64() * fb.height.to_u64()
+    ensures { _ => fb.cells.len() == fb.width.to_u64() * fb.height.to_u64() }
+{
+    let count: u64 = fb.cells.len()
+    for i in 0..count {
+        fb.cells[i] = fill
+    }
+}
+
+/// Resets every cell in `fb` to `Glyph.blank()` without reallocating.
+pub fn FrameBuffer.clear(mut fb: FrameBuffer) needs {}
+    requires fb.cells.len() == fb.width.to_u64() * fb.height.to_u64()
+    ensures { _ => fb.cells.len() == fb.width.to_u64() * fb.height.to_u64() }
+{
+    fb.clear_with(Glyph.blank())
+}
+
+/// Writes `glyph` at `(x, y)` if in bounds; out-of-bounds writes are silently clipped.
+pub fn FrameBuffer.set(mut fb: FrameBuffer, x: i32, y: i32, glyph: Glyph) needs {}
+    requires fb.cells.len() == fb.width.to_u64() * fb.height.to_u64()
+    ensures { _ => fb.cells.len() == fb.width.to_u64() * fb.height.to_u64() }
+{
+    if fb.in_bounds(x, y) {
+        let index: u64 = y.to_u64() * fb.width.to_u64() + x.to_u64()
+        fb.cells[index] = glyph
+    }
+}
+
+/// Returns the `Glyph` at `(x, y)`, or `.None` if out of bounds.
+pub fn FrameBuffer.get(fb: FrameBuffer, x: i32, y: i32) -> Option<Glyph> needs {}
+    requires fb.cells.len() == fb.width.to_u64() * fb.height.to_u64()
+{
+    if fb.in_bounds(x, y) {
+        let index: u64 = y.to_u64() * fb.width.to_u64() + x.to_u64()
+        .Some(fb.cells[index])
+    } else {
+        .None
+    }
+}
+
+/// Fills the rectangle `[x, x + width) x [y, y + height)` with `glyph`, clipped to `fb`.
+pub fn FrameBuffer.fill_rect(
+    mut fb: FrameBuffer,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    glyph: Glyph,
+) needs {}
+    requires fb.cells.len() == fb.width.to_u64() * fb.height.to_u64()
+    ensures { _ => fb.cells.len() == fb.width.to_u64() * fb.height.to_u64() }
+{
+    if width <= 0 || height <= 0 {
+        return
+    }
+    let row: i32 = y
+    while row < y + height {
+        let col: i32 = x
+        while col < x + width {
+            fb.set(col, row, glyph)
+            col += 1
+        }
+        row += 1
+    }
+}
+
+/// Draws a horizontal line of `len` cells starting at `(x, y)` using `ch`.
+pub fn FrameBuffer.draw_hline(
+    mut fb: FrameBuffer,
+    x: i32,
+    y: i32,
+    len: i32,
+    ch: std.text.Char,
+    fg: Color,
+    bg: Color,
+) needs {}
+    requires fb.cells.len() == fb.width.to_u64() * fb.height.to_u64()
+    ensures { _ => fb.cells.len() == fb.width.to_u64() * fb.height.to_u64() }
+{
+    if len <= 0 {
+        return
+    }
+    let glyph: Glyph = Glyph.new(ch, fg, bg)
+    let col: i32 = x
+    while col < x + len {
+        fb.set(col, y, glyph)
+        col += 1
+    }
+}
+
+/// Draws a vertical line of `len` cells starting at `(x, y)` using `ch`.
+pub fn FrameBuffer.draw_vline(
+    mut fb: FrameBuffer,
+    x: i32,
+    y: i32,
+    len: i32,
+    ch: std.text.Char,
+    fg: Color,
+    bg: Color,
+) needs {}
+    requires fb.cells.len() == fb.width.to_u64() * fb.height.to_u64()
+    ensures { _ => fb.cells.len() == fb.width.to_u64() * fb.height.to_u64() }
+{
+    if len <= 0 {
+        return
+    }
+    let glyph: Glyph = Glyph.new(ch, fg, bg)
+    let row: i32 = y
+    while row < y + len {
+        fb.set(x, row, glyph)
+        row += 1
+    }
+}
+
+/// Draws a single-line box border covering `[x, x + width) x [y, y + height)`, clipped to `fb`.
+pub fn FrameBuffer.draw_border(
+    mut fb: FrameBuffer,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    fg: Color,
+    bg: Color,
+) needs {}
+    requires fb.cells.len() == fb.width.to_u64() * fb.height.to_u64()
+    ensures { _ => fb.cells.len() == fb.width.to_u64() * fb.height.to_u64() }
+{
+    if width < 2 || height < 2 {
+        return
+    }
+    let right: i32 = x + width - 1
+    let bottom: i32 = y + height - 1
+
+    fb.set(x, y, Glyph.new(std.text.Char('┌'), fg, bg))
+    fb.set(right, y, Glyph.new(std.text.Char('┐'), fg, bg))
+    fb.set(x, bottom, Glyph.new(std.text.Char('└'), fg, bg))
+    fb.set(right, bottom, Glyph.new(std.text.Char('┘'), fg, bg))
+
+    let horiz: Glyph = Glyph.new(std.text.Char('─'), fg, bg)
+    let col: i32 = x + 1
+    while col < right {
+        fb.set(col, y, horiz)
+        fb.set(col, bottom, horiz)
+        col += 1
+    }
+
+    let vert: Glyph = Glyph.new(std.text.Char('│'), fg, bg)
+    let row: i32 = y + 1
+    while row < bottom {
+        fb.set(x, row, vert)
+        fb.set(right, row, vert)
+        row += 1
+    }
+}
+
+/// Draws a single line of text starting at `(x, y)`, clipping glyphs outside `fb`.
+pub fn FrameBuffer.draw_text(
+    mut fb: FrameBuffer,
+    x: i32,
+    y: i32,
+    text: str,
+    fg: Color,
+    bg: Color,
+) needs {}
+    requires fb.cells.len() == fb.width.to_u64() * fb.height.to_u64()
+    ensures { _ => fb.cells.len() == fb.width.to_u64() * fb.height.to_u64() }
+{
+    let col: i32 = x
+    for scalar in text.chars() {
+        let ch: std.text.Char = std.text.Char.check(scalar) ?? std.text.Char('?')
+        fb.set(col, y, Glyph.new(ch, fg, bg))
+        col += 1
+    }
+}
+
+/// Draws multiple HUD text lines vertically starting at `(x, y)`, one line per row.
+pub fn FrameBuffer.draw_hud_lines(
+    mut fb: FrameBuffer,
+    x: i32,
+    y: i32,
+    lines: [str],
+    fg: Color,
+    bg: Color,
+) needs {}
+    requires fb.cells.len() == fb.width.to_u64() * fb.height.to_u64()
+    ensures { _ => fb.cells.len() == fb.width.to_u64() * fb.height.to_u64() }
+{
+    let count: u64 = lines.len()
+    for i in 0..count {
+        fb.draw_text(x, y + i.to_i32(), lines[i], fg, bg)
+    }
+}
+
+/// Extracts row `y` of `fb` as a plain UTF-8 string (empty when `y >= fb.height`).
+pub fn FrameBuffer.row_text(fb: FrameBuffer, y: u32) -> str needs {}
+    requires fb.cells.len() == fb.width.to_u64() * fb.height.to_u64()
+{
+    if y >= fb.height || fb.width == 0 {
+        return ""
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(fb.width.to_u64())
+    let base: u64 = y.to_u64() * fb.width.to_u64()
+    for x in 0..fb.width.to_u64() {
+        let cell: Glyph = fb.cells[base + x]
+        let _ = out.push_scalar(cell.ch)
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Pure ECS render system (`needs {}`): clears `fb` and writes all visible `(GridPos, Glyph)`
+/// entities into `fb` using `viewport` to map each logical grid cell to a `cell_width x cell_height`
+/// rectangle, clipping out-of-bounds regions cleanly.
+pub fn sys_build_frame_scaled(
+    mut fb: FrameBuffer,
+    viewport: GridViewport,
+    pos: ecs.storage.SparseSet<GridPos>,
+    glyph: ecs.storage.SparseSet<Glyph>,
+) needs {}
+    requires fb.cells.len() == fb.width.to_u64() * fb.height.to_u64()
+    ensures { _ => fb.cells.len() == fb.width.to_u64() * fb.height.to_u64() }
+{
+    let cw: i32 = if viewport.cell_width > 0 { viewport.cell_width } else { 1 }
+    let ch: i32 = if viewport.cell_height > 0 { viewport.cell_height } else { 1 }
+    fb.clear()
+    ecs.storage.query_2(pos, glyph) { _entity, grid_pos, cell_glyph =>
+        let px: i32 = viewport.origin_x + grid_pos.x * cw
+        let py: i32 = viewport.origin_y + grid_pos.y * ch
+        fb.fill_rect(px, py, cw, ch, cell_glyph)
+    }
+}
+
+/// Pure ECS render system (`needs {}`): clears `fb` and writes all visible `(GridPos, Glyph)`
+/// entities 1:1 into `fb`, clipping out-of-bounds entities.
+pub fn sys_build_frame(
+    mut fb: FrameBuffer,
+    pos: ecs.storage.SparseSet<GridPos>,
+    glyph: ecs.storage.SparseSet<Glyph>,
+) needs {}
+    requires fb.cells.len() == fb.width.to_u64() * fb.height.to_u64()
+    ensures { _ => fb.cells.len() == fb.width.to_u64() * fb.height.to_u64() }
+{
+    sys_build_frame_scaled(mut fb, GridViewport.identity(), pos, glyph)
+}
