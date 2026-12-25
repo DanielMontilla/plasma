@@ -1,105 +1,11 @@
 namespace ecs.render.tui
 
-test "FrameBuffer composition, borders, HUD lines, and clear" {
-    let fb: FrameBuffer = FrameBuffer.new(12, 5)
-    assert fb.width() == 12
-    assert fb.height() == 5
-    assert fb.get(0, 0) == .Some(Glyph.blank())
-    assert fb.get(-1, 0) == .None
-    assert fb.get(12, 0) == .None
-    assert fb.get(0, 5) == .None
-
-    fb.draw_border(0, 0, 12, 5, .White, .Default)
-    assert fb.row_text(0) == "┌──────────┐"
-    assert fb.row_text(1) == "│          │"
-    assert fb.row_text(4) == "└──────────┘"
-
-    let hud: Vec<str> = ["SCORE: 42", "LINES: 3"]
-    fb.draw_hud_lines(1, 1, hud.view_of(), .Cyan, .Black)
-    assert fb.row_text(1) == "│SCORE: 42 │"
-    assert fb.row_text(2) == "│LINES: 3  │"
-
-    let cell: Option<Glyph> = fb.get(1, 1)
-    assert cell == .Some(Glyph.new(std.text.Char('S'), .Cyan, .Black))
-
-    fb.clear()
-    assert fb.row_text(0) == "            "
-    assert fb.get(1, 1) == .Some(Glyph.blank())
-}
-
-test "FrameBuffer clips out-of-bounds writes, borders, and text cleanly" {
-    let fb: FrameBuffer = FrameBuffer.new(6, 3)
-
-    fb.set(-5, 0, Glyph.new(std.text.Char('X'), .Red, .Default))
-    fb.set(6, 0, Glyph.new(std.text.Char('X'), .Red, .Default))
-    fb.set(2, -1, Glyph.new(std.text.Char('X'), .Red, .Default))
-    fb.set(2, 3, Glyph.new(std.text.Char('X'), .Red, .Default))
-    assert fb.row_text(0) == "      "
-    assert fb.row_text(1) == "      "
-    assert fb.row_text(2) == "      "
-
-    // Partially off-left and off-right text clips cleanly without panicking.
-    fb.draw_text(-2, 0, "ABCDEFGH", .Green, .Default)
-    assert fb.row_text(0) == "CDEFGH"
-
-    fb.draw_text(4, 1, "WXYZ", .Yellow, .Default)
-    assert fb.row_text(1) == "    WX"
-
-    // Border extending outside bounds draws only the visible edges.
-    fb.clear()
-    fb.draw_border(-1, -1, 5, 4, .White, .Default)
-    assert fb.row_text(0) == "   │  "
-    assert fb.row_text(1) == "   │  "
-    assert fb.row_text(2) == "───┘  "
-}
-
-test "sys_build_frame clears buffer, renders (GridPos, Glyph) join, and clips out-of-bounds" {
-    let allocator: ecs.entity.EntityAllocator = ecs.entity.EntityAllocator.new()
-    let positions: ecs.storage.SparseSet<GridPos> = ecs.storage.SparseSet.new()
-    let glyphs: ecs.storage.SparseSet<Glyph> = ecs.storage.SparseSet.new()
-
-    let visible_a: ecs.entity.EntityId = allocator.spawn()?
-    let visible_b: ecs.entity.EntityId = allocator.spawn()?
-    let clipped: ecs.entity.EntityId = allocator.spawn()?
-    let pos_only: ecs.entity.EntityId = allocator.spawn()?
-    let glyph_only: ecs.entity.EntityId = allocator.spawn()?
-
-    positions.insert(visible_a, GridPos.new(1, 0))
-    glyphs.insert(visible_a, Glyph.new(std.text.Char('#'), .Cyan, .Default))
-
-    positions.insert(visible_b, GridPos.new(4, 2))
-    glyphs.insert(visible_b, Glyph.new(std.text.Char('@'), .Magenta, .Black))
-
-    positions.insert(clipped, GridPos.new(-1, 1))
-    glyphs.insert(clipped, Glyph.new(std.text.Char('!'), .Red, .Default))
-
-    positions.insert(pos_only, GridPos.new(2, 1))
-    glyphs.insert(glyph_only, Glyph.new(std.text.Char('?'), .Yellow, .Default))
-
-    let fb: FrameBuffer = FrameBuffer.new(5, 3)
-    // Pre-populate stale content to verify `sys_build_frame` clears before drawing.
-    fb.draw_text(0, 0, "STALE", .Red, .Default)
-
-    sys_build_frame(mut fb, positions, glyphs)
-    assert fb.row_text(0) == " #   "
-    assert fb.row_text(1) == "     "
-    assert fb.row_text(2) == "    @"
-    assert fb.get(1, 0) == .Some(Glyph.new(std.text.Char('#'), .Cyan, .Default))
-    assert fb.get(4, 2) == .Some(Glyph.new(std.text.Char('@'), .Magenta, .Black))
-
-    // Removing `visible_a` clears it on the next frame.
-    let _ = positions.delete(visible_a)
-    sys_build_frame(mut fb, positions, glyphs)
-    assert fb.row_text(0) == "     "
-    assert fb.row_text(2) == "    @"
-}
-
 test "Color maps cleanly to tui.Color and terminal.Color" {
-    assert Color.Default.to_tui().is_default()
-    assert Color.Default.to_terminal() == terminal.Color.Default
-    assert Color.Cyan.to_terminal() == terminal.Color.Ansi { idx: terminal.ANSI_CYAN }
-    assert Color.BrightRed.to_terminal() == terminal.Color.Ansi { idx: terminal.ANSI_BRIGHT_RED }
-    assert Color.Rgb { r: 255, g: 128, b: 16 }.to_terminal() == terminal.Color.Rgb { r: 255, g: 128, b: 16 }
+    assert color_to_tui(.Default).is_default()
+    assert color_to_terminal(.Default) == terminal.Color.Default
+    assert color_to_terminal(.Cyan) == terminal.Color.Ansi { idx: terminal.ANSI_CYAN }
+    assert color_to_terminal(.BrightRed) == terminal.Color.Ansi { idx: terminal.ANSI_BRIGHT_RED }
+    assert color_to_terminal(.Rgb { r: 255, g: 128, b: 16 }) == terminal.Color.Rgb { r: 255, g: 128, b: 16 }
 }
 
 test "translate_terminal_event converts key phases, Kitty releases, focus, mouse, and resize" {
@@ -182,7 +88,7 @@ test "translate_terminal_event converts key phases, Kitty releases, focus, mouse
 }
 
 test "paint_framebuffer_to_grid renders headlessly into tui.Runtime canvas" {
-    let fb: FrameBuffer = FrameBuffer.new(8, 3)
+    let fb: ecs.render.grid.FrameBuffer = ecs.render.grid.FrameBuffer.new(8, 3)
     fb.draw_border(0, 0, 8, 3, .White, .Default)
     fb.draw_text(1, 1, "HI ECS", .BrightGreen, .Default)
 
@@ -205,35 +111,6 @@ test "paint_framebuffer_to_grid renders headlessly into tui.Runtime canvas" {
     assert app.row(0) == "┌──────┐"
     assert app.row(1) == "│HI ECS│"
     assert app.row(2) == "└──────┘"
-}
-
-test "FrameBuffer resize, fill_rect, lines, and sys_build_frame_scaled render scaled cells" {
-    let allocator: ecs.entity.EntityAllocator = ecs.entity.EntityAllocator.new()
-    let positions: ecs.storage.SparseSet<GridPos> = ecs.storage.SparseSet.new()
-    let glyphs: ecs.storage.SparseSet<Glyph> = ecs.storage.SparseSet.new()
-
-    let block: ecs.entity.EntityId = allocator.spawn()?
-    positions.insert(block, GridPos.new(1, 0))
-    glyphs.insert(block, Glyph.new(std.text.Char('#'), .BrightCyan, .Default))
-
-    let fb: FrameBuffer = FrameBuffer.new(4, 2)
-    fb.resize(8, 4)
-    assert fb.width() == 8
-    assert fb.height() == 4
-
-    let viewport: GridViewport = GridViewport.new(1, 1, 2, 2)
-    sys_build_frame_scaled(mut fb, viewport, positions, glyphs)
-    // Logical (1, 0) maps to x in [3, 5), y in [1, 3).
-    assert fb.row_text(0) == "        "
-    assert fb.row_text(1) == "   ##   "
-    assert fb.row_text(2) == "   ##   "
-    assert fb.row_text(3) == "        "
-
-    fb.draw_hline(0, 0, 8, std.text.Char('─'), .White, .Default)
-    fb.draw_vline(0, 1, 2, std.text.Char('│'), .White, .Default)
-    assert fb.row_text(0) == "────────"
-    assert fb.get(0, 1) == .Some(Glyph.new(std.text.Char('│'), .White, .Default))
-    assert fb.get(0, 2) == .Some(Glyph.new(std.text.Char('│'), .White, .Default))
 }
 
 test "end-to-end Kitty byte stream decoding into KbmState releases all keys cleanly" {
@@ -267,5 +144,3 @@ test "end-to-end Kitty byte stream decoding into KbmState releases all keys clea
     assert !kbm.is_key_held(.Char(std.text.Char('d')))
     assert !kbm.is_key_held(.Char(std.text.Char('w')))
 }
-
-

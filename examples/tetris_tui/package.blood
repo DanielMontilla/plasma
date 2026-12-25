@@ -10,6 +10,7 @@ Package {
         Dep { name: "ecs.command" }
         Dep { name: "ecs.schedule" }
         Dep { name: "ecs.kbm" }
+        Dep { name: "ecs.render.grid" }
         Dep { name: "ecs.render.tui", caps: [.Env], allow_ffi: true }
     ]
 }

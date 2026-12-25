@@ -96,8 +96,8 @@ pub struct GameState {
 @derive(Eq)
 pub struct TetrisWorld {
     pub entities: ecs.entity.EntityAllocator
-    pub positions: ecs.storage.SparseSet<ecs.render.tui.GridPos>
-    pub glyphs: ecs.storage.SparseSet<ecs.render.tui.Glyph>
+    pub positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>
+    pub glyphs: ecs.storage.SparseSet<ecs.render.grid.Glyph>
     pub active_pieces: ecs.storage.SparseSet<ActivePiece>
     pub locked_blocks: ecs.storage.SparseSet<LockedBlock>
     pub commands: ecs.command.CommandBuffer
@@ -107,7 +107,7 @@ pub struct TetrisWorld {
 // --- Pure Tetromino Geometry & Color Tables (`needs {}`) ---
 
 /// Returns the color for tetromino `kind`.
-pub fn tetromino_color(kind: TetrominoKind) -> ecs.render.tui.Color needs {} {
+pub fn tetromino_color(kind: TetrominoKind) -> ecs.render.grid.Color needs {} {
     match kind {
         .I => .BrightCyan,
         .O => .BrightYellow,
@@ -120,8 +120,8 @@ pub fn tetromino_color(kind: TetrominoKind) -> ecs.render.tui.Color needs {} {
 }
 
 /// Returns the glyph used to render a block of tetromino `kind`.
-pub fn tetromino_glyph(kind: TetrominoKind) -> ecs.render.tui.Glyph needs {} {
-    ecs.render.tui.Glyph.new(std.text.Char('█'), tetromino_color(kind), .Default)
+pub fn tetromino_glyph(kind: TetrominoKind) -> ecs.render.grid.Glyph needs {} {
+    ecs.render.grid.Glyph.new(std.text.Char('█'), tetromino_color(kind), .Default)
 }
 
 /// Returns the 4 local cell offsets for `(kind, rotation % 4)` in standard SRS orientations.
@@ -174,8 +174,8 @@ pub fn tetromino_cells(kind: TetrominoKind, rotation: u8) -> [CellOffset; 4] nee
 }
 
 /// Converts board-local `(bx, by)` into logical `GridPos` coordinates.
-pub fn board_to_grid_pos(bx: i32, by: i32) -> ecs.render.tui.GridPos needs {} {
-    ecs.render.tui.GridPos.new(bx, by)
+pub fn board_to_grid_pos(bx: i32, by: i32) -> ecs.render.grid.GridPos needs {} {
+    ecs.render.grid.GridPos.new(bx, by)
 }
 
 // --- Centered Full-Screen Layout Geometry (`needs {}`) ---
@@ -400,7 +400,7 @@ pub fn can_place_piece(
 /// Synchronizes the `GridPos` of all active piece entities from `game`'s active piece coordinates.
 pub fn sync_active_piece_positions(
     game: GameState,
-    mut positions: ecs.storage.SparseSet<ecs.render.tui.GridPos>,
+    mut positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>,
     active_pieces: ecs.storage.SparseSet<ActivePiece>,
 ) needs {} {
     let offsets: [CellOffset; 4] = tetromino_cells(game.active_kind, game.active_rotation)
@@ -421,8 +421,8 @@ pub fn spawn_piece_explicit(
     origin_y: i32,
     rotation: u8,
     mut entities: ecs.entity.EntityAllocator,
-    mut positions: ecs.storage.SparseSet<ecs.render.tui.GridPos>,
-    mut glyphs: ecs.storage.SparseSet<ecs.render.tui.Glyph>,
+    mut positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>,
+    mut glyphs: ecs.storage.SparseSet<ecs.render.grid.Glyph>,
     mut active_pieces: ecs.storage.SparseSet<ActivePiece>,
     locked_blocks: ecs.storage.SparseSet<LockedBlock>,
 ) -> bool needs {} {
@@ -434,7 +434,7 @@ pub fn spawn_piece_explicit(
     }
 
     let offsets: [CellOffset; 4] = tetromino_cells(kind, rotation)
-    let glyph: ecs.render.tui.Glyph = tetromino_glyph(kind)
+    let glyph: ecs.render.grid.Glyph = tetromino_glyph(kind)
     for i in 0..4 {
         let bx: i32 = origin_x + offsets[i].dx
         let by: i32 = origin_y + offsets[i].dy
@@ -513,7 +513,7 @@ pub fn map_kbm_event_to_action(event: ecs.kbm.KbmEvent) -> Option<TetrisAction> 
 /// Input-phase system: applies queued player actions directly against `(GameState, GridPos, ActivePiece, LockedBlock)`.
 pub fn sys_apply_input(
     mut game: GameState,
-    mut positions: ecs.storage.SparseSet<ecs.render.tui.GridPos>,
+    mut positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>,
     active_pieces: ecs.storage.SparseSet<ActivePiece>,
     locked_blocks: ecs.storage.SparseSet<LockedBlock>,
     actions: [TetrisAction],
@@ -589,7 +589,7 @@ pub fn sys_apply_input(
 /// Update-phase system: advances the fixed gravity timer and drops the active piece or marks it for locking.
 pub fn sys_gravity_tick(
     mut game: GameState,
-    mut positions: ecs.storage.SparseSet<ecs.render.tui.GridPos>,
+    mut positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>,
     active_pieces: ecs.storage.SparseSet<ActivePiece>,
     locked_blocks: ecs.storage.SparseSet<LockedBlock>,
 ) needs {} {
@@ -613,7 +613,7 @@ pub fn sys_gravity_tick(
 /// PostUpdate-phase system: locks active piece entities into `LockedBlock` components upon landing.
 pub fn sys_lock_active_piece(
     mut game: GameState,
-    positions: ecs.storage.SparseSet<ecs.render.tui.GridPos>,
+    positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>,
     mut active_pieces: ecs.storage.SparseSet<ActivePiece>,
     mut locked_blocks: ecs.storage.SparseSet<LockedBlock>,
 ) needs {} {
@@ -641,7 +641,7 @@ pub fn sys_lock_active_piece(
 /// entities, shifts surviving blocks above down, and updates score, lines, and level.
 pub fn sys_clear_full_lines(
     mut game: GameState,
-    mut positions: ecs.storage.SparseSet<ecs.render.tui.GridPos>,
+    mut positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>,
     mut locked_blocks: ecs.storage.SparseSet<LockedBlock>,
     mut commands: ecs.command.CommandBuffer,
 ) needs {} {
@@ -699,8 +699,8 @@ pub fn sys_clear_full_lines(
 pub fn sys_flush_and_spawn(
     mut game: GameState,
     mut entities: ecs.entity.EntityAllocator,
-    mut positions: ecs.storage.SparseSet<ecs.render.tui.GridPos>,
-    mut glyphs: ecs.storage.SparseSet<ecs.render.tui.Glyph>,
+    mut positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>,
+    mut glyphs: ecs.storage.SparseSet<ecs.render.grid.Glyph>,
     mut active_pieces: ecs.storage.SparseSet<ActivePiece>,
     mut locked_blocks: ecs.storage.SparseSet<LockedBlock>,
     mut commands: ecs.command.CommandBuffer,
@@ -838,10 +838,10 @@ pub fn step_tetris_phase(
 // --- Pure Minimalist Centered Frame Composition (`needs {}`) ---
 
 priv fn draw_centered_text(
-    mut fb: ecs.render.tui.FrameBuffer,
+    mut fb: ecs.render.grid.FrameBuffer,
     y: i32,
     text: str,
-    fg: ecs.render.tui.Color,
+    fg: ecs.render.grid.Color,
 ) needs {} {
     let fw: i32 = fb.width().to_i32()
     let len: i32 = text.len().to_i32()
@@ -852,10 +852,10 @@ priv fn draw_centered_text(
 /// Composes the centered, uncluttered Tetris playfield and touching side HUD into `fb`,
 /// or a minimal centered pause notice when the terminal is too small.
 pub fn render_tetris_frame(
-    mut fb: ecs.render.tui.FrameBuffer,
+    mut fb: ecs.render.grid.FrameBuffer,
     game: GameState,
-    positions: ecs.storage.SparseSet<ecs.render.tui.GridPos>,
-    glyphs: ecs.storage.SparseSet<ecs.render.tui.Glyph>,
+    positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>,
+    glyphs: ecs.storage.SparseSet<ecs.render.grid.Glyph>,
 ) needs {} {
     let layout: BoardLayout = compute_board_layout(fb.width(), fb.height())
 
@@ -867,43 +867,43 @@ pub fn render_tetris_frame(
         return
     }
 
-    let viewport: ecs.render.tui.GridViewport = ecs.render.tui.GridViewport.new(
+    let viewport: ecs.render.grid.GridViewport = ecs.render.grid.GridViewport.new(
         layout.board_x,
         layout.board_y,
         layout.cell_w,
         layout.cell_h,
     )
-    ecs.render.tui.sys_build_frame_scaled(mut fb, viewport, positions, glyphs)
+    ecs.render.grid.sys_build_frame_scaled(mut fb, viewport, positions, glyphs)
 
     // Subtle grid dots on empty cells.
-    let dot: ecs.render.tui.Glyph = ecs.render.tui.Glyph.new(std.text.Char('·'), .BrightBlack, .Default)
+    let dot: ecs.render.grid.Glyph = ecs.render.grid.Glyph.new(std.text.Char('·'), .BrightBlack, .Default)
     for by in 0..BOARD_HEIGHT {
         for bx in 0..BOARD_WIDTH {
             let px: i32 = layout.board_x + bx * layout.cell_w
             let py: i32 = layout.board_y + by * layout.cell_h
-            if fb.get(px, py) == .Some(ecs.render.tui.Glyph.blank()) {
+            if fb.get(px, py) == .Some(ecs.render.grid.Glyph.blank()) {
                 fb.set(px, py, dot)
             }
         }
     }
 
-    let border_fg: ecs.render.tui.Color = .BrightWhite
-    let inner_fg: ecs.render.tui.Color = .BrightBlack
+    let border_fg: ecs.render.grid.Color = .BrightWhite
+    let inner_fg: ecs.render.grid.Color = .BrightBlack
     let right_x: i32 = layout.outer_x + layout.total_w - 1
     let bottom_y: i32 = layout.outer_y + layout.total_h - 1
 
     // Centered outer frame with touching vertical divider between playfield and HUD.
     fb.draw_border(layout.outer_x, layout.outer_y, layout.total_w, layout.total_h, border_fg, .Default)
-    fb.set(layout.divider_x, layout.outer_y, ecs.render.tui.Glyph.new(std.text.Char('┬'), border_fg, .Default))
+    fb.set(layout.divider_x, layout.outer_y, ecs.render.grid.Glyph.new(std.text.Char('┬'), border_fg, .Default))
     fb.draw_vline(layout.divider_x, layout.board_y, layout.board_px_h, std.text.Char('│'), border_fg, .Default)
-    fb.set(layout.divider_x, bottom_y, ecs.render.tui.Glyph.new(std.text.Char('┴'), border_fg, .Default))
+    fb.set(layout.divider_x, bottom_y, ecs.render.grid.Glyph.new(std.text.Char('┴'), border_fg, .Default))
 
     // Raw Next-piece preview centered inside top section of the side panel.
     let preview_top_y: i32 = layout.board_y + 1
     let preview_w: i32 = 4 * layout.cell_w
     let preview_x: i32 = layout.hud_x + (layout.hud_w - preview_w) / 2
     let preview_offsets: [CellOffset; 4] = tetromino_cells(game.next_kind, 0)
-    let preview_glyph: ecs.render.tui.Glyph = tetromino_glyph(game.next_kind)
+    let preview_glyph: ecs.render.grid.Glyph = tetromino_glyph(game.next_kind)
     for i in 0..4 {
         let px: i32 = preview_x + preview_offsets[i].dx * layout.cell_w
         let py: i32 = preview_top_y + preview_offsets[i].dy * layout.cell_h
@@ -913,9 +913,9 @@ pub fn render_tetris_frame(
     // Touching horizontal divider below Next-piece preview.
     let sep_y: i32 = preview_top_y + 2 * layout.cell_h + 1
     if sep_y < bottom_y {
-        fb.set(layout.divider_x, sep_y, ecs.render.tui.Glyph.new(std.text.Char('├'), inner_fg, .Default))
+        fb.set(layout.divider_x, sep_y, ecs.render.grid.Glyph.new(std.text.Char('├'), inner_fg, .Default))
         fb.draw_hline(layout.hud_x, sep_y, layout.hud_w, std.text.Char('─'), inner_fg, .Default)
-        fb.set(right_x, sep_y, ecs.render.tui.Glyph.new(std.text.Char('┤'), inner_fg, .Default))
+        fb.set(right_x, sep_y, ecs.render.grid.Glyph.new(std.text.Char('┤'), inner_fg, .Default))
     }
 
     // Raw counters (no titles or controls clutter).
@@ -969,7 +969,7 @@ pub fn main() -> u8 {
         let world: TetrisWorld = TetrisWorld.new(start_ns, BASE_GRAVITY_TICKS)
         let tick_state: ecs.schedule.TickState = ecs.schedule.TickState.new(FIXED_DELTA_SECONDS)
         let accumulator: ecs.schedule.FixedStepAccumulator = ecs.schedule.FixedStepAccumulator.new(start_ns, 4)
-        let fb: ecs.render.tui.FrameBuffer = ecs.render.tui.FrameBuffer.new(
+        let fb: ecs.render.grid.FrameBuffer = ecs.render.grid.FrameBuffer.new(
             init_cols.to_u32(),
             init_rows.to_u32(),
         )
