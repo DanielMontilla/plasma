@@ -1,0 +1,12 @@
+/// `ecs.render.tui`: game-agnostic 2D grid TUI renderer over `ecs.entity`, `ecs.storage`, and Blood's `tui`.
+Package {
+    name: "ecs.render.tui"
+    caps: [.Env]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "ecs.entity" }
+        Dep { name: "ecs.storage" }
+        Dep { name: "ecs.kbm" }
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
+    ]
+}

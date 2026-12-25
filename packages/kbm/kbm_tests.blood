@@ -1,0 +1,191 @@
+namespace ecs.kbm
+
+test "KbmState tracks held, just_pressed, just_released, and clears edges per tick" {
+    let kbm: KbmState = KbmState.new(true)
+    let right: KeyCode = .ArrowRight
+    let up: KeyCode = .ArrowUp
+
+    // Tick 1: press Right.
+    kbm.ingest(.Key { key: right, phase: .Press, mods: Modifiers.none() })
+    assert kbm.is_key_held(right)
+    assert kbm.key_just_pressed(right)
+    assert !kbm.key_just_released(right)
+
+    // End of tick 1 -> edges clear, held persists.
+    kbm.clear_edges()
+    assert kbm.is_key_held(right)
+    assert !kbm.key_just_pressed(right)
+
+    // Tick 2: tap Up while Right stays held.
+    kbm.ingest(.Key { key: up, phase: .Press, mods: Modifiers.none() })
+    assert kbm.is_key_held(right)
+    assert kbm.is_key_held(up)
+    assert kbm.key_just_pressed(up)
+    assert !kbm.key_just_pressed(right)
+
+    // Tick 3: release Up; Right is STILL held!
+    kbm.clear_edges()
+    kbm.ingest(.Key { key: up, phase: .Release, mods: Modifiers.none() })
+    assert !kbm.is_key_held(up)
+    assert kbm.key_just_released(up)
+    assert kbm.is_key_held(right)
+
+    // Tick 4: FocusLost clears all held keys so nothing sticks.
+    kbm.clear_edges()
+    kbm.ingest(.FocusLost)
+    assert !kbm.focused
+    assert !kbm.is_key_held(right)
+    assert kbm.key_just_released(right)
+}
+
+test "DirectionalDas keeps moving right across an interleaved rotate tap and handles SOCD" {
+    let kbm: KbmState = KbmState.new(true)
+    let das: DirectionalDas = DirectionalDas.new(3, 2)
+    let left_keys: [KeyCode; 2] = [.ArrowLeft, .Char(std.text.Char('a'))]
+    let right_keys: [KeyCode; 2] = [.ArrowRight, .Char(std.text.Char('d'))]
+    let rotate_keys: [KeyCode; 2] = [.ArrowUp, .Char(std.text.Char('w'))]
+
+    // Tick 0: press Right -> immediate +1.
+    kbm.ingest(.Key { key: .ArrowRight, phase: .Press, mods: Modifiers.none() })
+    assert das.step(kbm, left_keys, right_keys) == 1
+    assert !kbm.any_key_just_pressed(rotate_keys)
+    kbm.clear_edges()
+
+    // Tick 1: still holding Right (charge 1/3), tap Rotate -> Rotate fires, Right keeps charging.
+    kbm.ingest(.Key { key: .ArrowUp, phase: .Press, mods: Modifiers.none() })
+    assert kbm.any_key_just_pressed(rotate_keys)
+    assert das.step(kbm, left_keys, right_keys) == 0
+    kbm.clear_edges()
+
+    // Tick 2: release Rotate (charge 2/3).
+    kbm.ingest(.Key { key: .ArrowUp, phase: .Release, mods: Modifiers.none() })
+    assert !kbm.any_key_just_pressed(rotate_keys)
+    assert das.step(kbm, left_keys, right_keys) == 0
+    kbm.clear_edges()
+
+    // Tick 3: DAS completes (3/3) -> fires +1 automatically while Right is still held!
+    assert das.step(kbm, left_keys, right_keys) == 1
+    kbm.clear_edges()
+
+    // Tick 4 (ARR 1/2 -> 0), Tick 5 (ARR 2/2 -> +1).
+    assert das.step(kbm, left_keys, right_keys) == 0
+    kbm.clear_edges()
+    assert das.step(kbm, left_keys, right_keys) == 1
+    kbm.clear_edges()
+
+    // Tick 6: press Left while Right is still held -> last-pressed wins (-1 immediately).
+    kbm.ingest(.Key { key: .ArrowLeft, phase: .Press, mods: Modifiers.none() })
+    assert das.step(kbm, left_keys, right_keys) == -1
+    kbm.clear_edges()
+
+    // Tick 7: release Left while Right is STILL held -> resumes Right (+1 immediately).
+    kbm.ingest(.Key { key: .ArrowLeft, phase: .Release, mods: Modifiers.none() })
+    assert das.step(kbm, left_keys, right_keys) == 1
+    kbm.clear_edges()
+
+    // Tick 8: release Right -> stops (0).
+    kbm.ingest(.Key { key: .ArrowRight, phase: .Release, mods: Modifiers.none() })
+    assert das.step(kbm, left_keys, right_keys) == 0
+}
+
+test "HoldRepeat and legacy fallback without key-release support" {
+    // With real key release: fires on press, waits initial_delay_ticks, repeats every repeat_ticks.
+    let kbm: KbmState = KbmState.new(true)
+    let rep: HoldRepeat = HoldRepeat.new(2, 2)
+    let down_keys: [KeyCode; 2] = [.ArrowDown, .Char(std.text.Char('s'))]
+
+    kbm.ingest(.Key { key: .ArrowDown, phase: .Press, mods: Modifiers.none() })
+    assert rep.step(kbm, down_keys)
+    kbm.clear_edges()
+
+    assert !rep.step(kbm, down_keys) // delay 1/2
+    kbm.clear_edges()
+    assert rep.step(kbm, down_keys)  // delay 2/2 -> fires
+    kbm.clear_edges()
+    assert !rep.step(kbm, down_keys) // repeat 1/2
+    kbm.clear_edges()
+    assert rep.step(kbm, down_keys)  // repeat 2/2 -> fires
+    kbm.clear_edges()
+
+    kbm.ingest(.Key { key: .ArrowDown, phase: .Release, mods: Modifiers.none() })
+    assert !rep.step(kbm, down_keys)
+
+    // Without key release (legacy terminal): does not stick held keys; triggers on Press and Repeat.
+    let legacy: KbmState = KbmState.new(false)
+    let legacy_das: DirectionalDas = DirectionalDas.new(3, 2)
+    let left_keys: [KeyCode; 1] = [.ArrowLeft]
+    let right_keys: [KeyCode; 1] = [.ArrowRight]
+
+    legacy.ingest(.Key { key: .ArrowRight, phase: .Press, mods: Modifiers.none() })
+    assert !legacy.is_key_held(.ArrowRight)
+    assert legacy_das.step(legacy, left_keys, right_keys) == 1
+    legacy.clear_edges()
+
+    // Idle tick does not repeat or stick.
+    assert legacy_das.step(legacy, left_keys, right_keys) == 0
+    legacy.clear_edges()
+
+    // OS repeat triggers movement.
+    legacy.ingest(.Key { key: .ArrowRight, phase: .Repeat, mods: Modifiers.none() })
+    assert legacy_das.step(legacy, left_keys, right_keys) == 1
+}
+
+test "KbmState tracks mouse buttons, coordinates, and scroll deltas" {
+    let kbm: KbmState = KbmState.new(true)
+
+    kbm.ingest(.Mouse { kind: .Press(.Left), x: 10, y: 4, mods: Modifiers.none() })
+    kbm.ingest(.Mouse { kind: .ScrollDown, x: 10, y: 4, mods: Modifiers.none() })
+    assert kbm.mouse_x == 10
+    assert kbm.mouse_y == 4
+    assert kbm.is_mouse_held(.Left)
+    assert kbm.mouse_just_pressed(.Left)
+    assert kbm.scroll_dy == 1
+
+    kbm.clear_edges()
+    assert kbm.is_mouse_held(.Left)
+    assert !kbm.mouse_just_pressed(.Left)
+    assert kbm.scroll_dy == 0
+
+    kbm.ingest(.Mouse { kind: .Release(.Left), x: 12, y: 5, mods: Modifiers.none() })
+    assert !kbm.is_mouse_held(.Left)
+    assert kbm.mouse_just_released(.Left)
+    assert kbm.mouse_x == 12
+    assert kbm.mouse_y == 5
+}
+
+test "late Repeat after Release and two-key release never stick keys held" {
+    let kbm: KbmState = KbmState.new(true)
+    let das: DirectionalDas = DirectionalDas.new(3, 2)
+    let left_keys: [KeyCode; 1] = [.ArrowLeft]
+    let right_keys: [KeyCode; 1] = [.ArrowRight]
+
+    // Hold Right + press Up, then release both, followed by a late in-flight Repeat(Right).
+    kbm.ingest(.Key { key: .ArrowRight, phase: .Press, mods: Modifiers.none() })
+    kbm.ingest(.Key { key: .ArrowUp, phase: .Press, mods: Modifiers.none() })
+    assert das.step(kbm, left_keys, right_keys) == 1
+    kbm.clear_edges()
+
+    kbm.ingest(.Key { key: .ArrowUp, phase: .Release, mods: Modifiers.none() })
+    kbm.ingest(.Key { key: .ArrowRight, phase: .Release, mods: Modifiers.none() })
+    // Late OS/terminal Repeat arriving after Release must NOT re-stick ArrowRight in keys_held.
+    kbm.ingest(.Key { key: .ArrowRight, phase: .Repeat, mods: Modifiers.none() })
+    assert !kbm.is_key_held(.ArrowRight)
+    assert !kbm.is_key_held(.ArrowUp)
+    assert das.step(kbm, left_keys, right_keys) == 0
+    kbm.clear_edges()
+
+    // Subsequent ticks stay completely idle (no stuck movement).
+    for _ in 0..10 {
+        assert das.step(kbm, left_keys, right_keys) == 0
+        kbm.clear_edges()
+    }
+
+    // Same-tick quick tap (Press + Release in one tick) moves once and leaves DAS idle.
+    kbm.ingest(.Key { key: .ArrowRight, phase: .Press, mods: Modifiers.none() })
+    kbm.ingest(.Key { key: .ArrowRight, phase: .Release, mods: Modifiers.none() })
+    assert !kbm.is_key_held(.ArrowRight)
+    assert das.step(kbm, left_keys, right_keys) == 1
+    kbm.clear_edges()
+    assert das.step(kbm, left_keys, right_keys) == 0
+}
+

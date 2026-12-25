@@ -1,4 +1,4 @@
-namespace tui.session
+namespace ecs.tui_session
 
 priv const TOKEN_STDIN: u64 = 1
 priv const TOKEN_SIGNAL: u64 = 2

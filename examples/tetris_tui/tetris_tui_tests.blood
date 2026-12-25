@@ -1,0 +1,322 @@
+namespace examples.tetris_tui
+
+priv fn new_empty_world(gravity_interval_ticks: u32) -> TetrisWorld needs {}
+    requires gravity_interval_ticks > 0
+{
+    let game: GameState = GameState.new(42, gravity_interval_ticks)
+    game.pending_spawn = false
+    game.has_active = false
+    TetrisWorld {
+        entities: ecs.entity.EntityAllocator.new(),
+        positions: ecs.storage.SparseSet.with_capacity(256),
+        glyphs: ecs.storage.SparseSet.with_capacity(256),
+        active_pieces: ecs.storage.SparseSet.with_capacity(8),
+        locked_blocks: ecs.storage.SparseSet.with_capacity(256),
+        commands: ecs.command.CommandBuffer.with_capacity(64),
+        game,
+    }
+}
+
+priv fn run_tetris_tick(
+    mut world: TetrisWorld,
+    mut tick_state: ecs.schedule.TickState,
+    actions: [TetrisAction],
+) needs {}
+    requires tick_state.fixed_delta_seconds > 0.0
+{
+    ecs.schedule.run_tick(mut tick_state) { phase, _snapshot =>
+        if phase is .Input {
+            step_tetris_phase(mut world, phase, actions)
+        } else {
+            step_tetris_phase(mut world, phase, [])
+        }
+    }
+}
+
+priv fn add_locked_block(mut world: TetrisWorld, bx: i32, by: i32, kind: TetrominoKind) needs {} {
+    if (try world.entities.spawn()) is .Ok(entity) {
+        world.positions.insert(entity, board_to_grid_pos(bx, by))
+        world.glyphs.insert(entity, tetromino_glyph(kind))
+        world.locked_blocks.insert(entity, LockedBlock { board_x: bx, board_y: by })
+    }
+}
+
+test "piece movement respects playfield left, right, and locked-block collision bounds" {
+    let world: TetrisWorld = new_empty_world(100)
+    assert spawn_piece_explicit(
+        mut world.game,
+        .O,
+        3,
+        0,
+        0,
+        mut world.entities,
+        mut world.positions,
+        mut world.glyphs,
+        mut world.active_pieces,
+        world.locked_blocks,
+    )
+    assert world.active_pieces.len() == 4
+    assert world.game.active_x == 3
+    assert world.game.active_y == 0
+
+    let lefts: [TetrisAction; 6] = [.MoveLeft, .MoveLeft, .MoveLeft, .MoveLeft, .MoveLeft, .MoveLeft]
+    sys_apply_input(mut world.game, mut world.positions, world.active_pieces, world.locked_blocks, lefts)
+    assert world.game.active_x == -1
+
+    let active_ents: [ecs.entity.EntityId] = world.active_pieces.entities()
+    for i in 0..active_ents.len() {
+        let pos: Option<view ecs.render.tui.GridPos> = world.positions.get_view(active_ents[i])
+        assert pos.is_some()
+        if pos is .Some(p) {
+            assert p.x == 0 || p.x == 1
+            assert p.y == 0 || p.y == 1
+        }
+    }
+
+    add_locked_block(mut world, 4, 0, .J)
+    let rights: [TetrisAction; 10] = [
+        .MoveRight, .MoveRight, .MoveRight, .MoveRight, .MoveRight,
+        .MoveRight, .MoveRight, .MoveRight, .MoveRight, .MoveRight,
+    ]
+    sys_apply_input(mut world.game, mut world.positions, world.active_pieces, world.locked_blocks, rights)
+    assert world.game.active_x == 1
+
+    sys_apply_input(mut world.game, mut world.positions, world.active_pieces, world.locked_blocks, [.SoftDrop])
+    assert world.game.active_y == 1
+    assert world.game.score == 1
+
+    // HardDrop slams piece straight to the floor (y=18 for 2-tall O piece), awards +2/cell, and flags lock.
+    sys_apply_input(mut world.game, mut world.positions, world.active_pieces, world.locked_blocks, [.HardDrop])
+    assert world.game.active_y == 18
+    assert world.game.score == 1 + 17 * 2
+    assert world.game.pending_lock
+}
+
+test "piece rotation cycles through 4 orientations with wall kicks" {
+    let world: TetrisWorld = new_empty_world(100)
+    assert spawn_piece_explicit(
+        mut world.game,
+        .T,
+        3,
+        5,
+        0,
+        mut world.entities,
+        mut world.positions,
+        mut world.glyphs,
+        mut world.active_pieces,
+        world.locked_blocks,
+    )
+
+    let rot: [TetrisAction; 1] = [.Rotate]
+    sys_apply_input(mut world.game, mut world.positions, world.active_pieces, world.locked_blocks, rot)
+    assert world.game.active_rotation == 1
+    sys_apply_input(mut world.game, mut world.positions, world.active_pieces, world.locked_blocks, rot)
+    assert world.game.active_rotation == 2
+    sys_apply_input(mut world.game, mut world.positions, world.active_pieces, world.locked_blocks, rot)
+    assert world.game.active_rotation == 3
+    sys_apply_input(mut world.game, mut world.positions, world.active_pieces, world.locked_blocks, rot)
+    assert world.game.active_rotation == 0
+
+    let wall_world: TetrisWorld = new_empty_world(100)
+    assert spawn_piece_explicit(
+        mut wall_world.game,
+        .I,
+        -1,
+        5,
+        3,
+        mut wall_world.entities,
+        mut wall_world.positions,
+        mut wall_world.glyphs,
+        mut wall_world.active_pieces,
+        wall_world.locked_blocks,
+    )
+    sys_apply_input(mut wall_world.game, mut wall_world.positions, wall_world.active_pieces, wall_world.locked_blocks, rot)
+    assert wall_world.game.active_rotation == 0
+    assert wall_world.game.active_x == 0
+}
+
+test "gravity drops piece, locks on floor, and spawns all 7 standard pieces across one bag" {
+    let world: TetrisWorld = TetrisWorld.new(12345, 2)
+    let tick_state: ecs.schedule.TickState = ecs.schedule.TickState.new(FIXED_DELTA_SECONDS)
+
+    let seen_i: bool = false
+    let seen_o: bool = false
+    let seen_t: bool = false
+    let seen_s: bool = false
+    let seen_z: bool = false
+    let seen_j: bool = false
+    let seen_l: bool = false
+
+    for _piece in 0..7 {
+        match world.game.active_kind {
+            .I => { seen_i = true },
+            .O => { seen_o = true },
+            .T => { seen_t = true },
+            .S => { seen_s = true },
+            .Z => { seen_z = true },
+            .J => { seen_j = true },
+            .L => { seen_l = true },
+        }
+        let locked_before: u32 = world.locked_blocks.len()
+        let step_guard: u32 = 0
+        while world.locked_blocks.len() == locked_before && !world.game.game_over && step_guard < 30 {
+            run_tetris_tick(mut world, mut tick_state, [.SoftDrop])
+            step_guard += 1
+        }
+        assert world.locked_blocks.len() > locked_before || world.game.lines_cleared > 0
+    }
+    assert seen_i && seen_o && seen_t && seen_s && seen_z && seen_j && seen_l
+
+    let gworld: TetrisWorld = new_empty_world(3)
+    assert spawn_piece_explicit(
+        mut gworld.game,
+        .O,
+        4,
+        17,
+        0,
+        mut gworld.entities,
+        mut gworld.positions,
+        mut gworld.glyphs,
+        mut gworld.active_pieces,
+        gworld.locked_blocks,
+    )
+    let gtick: ecs.schedule.TickState = ecs.schedule.TickState.new(FIXED_DELTA_SECONDS)
+    run_tetris_tick(mut gworld, mut gtick, [])
+    assert gworld.game.active_y == 17
+    run_tetris_tick(mut gworld, mut gtick, [])
+    assert gworld.game.active_y == 17
+    run_tetris_tick(mut gworld, mut gtick, [])
+    assert gworld.game.active_y == 18
+    assert gworld.locked_blocks.len() == 0
+
+    run_tetris_tick(mut gworld, mut gtick, [])
+    run_tetris_tick(mut gworld, mut gtick, [])
+    run_tetris_tick(mut gworld, mut gtick, [])
+    assert gworld.locked_blocks.len() == 4
+    assert gworld.active_pieces.len() == 4
+    assert gworld.game.active_y == SPAWN_Y
+}
+
+test "full-row line clear despawns cleared row entities via CommandBuffer and shifts rows above down" {
+    let world: TetrisWorld = new_empty_world(100)
+    let tick_state: ecs.schedule.TickState = ecs.schedule.TickState.new(FIXED_DELTA_SECONDS)
+
+    for x in 0..10 {
+        add_locked_block(mut world, x.to_i32(), 19, .I)
+    }
+    add_locked_block(mut world, 2, 18, .S)
+    add_locked_block(mut world, 7, 18, .Z)
+    for x in 0..10 {
+        add_locked_block(mut world, x.to_i32(), 17, .T)
+    }
+    add_locked_block(mut world, 5, 16, .L)
+
+    assert world.locked_blocks.len() == 23
+    assert world.entities.alive_count() == 23
+
+    run_tetris_tick(mut world, mut tick_state, [])
+
+    assert world.game.lines_cleared == 2
+    assert world.game.score == 300
+    assert world.locked_blocks.len() == 3
+    assert world.entities.alive_count() == 3
+    assert world.positions.len() == 3
+    assert world.glyphs.len() == 3
+
+    assert is_cell_occupied(2, 19, world.locked_blocks)
+    assert is_cell_occupied(7, 19, world.locked_blocks)
+    assert is_cell_occupied(5, 18, world.locked_blocks)
+    ecs.storage.query_2(world.locked_blocks, world.positions) { _entity, blk, pos =>
+        assert pos == board_to_grid_pos(blk.board_x, blk.board_y)
+    }
+}
+
+test "kbm event mapping, centered padded layout, small-terminal auto-pause, and minimal rendering" {
+    let no_mods: ecs.kbm.Modifiers = ecs.kbm.Modifiers.none()
+    assert map_kbm_event_to_action(.Key { key: .ArrowLeft, phase: .Press, mods: no_mods }) == .Some(.MoveLeft)
+    assert map_kbm_event_to_action(.Key { key: .ArrowRight, phase: .Repeat, mods: no_mods }) == .Some(.MoveRight)
+    assert map_kbm_event_to_action(.Key { key: .ArrowRight, phase: .Release, mods: no_mods }) == .None
+    assert map_kbm_event_to_action(.Key { key: .Char(std.text.Char('a')), phase: .Press, mods: no_mods }) == .Some(.MoveLeft)
+    assert map_kbm_event_to_action(.Key { key: .Char(std.text.Char('d')), phase: .Press, mods: no_mods }) == .Some(.MoveRight)
+    assert map_kbm_event_to_action(.Key { key: .Char(std.text.Char('r')), phase: .Press, mods: no_mods }) == .Some(.Rotate)
+    assert map_kbm_event_to_action(.Key { key: .Char(std.text.Char('r')), phase: .Repeat, mods: no_mods }) == .None
+    assert map_kbm_event_to_action(.Key { key: .ArrowUp, phase: .Press, mods: no_mods }) == .Some(.Rotate)
+    assert map_kbm_event_to_action(.Key { key: .Space, phase: .Press, mods: no_mods }) == .Some(.HardDrop)
+    assert map_kbm_event_to_action(.Key { key: .Space, phase: .Repeat, mods: no_mods }) == .None
+    assert map_kbm_event_to_action(.Key { key: .ArrowDown, phase: .Press, mods: no_mods }) == .Some(.SoftDrop)
+    assert map_kbm_event_to_action(.Key { key: .Char(std.text.Char('s')), phase: .Press, mods: no_mods }) == .Some(.SoftDrop)
+    assert map_kbm_event_to_action(.Key { key: .Char(std.text.Char('q')), phase: .Press, mods: no_mods }) == .Some(.Quit)
+    assert map_kbm_event_to_action(.Key { key: .Escape, phase: .Press, mods: no_mods }) == .Some(.Quit)
+    assert map_kbm_event_to_action(.Key { key: .CtrlC, phase: .Press, mods: no_mods }) == .Some(.Quit)
+
+    let world: TetrisWorld = new_empty_world(2)
+    let tick_state: ecs.schedule.TickState = ecs.schedule.TickState.new(FIXED_DELTA_SECONDS)
+    assert spawn_piece_explicit(
+        mut world.game,
+        .O,
+        4,
+        2,
+        0,
+        mut world.entities,
+        mut world.positions,
+        mut world.glyphs,
+        mut world.active_pieces,
+        world.locked_blocks,
+    )
+
+    // Small terminal pauses simulation and displays PAUSED.
+    sync_terminal_pause(mut world, 30, 18)
+    assert world.game.paused_too_small
+    let y_before: i32 = world.game.active_y
+    for _ in 0..10 {
+        run_tetris_tick(mut world, mut tick_state, [])
+    }
+    assert world.game.active_y == y_before
+
+    let small_fb: ecs.render.tui.FrameBuffer = ecs.render.tui.FrameBuffer.new(30, 18)
+    render_tetris_frame(mut small_fb, world.game, world.positions, world.glyphs)
+    let saw_paused: bool = false
+    for r in 0..small_fb.height() {
+        if small_fb.row_text(r).contains("PAUSED") {
+            saw_paused = true
+        }
+    }
+    assert saw_paused
+
+    // Quit still works while paused on a small terminal.
+    run_tetris_tick(mut world, mut tick_state, [.Quit])
+    assert world.game.quit_requested
+    world.game.quit_requested = false
+
+    // Restoring terminal size resumes gameplay and centers the board with left & right padding.
+    sync_terminal_pause(mut world, 80, 24)
+    assert !world.game.paused_too_small
+    let layout: BoardLayout = compute_board_layout(80, 24)
+    assert !layout.too_small
+    assert layout.cell_w == 2
+    assert layout.cell_h == 1
+    assert layout.outer_x >= MIN_PAD_X
+    assert layout.frame_w - (layout.outer_x + layout.total_w) >= MIN_PAD_X
+    assert layout.divider_x == layout.board_x + layout.board_px_w
+    assert layout.hud_x == layout.divider_x + 1
+
+    let fb: ecs.render.tui.FrameBuffer = ecs.render.tui.FrameBuffer.new(80, 24)
+    render_tetris_frame(mut fb, world.game, world.positions, world.glyphs)
+    assert fb.get(layout.outer_x, layout.outer_y) == .Some(ecs.render.tui.Glyph.new(std.text.Char('┌'), .BrightWhite, .Default))
+    assert fb.get(layout.divider_x, layout.outer_y) == .Some(ecs.render.tui.Glyph.new(std.text.Char('┬'), .BrightWhite, .Default))
+    assert fb.get(layout.divider_x, layout.outer_y + layout.total_h - 1) == .Some(ecs.render.tui.Glyph.new(std.text.Char('┴'), .BrightWhite, .Default))
+    for r in 0..fb.height() {
+        let line: str = fb.row_text(r)
+        assert !line.contains("BLOOD ECS TETRIS")
+        assert !line.contains("Controls")
+    }
+
+    let big_layout: BoardLayout = compute_board_layout(120, 44)
+    assert !big_layout.too_small
+    assert big_layout.cell_w == 4
+    assert big_layout.cell_h == 2
+    assert big_layout.board_px_w == 40
+    assert big_layout.board_px_h == 40
+    assert big_layout.outer_x >= MIN_PAD_X
+    assert big_layout.frame_w - (big_layout.outer_x + big_layout.total_w) >= MIN_PAD_X
+}

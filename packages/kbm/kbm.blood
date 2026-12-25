@@ -1,0 +1,607 @@
+namespace ecs.kbm
+
+// --- Backend-Agnostic Keyboard & Mouse Types (`needs {}`) ---
+
+/// Logical keyboard key identity normalized for press/release matching.
+@derive(Copy, Eq, Hash, Show)
+pub enum KeyCode {
+    ArrowUp
+    ArrowDown
+    ArrowLeft
+    ArrowRight
+    Enter
+    Space
+    Escape
+    Backspace
+    Tab
+    Insert
+    Delete
+    Home
+    End
+    PageUp
+    PageDown
+    Function(u8)
+    Char(std.text.Char)
+    CtrlC
+}
+
+/// Normalizes an ASCII uppercase scalar (`'A'..='Z'`) to lowercase (`'a'..='z'`) so key press
+/// and release transitions always match the same `KeyCode` regardless of Shift state.
+pub fn normalize_key_scalar(code: u32) -> Option<std.text.Char> needs {} {
+    let lowered: u32 = if code >= 'A' && code <= 'Z' {
+        code + ('a' - 'A')
+    } else {
+        code
+    }
+    std.text.Char.check(lowered)
+}
+
+/// Constructs a normalized `KeyCode.Char` from an ASCII/Unicode scalar when valid.
+pub fn KeyCode.from_char(ch: std.text.Char) -> KeyCode needs {} {
+    let raw: u32 = ch.to_u64().to_u32()
+    if raw == ' ' {
+        .Space
+    } else if normalize_key_scalar(raw) is .Some(norm) {
+        .Char(norm)
+    } else {
+        .Char(ch)
+    }
+}
+
+/// Key transition phase reported by the host backend.
+@derive(Copy, Eq, Hash, Show)
+pub enum KeyPhase {
+    Press
+    Repeat
+    Release
+}
+
+/// Modifier key flags active during a keyboard or mouse event.
+@derive(Copy, Eq, Hash, Show)
+pub struct Modifiers {
+    pub shift: bool
+    pub ctrl: bool
+    pub alt: bool
+    pub super_key: bool
+}
+
+/// Returns empty (no active modifiers) `Modifiers`.
+pub fn Modifiers.none() -> Modifiers needs {} {
+    Modifiers { shift: false, ctrl: false, alt: false, super_key: false }
+}
+
+/// Logical mouse button identity.
+@derive(Copy, Eq, Hash, Show)
+pub enum MouseButton {
+    Left
+    Middle
+    Right
+    Extra(u8)
+}
+
+/// Mouse transition or movement event in cell/grid coordinates.
+@derive(Copy, Eq, Hash, Show)
+pub enum MouseEventKind {
+    Press(MouseButton)
+    Release(MouseButton)
+    Move
+    ScrollUp
+    ScrollDown
+    ScrollLeft
+    ScrollRight
+    Leave
+}
+
+/// Backend-agnostic keyboard, mouse, and focus event consumed by `KbmState`.
+@derive(Copy, Eq, Hash, Show)
+pub enum KbmEvent {
+    Key { key: KeyCode, phase: KeyPhase, mods: Modifiers }
+    Mouse { kind: MouseEventKind, x: i32, y: i32, mods: Modifiers }
+    FocusGained
+    FocusLost
+}
+
+// --- Retained Keyboard & Mouse State (`needs {}`) ---
+
+priv fn contains_key(list: Vec<KeyCode>, target: KeyCode) -> bool needs {} {
+    for i in 0..list.len() {
+        if list[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn push_unique_key(mut list: Vec<KeyCode>, target: KeyCode) needs {} {
+    if !contains_key(list, target) {
+        list.push(target)
+    }
+}
+
+priv fn remove_key(mut list: Vec<KeyCode>, target: KeyCode) needs {} {
+    let i: u64 = 0
+    while i < list.len() {
+        if list[i] == target {
+            let last: u64 = list.len() - 1
+            if i < last {
+                list.swap(i, last)
+            }
+            list.truncate(last)
+            return
+        }
+        i += 1
+    }
+}
+
+priv fn contains_button(list: Vec<MouseButton>, target: MouseButton) -> bool needs {} {
+    for i in 0..list.len() {
+        if list[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn push_unique_button(mut list: Vec<MouseButton>, target: MouseButton) needs {} {
+    if !contains_button(list, target) {
+        list.push(target)
+    }
+}
+
+priv fn remove_button(mut list: Vec<MouseButton>, target: MouseButton) needs {} {
+    let i: u64 = 0
+    while i < list.len() {
+        if list[i] == target {
+            let last: u64 = list.len() - 1
+            if i < last {
+                list.swap(i, last)
+            }
+            list.truncate(last)
+            return
+        }
+        i += 1
+    }
+}
+
+/// Retained per-tick keyboard and mouse input state following the standard ECS `ButtonInput` model.
+///
+/// - `is_key_held` persists across fixed ticks from `Press` until `Release` (or `FocusLost`) when
+///   the backend reports key releases (`supports_key_release == true`).
+/// - `key_just_pressed`, `key_just_released`, and `key_repeated` reflect transitions observed in
+///   the current tick and clear on `clear_edges()` at the end of each tick.
+@derive(Eq)
+pub struct KbmState {
+    priv keys_held: Vec<KeyCode>
+    priv keys_just_pressed: Vec<KeyCode>
+    priv keys_just_released: Vec<KeyCode>
+    priv keys_repeated: Vec<KeyCode>
+    priv buttons_held: Vec<MouseButton>
+    priv buttons_just_pressed: Vec<MouseButton>
+    priv buttons_just_released: Vec<MouseButton>
+    pub mouse_x: i32
+    pub mouse_y: i32
+    pub scroll_dx: i32
+    pub scroll_dy: i32
+    pub focused: bool
+    pub supports_key_release: bool
+}
+
+/// Constructs an empty `KbmState`. Pass `supports_key_release: true` when the host reports real
+/// key-release events (e.g., Kitty keyboard protocol or native desktop windowing).
+pub fn KbmState.new(supports_key_release: bool) -> KbmState needs {} {
+    KbmState {
+        keys_held: Vec.with_capacity(16),
+        keys_just_pressed: Vec.with_capacity(16),
+        keys_just_released: Vec.with_capacity(16),
+        keys_repeated: Vec.with_capacity(16),
+        buttons_held: Vec.with_capacity(8),
+        buttons_just_pressed: Vec.with_capacity(8),
+        buttons_just_released: Vec.with_capacity(8),
+        mouse_x: 0,
+        mouse_y: 0,
+        scroll_dx: 0,
+        scroll_dy: 0,
+        focused: true,
+        supports_key_release,
+    }
+}
+
+/// Updates whether the host backend reports real key-release events.
+/// Turning it off clears `keys_held` so no key can stay permanently stuck.
+pub fn KbmState.set_supports_key_release(mut state: KbmState, supported: bool) needs {} {
+    if state.supports_key_release != supported {
+        state.supports_key_release = supported
+        if !supported {
+            state.keys_held.clear()
+        }
+    }
+}
+
+/// Clears all held keys and mouse buttons (called automatically on `FocusLost`).
+pub fn KbmState.release_all(mut state: KbmState) needs {} {
+    for i in 0..state.keys_held.len() {
+        push_unique_key(mut state.keys_just_released, state.keys_held[i])
+    }
+    state.keys_held.clear()
+    for i in 0..state.buttons_held.len() {
+        push_unique_button(mut state.buttons_just_released, state.buttons_held[i])
+    }
+    state.buttons_held.clear()
+}
+
+/// Clears per-tick edge sets (`just_pressed`, `just_released`, `repeated`, scroll deltas) while
+/// preserving currently held keys and mouse buttons. Call once per fixed simulation tick.
+pub fn KbmState.clear_edges(mut state: KbmState) needs {} {
+    state.keys_just_pressed.clear()
+    state.keys_just_released.clear()
+    state.keys_repeated.clear()
+    state.buttons_just_pressed.clear()
+    state.buttons_just_released.clear()
+    state.scroll_dx = 0
+    state.scroll_dy = 0
+}
+
+/// Applies a single `KbmEvent` to `state`.
+pub fn KbmState.ingest(mut state: KbmState, event: KbmEvent) needs {} {
+    match event {
+        .Key { key, phase, .. } => {
+            match phase {
+                .Press => {
+                    if state.supports_key_release {
+                        if !contains_key(state.keys_held, key) {
+                            state.keys_held.push(key)
+                            push_unique_key(mut state.keys_just_pressed, key)
+                        }
+                    } else {
+                        push_unique_key(mut state.keys_just_pressed, key)
+                    }
+                },
+                .Repeat => {
+                    // Never re-insert into `keys_held` on `Repeat`: a late/in-flight repeat
+                    // arriving after `Release` would otherwise permanently stick the key down.
+                    push_unique_key(mut state.keys_repeated, key)
+                },
+                .Release => {
+                    // Observing any real Release event proves the backend supports key releases.
+                    state.supports_key_release = true
+                    if contains_key(state.keys_held, key) {
+                        remove_key(mut state.keys_held, key)
+                        push_unique_key(mut state.keys_just_released, key)
+                    }
+                },
+            }
+        },
+        .Mouse { kind, x, y, .. } => {
+            state.mouse_x = x
+            state.mouse_y = y
+            match kind {
+                .Press(btn) => {
+                    if !contains_button(state.buttons_held, btn) {
+                        state.buttons_held.push(btn)
+                        push_unique_button(mut state.buttons_just_pressed, btn)
+                    }
+                },
+                .Release(btn) => {
+                    if contains_button(state.buttons_held, btn) {
+                        remove_button(mut state.buttons_held, btn)
+                        push_unique_button(mut state.buttons_just_released, btn)
+                    }
+                },
+                .Move => {},
+                .ScrollUp => { state.scroll_dy -= 1 },
+                .ScrollDown => { state.scroll_dy += 1 },
+                .ScrollLeft => { state.scroll_dx -= 1 },
+                .ScrollRight => { state.scroll_dx += 1 },
+                .Leave => {},
+            }
+        },
+        .FocusGained => {
+            state.focused = true
+        },
+        .FocusLost => {
+            state.focused = false
+            state.release_all()
+        },
+    }
+}
+
+/// Applies a slice of `KbmEvent` values in FIFO order.
+pub fn KbmState.ingest_all(mut state: KbmState, events: [KbmEvent]) needs {} {
+    for i in 0..events.len() {
+        state.ingest(events[i])
+    }
+}
+
+/// Returns `true` if `key` is currently held down.
+pub fn KbmState.is_key_held(state: KbmState, key: KeyCode) -> bool needs {} {
+    contains_key(state.keys_held, key)
+}
+
+/// Returns `true` if `key` transitioned to pressed during the current tick.
+pub fn KbmState.key_just_pressed(state: KbmState, key: KeyCode) -> bool needs {} {
+    contains_key(state.keys_just_pressed, key)
+}
+
+/// Returns `true` if `key` transitioned to released during the current tick.
+pub fn KbmState.key_just_released(state: KbmState, key: KeyCode) -> bool needs {} {
+    contains_key(state.keys_just_released, key)
+}
+
+/// Returns `true` if the host sent a key-repeat event for `key` during the current tick.
+pub fn KbmState.key_repeated(state: KbmState, key: KeyCode) -> bool needs {} {
+    contains_key(state.keys_repeated, key)
+}
+
+/// Returns `true` if any key in `keys` is currently held down.
+pub fn KbmState.any_key_held(state: KbmState, keys: [KeyCode]) -> bool needs {} {
+    for i in 0..keys.len() {
+        if contains_key(state.keys_held, keys[i]) {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns `true` if any key in `keys` was just pressed during the current tick.
+pub fn KbmState.any_key_just_pressed(state: KbmState, keys: [KeyCode]) -> bool needs {} {
+    for i in 0..keys.len() {
+        if contains_key(state.keys_just_pressed, keys[i]) {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns `true` if any key in `keys` received a host repeat event during the current tick.
+pub fn KbmState.any_key_repeated(state: KbmState, keys: [KeyCode]) -> bool needs {} {
+    for i in 0..keys.len() {
+        if contains_key(state.keys_repeated, keys[i]) {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns `true` if mouse `button` is currently held down.
+pub fn KbmState.is_mouse_held(state: KbmState, button: MouseButton) -> bool needs {} {
+    contains_button(state.buttons_held, button)
+}
+
+/// Returns `true` if mouse `button` was just pressed during the current tick.
+pub fn KbmState.mouse_just_pressed(state: KbmState, button: MouseButton) -> bool needs {} {
+    contains_button(state.buttons_just_pressed, button)
+}
+
+/// Returns `true` if mouse `button` was just released during the current tick.
+pub fn KbmState.mouse_just_released(state: KbmState, button: MouseButton) -> bool needs {} {
+    contains_button(state.buttons_just_released, button)
+}
+
+// --- Deterministic DAS / ARR Auto-Repeat Timers (`needs {}`) ---
+
+/// Bidirectional Delayed Auto Shift (DAS) + Auto Repeat Rate (ARR) controller with
+/// last-pressed-wins SOCD priority.
+///
+/// - When `supports_key_release` is `true`, ignores OS repeat completely: fires immediately on
+///   press, charges for `das_ticks`, then repeats every `arr_ticks` while held — unaffected by
+///   pressing/releasing other unrelated keys (e.g., tapping Rotate while holding Right).
+/// - When `supports_key_release` is `false` (legacy terminals without key-release), falls back
+///   cleanly to firing on `just_pressed` and OS `repeated` events without sticking.
+@derive(Copy, Eq, Hash, Show)
+pub struct DirectionalDas {
+    pub das_ticks: u32
+    pub arr_ticks: u32
+    priv active_dir: i32
+    priv charge_ticks: u32
+    priv arr_ticks_elapsed: u32
+}
+
+/// Constructs a `DirectionalDas` with initial delay `das_ticks` and repeat period `arr_ticks`.
+pub fn DirectionalDas.new(das_ticks: u32, arr_ticks: u32) -> DirectionalDas needs {}
+    requires arr_ticks > 0
+{
+    DirectionalDas {
+        das_ticks,
+        arr_ticks,
+        active_dir: 0,
+        charge_ticks: 0,
+        arr_ticks_elapsed: 0,
+    }
+}
+
+/// Resets active direction and timers (e.g., on pause or game over).
+pub fn DirectionalDas.reset(mut das: DirectionalDas) needs {} {
+    das.active_dir = 0
+    das.charge_ticks = 0
+    das.arr_ticks_elapsed = 0
+}
+
+/// Advances `das` by one fixed simulation tick and returns `-1`, `0`, or `+1` for this tick.
+pub fn DirectionalDas.step(
+    mut das: DirectionalDas,
+    kbm: KbmState,
+    neg_keys: [KeyCode],
+    pos_keys: [KeyCode],
+) -> i32 needs {} {
+    let neg_pressed: bool = kbm.any_key_just_pressed(neg_keys)
+    let pos_pressed: bool = kbm.any_key_just_pressed(pos_keys)
+
+    if !kbm.supports_key_release {
+        let neg_rep: bool = kbm.any_key_repeated(neg_keys)
+        let pos_rep: bool = kbm.any_key_repeated(pos_keys)
+        if pos_pressed && !neg_pressed {
+            return 1
+        }
+        if neg_pressed && !pos_pressed {
+            return -1
+        }
+        if pos_rep && !neg_rep {
+            return 1
+        }
+        if neg_rep && !pos_rep {
+            return -1
+        }
+        return 0
+    }
+
+    let neg_held: bool = kbm.any_key_held(neg_keys)
+    let pos_held: bool = kbm.any_key_held(pos_keys)
+
+    // Rising edges take priority (last-pressed direction wins) and emit immediately.
+    // If the key was also released within the same tick (`!pos_held`/`!neg_held`), emit the tap
+    // without leaving `active_dir` latched for the following tick.
+    if pos_pressed && !neg_pressed {
+        if pos_held {
+            das.active_dir = 1
+            das.charge_ticks = 0
+            das.arr_ticks_elapsed = 0
+        } else if neg_held {
+            das.active_dir = -1
+            das.charge_ticks = 0
+            das.arr_ticks_elapsed = 0
+        } else {
+            das.reset()
+        }
+        return 1
+    }
+    if neg_pressed && !pos_pressed {
+        if neg_held {
+            das.active_dir = -1
+            das.charge_ticks = 0
+            das.arr_ticks_elapsed = 0
+        } else if pos_held {
+            das.active_dir = 1
+            das.charge_ticks = 0
+            das.arr_ticks_elapsed = 0
+        } else {
+            das.reset()
+        }
+        return -1
+    }
+
+    // Reconcile held state if the active direction was released while the opposite is still held.
+    if das.active_dir == 1 && !pos_held {
+        if neg_held {
+            das.active_dir = -1
+            das.charge_ticks = 0
+            das.arr_ticks_elapsed = 0
+            return -1
+        }
+        das.reset()
+        return 0
+    }
+    if das.active_dir == -1 && !neg_held {
+        if pos_held {
+            das.active_dir = 1
+            das.charge_ticks = 0
+            das.arr_ticks_elapsed = 0
+            return 1
+        }
+        das.reset()
+        return 0
+    }
+    if das.active_dir == 0 {
+        if pos_held && !neg_held {
+            das.active_dir = 1
+            das.charge_ticks = 0
+            das.arr_ticks_elapsed = 0
+        } else if neg_held && !pos_held {
+            das.active_dir = -1
+            das.charge_ticks = 0
+            das.arr_ticks_elapsed = 0
+        } else {
+            return 0
+        }
+    }
+
+    // Charge DAS, then emit every `arr_ticks` while the active direction remains held.
+    if das.charge_ticks < das.das_ticks {
+        das.charge_ticks += 1
+        if das.charge_ticks >= das.das_ticks {
+            das.arr_ticks_elapsed = 0
+            return das.active_dir
+        }
+        return 0
+    }
+
+    das.arr_ticks_elapsed += 1
+    if das.arr_ticks_elapsed >= das.arr_ticks {
+        das.arr_ticks_elapsed = 0
+        return das.active_dir
+    }
+    0
+}
+
+/// Single-action hold-repeat timer (e.g., Soft Drop) with optional initial delay and repeat period.
+@derive(Copy, Eq, Hash, Show)
+pub struct HoldRepeat {
+    pub initial_delay_ticks: u32
+    pub repeat_ticks: u32
+    priv holding: bool
+    priv delay_elapsed: u32
+    priv repeat_elapsed: u32
+}
+
+/// Constructs a `HoldRepeat` timer firing on initial press, waiting `initial_delay_ticks`, then
+/// repeating every `repeat_ticks` while held.
+pub fn HoldRepeat.new(initial_delay_ticks: u32, repeat_ticks: u32) -> HoldRepeat needs {}
+    requires repeat_ticks > 0
+{
+    HoldRepeat {
+        initial_delay_ticks,
+        repeat_ticks,
+        holding: false,
+        delay_elapsed: 0,
+        repeat_elapsed: 0,
+    }
+}
+
+/// Resets held repeat state.
+pub fn HoldRepeat.reset(mut rep: HoldRepeat) needs {} {
+    rep.holding = false
+    rep.delay_elapsed = 0
+    rep.repeat_elapsed = 0
+}
+
+/// Advances `rep` by one fixed tick and returns `true` when the action should trigger this tick.
+pub fn HoldRepeat.step(mut rep: HoldRepeat, kbm: KbmState, keys: [KeyCode]) -> bool needs {} {
+    let pressed: bool = kbm.any_key_just_pressed(keys)
+    if !kbm.supports_key_release {
+        return pressed || kbm.any_key_repeated(keys)
+    }
+
+    let held: bool = kbm.any_key_held(keys)
+    if pressed {
+        if held {
+            rep.holding = true
+            rep.delay_elapsed = 0
+            rep.repeat_elapsed = 0
+        } else {
+            rep.reset()
+        }
+        return true
+    }
+    if !held {
+        rep.reset()
+        return false
+    }
+    if !rep.holding {
+        rep.holding = true
+        rep.delay_elapsed = 0
+        rep.repeat_elapsed = 0
+    }
+    if rep.delay_elapsed < rep.initial_delay_ticks {
+        rep.delay_elapsed += 1
+        if rep.delay_elapsed >= rep.initial_delay_ticks {
+            rep.repeat_elapsed = 0
+            return true
+        }
+        return false
+    }
+    rep.repeat_elapsed += 1
+    if rep.repeat_elapsed >= rep.repeat_ticks {
+        rep.repeat_elapsed = 0
+        return true
+    }
+    false
+}

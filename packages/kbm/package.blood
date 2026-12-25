@@ -1,0 +1,6 @@
+/// `ecs.kbm`: pure keyboard and mouse input state, edge detection, and deterministic DAS/ARR repeat timers.
+Package {
+    name: "ecs.kbm"
+    caps: []
+    deps: []
+}

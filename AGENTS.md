@@ -27,26 +27,32 @@ Use `mf` for all Montflow artifact operations. Discover with `mf <domain> list` 
 
 ## Workspace Architecture
 
-The root [workspace.blood](workspace.blood) declares five segregated library packages under `packages/*`, each with `caps: []` (pure Blood, no ambient host capabilities), plus runnable example binaries under `examples/*`.
+The root [workspace.blood](workspace.blood) declares segregated library packages under `packages/*` plus runnable example binaries under `examples/*`.
 
 | Path | Namespace | Responsibility | Allowed Internal Dependencies |
 |---|---|---|---|
-| `packages/entity` | `ecs.entity` | Generational `EntityId`, `EntityError`, and free-list `EntityAllocator` | None |
-| `packages/storage` | `ecs.storage` | Typed sparse-set component columns | `ecs.entity` |
-| `packages/command` | `ecs.command` | Deterministic deferred command queues | `ecs.entity` |
-| `packages/schedule` | `ecs.schedule` | Explicit pipeline phases and deterministic system scheduling | `ecs.entity`, `ecs.command` |
-| `packages/sim` | `ecs.sim` | Top-level simulation harness composing all ECS layers | `ecs.entity`, `ecs.storage`, `ecs.command`, `ecs.schedule` |
-| `examples/*` | `examples.*` | Runnable example binaries exercising the ECS with explicit host capabilities (e.g., `caps: [.Stdio]`) | `ecs.entity`, `ecs.storage`, `ecs.command`, `ecs.schedule` (and `ecs.sim` if needed) |
+| `packages/entity` | `ecs.entity` | Generational `EntityId`, `EntityError`, and free-list `EntityAllocator` (`caps: []`) | None |
+| `packages/storage` | `ecs.storage` | Typed sparse-set component columns (`caps: []`) | `ecs.entity` |
+| `packages/command` | `ecs.command` | Deterministic deferred command queues (`caps: []`) | `ecs.entity` |
+| `packages/schedule` | `ecs.schedule` | Explicit pipeline phases and deterministic system scheduling (`caps: []`) | `ecs.entity`, `ecs.command` |
+| `packages/sim` | `ecs.sim` | Top-level simulation harness composing all ECS layers (`caps: []`) | `ecs.entity`, `ecs.storage`, `ecs.command`, `ecs.schedule` |
+| `packages/tui_session` | `ecs.tui_session` | Scoped terminal raw-mode, signal-watcher, and pull-based event polling session (`caps: []`) | None |
+| `packages/kbm` | `ecs.kbm` | Pure keyboard & mouse input state (`KeyCode`, `KbmEvent`, `KbmState` held/edge tracking, `DirectionalDas`, `HoldRepeat`; `caps: []`) | None |
+| `packages/render_tui` | `ecs.render.tui` | Game-agnostic 2D grid TUI renderer (`GridPos`, `Glyph`, pure `FrameBuffer` + `sys_build_frame`/`sys_build_frame_scaled`, and thin effectful `TuiPresenter` over Blood's `tui`; `caps: [.Env]`, `ffi: Ffi {}`) | `ecs.entity`, `ecs.storage`, `ecs.kbm` (plus `tui` from `.Blood`) |
+| `examples/*` (e.g., `examples/tetris_tui`) | `examples.*` (`examples.tetris_tui`) | Runnable example binaries exercising the ECS with explicit host capabilities (e.g., `examples/tetris_tui` playable Tetris clone with `caps: [.Env, .Stdio]`, `ffi: Ffi {}`) | `ecs.entity`, `ecs.storage`, `ecs.command`, `ecs.schedule`, `ecs.kbm`, `ecs.render.tui` (and `ecs.sim` if needed) |
 
 ### Allowed Dependency DAG
 
 ```text
 ecs.entity
-├── ecs.storage ──────────────────────┐
-├── ecs.command ──┬── ecs.schedule ───┼──▶ ecs.sim / examples/*
-└─────────────────┴───────────────────┘
+├── ecs.storage ──┬── ecs.render.tui ──┐
+├── ecs.command ──┴── ecs.schedule ────┼──▶ ecs.sim / examples/*
+└──────────────────────────────────────┤
+ecs.kbm ──────────┴────────────────────┘
+ecs.tui_session (standalone)
 ```
 
 - Edges are strictly acyclic and enforced in each package's `package.blood` `deps` list.
-- Core library packages under `packages/*` remain pure (`caps: []`). Runnable binaries under `examples/*` declare only the explicit host capabilities they require (such as `caps: [.Stdio]`), while keeping simulation systems pure (`needs {}`).
+- Core ECS packages (`entity`, `storage`, `command`, `schedule`, `sim`, `kbm`, `tui_session`) remain pure (`caps: []`). `packages/render_tui` declares `caps: [.Env]` and `ffi: Ffi {}` strictly for Blood's `tui` terminal backend while keeping `FrameBuffer`, `GridPos`, `Glyph`, `sys_build_frame`, and `translate_terminal_event` pure (`needs {}`).
+- Runnable binaries under `examples/*` (such as `examples/tetris_tui`) declare only the explicit host capabilities they require (`caps: [.Env, .Stdio]`), while keeping simulation systems pure (`needs {}`).
 - Test-only verification dependencies (such as `verify` from `.Blood`) belong strictly in `test_deps`, never in `deps`.
