@@ -1,5 +1,198 @@
 namespace ecs.schedule
 
-/// Placeholder marker for the `ecs.schedule` package stub.
-@derive(Copy)
-pub struct ScheduleStub {}
+/// Explicit ordered pipeline phases modeled after Flecs's built-in phase pipeline,
+/// kept flat and static with no hidden dependency graph.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Phase {
+    Input
+    Update
+    PostUpdate
+    Flush
+}
+
+/// Canonical execution order for a single simulation tick.
+pub const PIPELINE_PHASES: [Phase; 4] = [.Input, .Update, .PostUpdate, .Flush]
+
+/// Returns the 0-based deterministic ordinal of `phase` within a tick.
+pub fn Phase.order(phase: Phase) -> u8 needs {} {
+    match phase {
+        .Input => 0,
+        .Update => 1,
+        .PostUpdate => 2,
+        .Flush => 3,
+    }
+}
+
+/// Returns the next phase in the pipeline, or `.None` after `Phase.Flush`.
+pub fn Phase.next(phase: Phase) -> Option<Phase> needs {} {
+    match phase {
+        .Input => .Some(.Update),
+        .Update => .Some(.PostUpdate),
+        .PostUpdate => .Some(.Flush),
+        .Flush => .None,
+    }
+}
+
+/// Explicit loop-termination signal returned by controlled tick runners.
+@derive(Copy, Eq, Hash, Show)
+pub enum LoopControl {
+    Continue
+    Stop
+}
+
+/// Deterministic fixed-timestep simulation clock state.
+@derive(Copy, Eq, Show)
+pub struct TickState {
+    pub tick: u64
+    pub fixed_delta_seconds: f64
+    pub elapsed_seconds: f64
+}
+
+/// Constructs an initial `TickState` at tick 0 with fixed step `fixed_delta_seconds`.
+pub fn TickState.new(fixed_delta_seconds: f64) -> TickState needs {}
+    requires fixed_delta_seconds > 0.0
+    ensures { s => s.tick == 0 && s.fixed_delta_seconds == fixed_delta_seconds && s.elapsed_seconds == 0.0 }
+{
+    TickState {
+        tick: 0,
+        fixed_delta_seconds,
+        elapsed_seconds: 0.0,
+    }
+}
+
+/// Advances `state` by one fixed timestep.
+pub fn TickState.advance(mut state: TickState) needs {}
+    requires state.fixed_delta_seconds > 0.0
+    ensures { _ => state.tick > 0 }
+{
+    state.tick += 1
+    state.elapsed_seconds += state.fixed_delta_seconds
+}
+
+/// Runs a single pure fixed-timestep tick across all four phases in strict order
+/// (`Input` -> `Update` -> `PostUpdate` -> `Flush`) and then advances `state`.
+pub fn run_tick(
+    mut state: TickState,
+    step: (Phase, TickState) -> () fails E,
+) needs {} fails E
+    requires state.fixed_delta_seconds > 0.0
+{
+    let snapshot: TickState = state
+    for i in 0..PIPELINE_PHASES.len() {
+        step(PIPELINE_PHASES[i], snapshot)?
+    }
+    state.advance()
+}
+
+/// Runs exactly `count` pure fixed-timestep ticks in deterministic order.
+pub fn run_ticks(
+    mut state: TickState,
+    count: u64,
+    step: (Phase, TickState) -> () fails E,
+) needs {} fails E
+    requires state.fixed_delta_seconds > 0.0
+{
+    for _ in 0..count {
+        run_tick(mut state, step)?
+    }
+}
+
+/// Runs pure fixed-timestep ticks up to `max_ticks`, stopping early as soon as
+/// `should_stop(state)` returns `true`. Returns the number of ticks executed.
+pub fn run_until(
+    mut state: TickState,
+    max_ticks: u64,
+    should_stop: (TickState) -> bool,
+    step: (Phase, TickState) -> () fails E,
+) -> u64 needs {} fails E
+    requires state.fixed_delta_seconds > 0.0
+    ensures { executed_ticks => executed_ticks <= max_ticks }
+{
+    let executed_ticks: u64 = 0
+    while executed_ticks < max_ticks {
+        if should_stop(state) {
+            break
+        }
+        run_tick(mut state, step)?
+        executed_ticks += 1
+    }
+    executed_ticks
+}
+
+/// Runs up to `max_ticks` pure fixed-timestep ticks; if any phase returns `LoopControl.Stop`,
+/// finishes the remaining phases of the current tick (so `Flush` always executes), advances
+/// `state`, and terminates the loop. Returns the number of ticks executed.
+pub fn run_controlled(
+    mut state: TickState,
+    max_ticks: u64,
+    step: (Phase, TickState) -> LoopControl fails E,
+) -> u64 needs {} fails E
+    requires state.fixed_delta_seconds > 0.0
+    ensures { executed_ticks => executed_ticks <= max_ticks }
+{
+    let executed_ticks: u64 = 0
+    while executed_ticks < max_ticks {
+        let snapshot: TickState = state
+        let stop_requested: bool = false
+        for i in 0..PIPELINE_PHASES.len() {
+            if step(PIPELINE_PHASES[i], snapshot)? is .Stop {
+                stop_requested = true
+            }
+        }
+        state.advance()
+        executed_ticks += 1
+        if stop_requested {
+            break
+        }
+    }
+    executed_ticks
+}
+
+// --- Effectful Clock Boundary (`needs { std.sys.Clock }`) ---
+
+/// Host-clock accumulator bridging monotonic wall time to pure fixed-timestep ticks.
+@derive(Copy, Eq, Show)
+pub struct ClockAccumulator {
+    pub last_timestamp_nanoseconds: u64
+    pub accumulated_delta_seconds: f64
+    pub max_ticks_per_frame: u64
+}
+
+/// Captures the initial monotonic timestamp from `std.sys.Clock`.
+pub fn ClockAccumulator.start(max_ticks_per_frame: u64) -> ClockAccumulator needs { std.sys.Clock }
+    requires max_ticks_per_frame > 0
+{
+    ClockAccumulator {
+        last_timestamp_nanoseconds: std.sys.Clock.now(),
+        accumulated_delta_seconds: 0.0,
+        max_ticks_per_frame,
+    }
+}
+
+/// Samples `std.sys.Clock`, accumulates elapsed seconds, and executes up to
+/// `accumulator.max_ticks_per_frame` pure fixed-timestep ticks. Returns the ticks run in this frame.
+pub fn step_fixed_updates(
+    mut accumulator: ClockAccumulator,
+    mut state: TickState,
+    step: (Phase, TickState) -> () fails E,
+) -> u64 needs { std.sys.Clock } fails E
+    requires state.fixed_delta_seconds > 0.0 && accumulator.max_ticks_per_frame > 0
+    ensures { executed_ticks => executed_ticks <= accumulator.max_ticks_per_frame }
+{
+    let now_nanoseconds: u64 = std.sys.Clock.now()
+    let delta_nanoseconds: u64 = if now_nanoseconds >= accumulator.last_timestamp_nanoseconds {
+        now_nanoseconds - accumulator.last_timestamp_nanoseconds
+    } else {
+        0
+    }
+    accumulator.last_timestamp_nanoseconds = now_nanoseconds
+    accumulator.accumulated_delta_seconds += delta_nanoseconds.to_f64() / 1_000_000_000.0
+
+    let executed_ticks: u64 = 0
+    while accumulator.accumulated_delta_seconds >= state.fixed_delta_seconds && executed_ticks < accumulator.max_ticks_per_frame {
+        run_tick(mut state, step)?
+        accumulator.accumulated_delta_seconds -= state.fixed_delta_seconds
+        executed_ticks += 1
+    }
+    executed_ticks
+}

@@ -1,5 +1,177 @@
 namespace ecs.sim
 
-/// Placeholder marker for the `ecs.sim` package stub.
-@derive(Copy)
-pub struct SimStub {}
+/// 2D world-space position component.
+@derive(Copy, Eq, Show)
+pub struct Position {
+    pub x: f64
+    pub y: f64
+}
+
+/// 2D velocity component (units per second).
+@derive(Copy, Eq, Show)
+pub struct Velocity {
+    pub dx: f64
+    pub dy: f64
+}
+
+/// Entity health component.
+@derive(Copy, Eq, Show)
+pub struct Health {
+    pub current: i32
+    pub max: i32
+}
+
+/// Explicit simulation world holding disjoint entity, component, and command storages.
+@derive(Eq)
+pub struct SimWorld {
+    pub entities: ecs.entity.EntityAllocator
+    pub positions: ecs.storage.SparseSet<Position>
+    pub velocities: ecs.storage.SparseSet<Velocity>
+    pub healths: ecs.storage.SparseSet<Health>
+    pub commands: ecs.command.CommandBuffer
+}
+
+/// Constructs an empty `SimWorld`.
+pub fn SimWorld.new() -> SimWorld needs {} {
+    SimWorld {
+        entities: ecs.entity.EntityAllocator.new(),
+        positions: ecs.storage.SparseSet.new(),
+        velocities: ecs.storage.SparseSet.new(),
+        healths: ecs.storage.SparseSet.new(),
+        commands: ecs.command.CommandBuffer.new(),
+    }
+}
+
+/// Pure movement integration system operating only on `(mut Position, Velocity)`.
+pub fn sys_integrate_movement(
+    mut positions: ecs.storage.SparseSet<Position>,
+    velocities: ecs.storage.SparseSet<Velocity>,
+    delta_seconds: f64,
+) needs {} {
+    ecs.storage.query_2_mut_a(mut positions, velocities) { _entity, mut position, velocity =>
+        position.x += velocity.dx * delta_seconds
+        position.y += velocity.dy * delta_seconds
+    }
+}
+
+/// Pure damage system operating only on `(mut Health, mut CommandBuffer)`.
+///
+/// Subtracts `damage` from each entity's `Health.current` and enqueues a deferred
+/// `Command.Despawn(entity)` whenever `current <= 0`.
+pub fn sys_apply_damage_and_mark_dead(
+    mut healths: ecs.storage.SparseSet<Health>,
+    mut commands: ecs.command.CommandBuffer,
+    damage: i32,
+) needs {} {
+    ecs.storage.query_1_mut(mut healths) { entity, mut health =>
+        health.current -= damage
+        if health.current <= 0 {
+            commands.defer_despawn(entity)
+        }
+    }
+}
+
+/// Flush-phase system applying deferred structural commands across all disjoint storages
+/// in strict FIFO order.
+pub fn sys_flush_despawns(
+    mut entities: ecs.entity.EntityAllocator,
+    mut positions: ecs.storage.SparseSet<Position>,
+    mut velocities: ecs.storage.SparseSet<Velocity>,
+    mut healths: ecs.storage.SparseSet<Health>,
+    mut commands: ecs.command.CommandBuffer,
+) needs {} {
+    commands.drain { command =>
+        match command {
+            .Despawn(entity) => {
+                match try entities.despawn(entity) {
+                    .Ok(_) => {
+                        let _ = positions.delete(entity)
+                        let _ = velocities.delete(entity)
+                        let _ = healths.delete(entity)
+                    },
+                    .Err(.StaleGeneration) | .Err(.InvalidIndex) | .Err(.AllocatorExhausted) => {},
+                }
+            },
+            .ClearEntity(entity) => {
+                let _ = positions.delete(entity)
+                let _ = velocities.delete(entity)
+                let _ = healths.delete(entity)
+            },
+            .Spawn => {
+                match try entities.spawn() {
+                    .Ok(_) => {},
+                    .Err(.AllocatorExhausted) | .Err(.InvalidIndex) | .Err(.StaleGeneration) => {},
+                }
+            },
+            .AddComponent { .. } => {},
+            .RemoveComponent { .. } => {},
+        }
+    }
+}
+
+/// Executes `ticks` fixed-timestep ticks of the headless simulation through `ecs.schedule`.
+pub fn run_sim_ticks(
+    mut world: SimWorld,
+    mut tick_state: ecs.schedule.TickState,
+    ticks: u64,
+    damage_per_tick: i32,
+) needs {}
+    requires tick_state.fixed_delta_seconds > 0.0
+{
+    ecs.schedule.run_ticks(mut tick_state, ticks) { phase, current_tick =>
+        match phase {
+            .Input => {},
+            .Update => {
+                sys_integrate_movement(mut world.positions, world.velocities, current_tick.fixed_delta_seconds)
+            },
+            .PostUpdate => {
+                sys_apply_damage_and_mark_dead(mut world.healths, mut world.commands, damage_per_tick)
+            },
+            .Flush => {
+                sys_flush_despawns(
+                    mut world.entities,
+                    mut world.positions,
+                    mut world.velocities,
+                    mut world.healths,
+                    mut world.commands,
+                )
+            },
+        }
+    }
+}
+
+/// Runs fixed-timestep ticks up to `max_ticks`, stopping early once no entities retain `Health`.
+/// Returns the exact number of ticks executed.
+pub fn run_sim_until_no_mortal_entities(
+    mut world: SimWorld,
+    mut tick_state: ecs.schedule.TickState,
+    max_ticks: u64,
+    damage_per_tick: i32,
+) -> u64 needs {}
+    requires tick_state.fixed_delta_seconds > 0.0
+    ensures { executed_ticks => executed_ticks <= max_ticks }
+{
+    ecs.schedule.run_controlled(mut tick_state, max_ticks) { phase, current_tick =>
+        match phase {
+            .Input => .Continue,
+            .Update => {
+                sys_integrate_movement(mut world.positions, world.velocities, current_tick.fixed_delta_seconds)
+                .Continue
+            },
+            .PostUpdate => {
+                sys_apply_damage_and_mark_dead(mut world.healths, mut world.commands, damage_per_tick)
+                .Continue
+            },
+            .Flush => {
+                sys_flush_despawns(
+                    mut world.entities,
+                    mut world.positions,
+                    mut world.velocities,
+                    mut world.healths,
+                    mut world.commands,
+                )
+                if world.healths.is_empty() { .Stop } else { .Continue }
+            },
+        }
+    }
+}

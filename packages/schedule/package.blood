@@ -1,4 +1,4 @@
-/// `ecs.schedule`: explicit pipeline phases and deterministic scheduling (stub).
+/// `ecs.schedule`: explicit pipeline phases and deterministic game loop scheduling.
 Package {
     name: "ecs.schedule"
     caps: []

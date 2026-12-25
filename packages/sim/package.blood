@@ -1,4 +1,4 @@
-/// `ecs.sim`: simulation harness tying entity, storage, command, and schedule together (stub).
+/// `ecs.sim`: headless simulation harness composing entity, storage, command, and schedule.
 Package {
     name: "ecs.sim"
     caps: []

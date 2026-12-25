@@ -1,4 +1,4 @@
-/// `ecs.command`: deterministic deferred command buffers (stub).
+/// `ecs.command`: deterministic deferred command buffers.
 Package {
     name: "ecs.command"
     caps: []

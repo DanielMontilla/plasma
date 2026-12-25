@@ -1,8 +1,11 @@
-/// `ecs.storage`: typed sparse-set component storage (stub).
+/// `ecs.storage`: typed sparse-set component columns and multi-component queries.
 Package {
     name: "ecs.storage"
     caps: []
     deps: [
         Dep { name: "ecs.entity" }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
     ]
 }

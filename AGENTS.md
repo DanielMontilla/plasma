@@ -27,7 +27,7 @@ Use `mf` for all Montflow artifact operations. Discover with `mf <domain> list` 
 
 ## Workspace Architecture
 
-The root [workspace.blood](workspace.blood) declares five segregated packages under `packages/*`, each with `caps: []` (pure Blood, no ambient host capabilities).
+The root [workspace.blood](workspace.blood) declares five segregated library packages under `packages/*`, each with `caps: []` (pure Blood, no ambient host capabilities), plus runnable example binaries under `examples/*`.
 
 | Path | Namespace | Responsibility | Allowed Internal Dependencies |
 |---|---|---|---|
@@ -36,15 +36,17 @@ The root [workspace.blood](workspace.blood) declares five segregated packages un
 | `packages/command` | `ecs.command` | Deterministic deferred command queues | `ecs.entity` |
 | `packages/schedule` | `ecs.schedule` | Explicit pipeline phases and deterministic system scheduling | `ecs.entity`, `ecs.command` |
 | `packages/sim` | `ecs.sim` | Top-level simulation harness composing all ECS layers | `ecs.entity`, `ecs.storage`, `ecs.command`, `ecs.schedule` |
+| `examples/*` | `examples.*` | Runnable example binaries exercising the ECS with explicit host capabilities (e.g., `caps: [.Stdio]`) | `ecs.entity`, `ecs.storage`, `ecs.command`, `ecs.schedule` (and `ecs.sim` if needed) |
 
 ### Allowed Dependency DAG
 
 ```text
 ecs.entity
 ├── ecs.storage ──────────────────────┐
-├── ecs.command ──┬── ecs.schedule ───┼──▶ ecs.sim
+├── ecs.command ──┬── ecs.schedule ───┼──▶ ecs.sim / examples/*
 └─────────────────┴───────────────────┘
 ```
 
 - Edges are strictly acyclic and enforced in each package's `package.blood` `deps` list.
+- Core library packages under `packages/*` remain pure (`caps: []`). Runnable binaries under `examples/*` declare only the explicit host capabilities they require (such as `caps: [.Stdio]`), while keeping simulation systems pure (`needs {}`).
 - Test-only verification dependencies (such as `verify` from `.Blood`) belong strictly in `test_deps`, never in `deps`.

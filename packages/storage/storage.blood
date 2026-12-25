@@ -1,5 +1,695 @@
 namespace ecs.storage
 
-/// Placeholder marker for the `ecs.storage` package stub.
-@derive(Copy)
-pub struct StorageStub {}
+/// Errors raised by `SparseSet` lookups and removals.
+@derive(Copy, Eq, Hash, Show)
+pub enum StorageError {
+    /// No live component is stored at the entity's slot index.
+    EntityNotFound
+    /// A component occupies the entity's slot index, but belongs to a different generation.
+    StaleGeneration
+}
+
+/// Internal sparse-array entry mapping an entity slot index to its dense index and generation.
+@derive(Copy, Eq, Hash)
+priv struct SparseSlot {
+    dense_index: u32
+    generation: u32
+    occupied: bool
+}
+
+priv fn empty_slot() -> SparseSlot {
+    SparseSlot { dense_index: 0, generation: 0, occupied: false }
+}
+
+/// Typed sparse-set component column following Shipyard's `SparseSet<T>` design.
+///
+/// Maintains a dense-to-sparse bijection between `sparse`, `dense_entities`, and `dense_values`:
+/// - `dense_entities.len() == dense_values.len()`
+/// - For every `d < dense_entities.len()`, `let id = dense_entities[d]` satisfies
+///   `sparse[id.index] == SparseSlot { dense_index: d, generation: id.generation, occupied: true }`.
+@derive(Eq, Hash)
+pub struct SparseSet<T> {
+    priv sparse: Vec<SparseSlot>
+    priv dense_entities: Vec<ecs.entity.EntityId>
+    priv dense_values: Vec<T>
+}
+
+/// Creates an empty `SparseSet<T>`.
+pub fn SparseSet.new<T>() -> SparseSet<T>
+    ensures { s => s.dense_entities.len() == 0 && s.dense_values.len() == 0 && s.sparse.len() == 0 }
+{
+    SparseSet<T> {
+        sparse: [],
+        dense_entities: [],
+        dense_values: [],
+    }
+}
+
+/// Creates an empty `SparseSet<T>` with pre-allocated dense capacity for `capacity` components.
+pub fn SparseSet.with_capacity<T>(capacity: u64) -> SparseSet<T>
+    ensures { set => set.dense_entities.len() == 0 && set.dense_values.len() == 0 }
+{
+    SparseSet<T> {
+        sparse: [],
+        dense_entities: Vec.with_capacity(capacity),
+        dense_values: Vec.with_capacity(capacity),
+    }
+}
+
+/// Returns the number of stored components.
+pub fn SparseSet.len<T>(set: SparseSet<T>) -> u32
+    requires set.dense_entities.len() == set.dense_values.len()
+    ensures { n => n.to_u64() == set.dense_entities.len() }
+{
+    set.dense_entities.len().to_u32()
+}
+
+/// Returns `true` when the column holds zero components.
+pub fn SparseSet.is_empty<T>(set: SparseSet<T>) -> bool
+    requires set.dense_entities.len() == set.dense_values.len()
+{
+    set.dense_entities.is_empty()
+}
+
+/// Resolves `id` to its dense index, failing with `EntityNotFound` or `StaleGeneration`.
+priv fn resolve_dense_index<T>(set: SparseSet<T>, id: ecs.entity.EntityId) -> u32 fails { StorageError }
+    requires set.dense_entities.len() == set.dense_values.len()
+    ensures { idx => idx.to_u64() < set.dense_entities.len() }
+{
+    if id.index >= set.sparse.len() {
+        fail .EntityNotFound
+    }
+    let slot: SparseSlot = set.sparse[id.index]
+    if !slot.occupied {
+        fail .EntityNotFound
+    }
+    if slot.generation != id.generation {
+        fail .StaleGeneration
+    }
+    slot.dense_index
+}
+
+/// Returns the dense index of `id` in O(1), or `.None` if absent or stale.
+pub fn SparseSet.index_of<T>(set: SparseSet<T>, id: ecs.entity.EntityId) -> Option<u32>
+    requires set.dense_entities.len() == set.dense_values.len()
+{
+    if id.index >= set.sparse.len() {
+        return .None
+    }
+    let slot: SparseSlot = set.sparse[id.index]
+    if !slot.occupied || slot.generation != id.generation {
+        return .None
+    }
+    .Some(slot.dense_index)
+}
+
+/// Returns `true` if `id` currently owns a component in this column.
+pub fn SparseSet.contains<T>(set: SparseSet<T>, id: ecs.entity.EntityId) -> bool
+    requires set.dense_entities.len() == set.dense_values.len()
+{
+    set.index_of(id).is_some()
+}
+
+/// Inserts or replaces `value` for `id`.
+///
+/// Mirrors Shipyard's generational rules:
+/// - Empty slot: appends `(id, value)` to the dense arrays and binds `sparse[id.index]`.
+/// - Matching generation: replaces the component in place.
+/// - Newer generation (`id.generation > slot.generation`): replaces the older generation's
+///   entry in place and updates both `dense_entities` and `sparse[id.index]`.
+/// - Stale generation (`id.generation < slot.generation`): ignored so a stale handle cannot
+///   overwrite a newer entity's component.
+pub fn SparseSet.insert<T>(mut set: SparseSet<T>, id: ecs.entity.EntityId, move value: T)
+    requires set.dense_entities.len() == set.dense_values.len()
+    ensures { _ => set.dense_entities.len() == set.dense_values.len() }
+{
+    let target_idx: u64 = id.index.to_u64()
+    while set.sparse.len() <= target_idx {
+        set.sparse.push(empty_slot())
+    }
+
+    let slot: SparseSlot = set.sparse[target_idx]
+    if !slot.occupied {
+        let dense_idx: u32 = set.dense_entities.len().to_u32()
+        set.sparse[target_idx] = SparseSlot {
+            dense_index: dense_idx,
+            generation: id.generation,
+            occupied: true,
+        }
+        set.dense_entities.push(id)
+        set.dense_values.push(move value)
+    } else if id.generation == slot.generation {
+        let dense_idx: u64 = slot.dense_index.to_u64()
+        set.dense_values[dense_idx] = move value
+    } else if id.generation > slot.generation {
+        let dense_idx: u64 = slot.dense_index.to_u64()
+        set.sparse[target_idx] = SparseSlot {
+            dense_index: slot.dense_index,
+            generation: id.generation,
+            occupied: true,
+        }
+        set.dense_entities[dense_idx] = id
+        set.dense_values[dense_idx] = move value
+    }
+}
+
+/// Swap-removes and returns `id`'s component, repairing the moved tail entity's sparse slot.
+///
+/// Fails with `StorageError.EntityNotFound` when the slot is absent/empty, or
+/// `StorageError.StaleGeneration` when the slot belongs to a different generation.
+pub fn SparseSet.remove<T>(mut set: SparseSet<T>, id: ecs.entity.EntityId) -> T fails { StorageError }
+    requires set.dense_entities.len() == set.dense_values.len()
+    ensures { _ => set.dense_entities.len() == set.dense_values.len() }
+{
+    let dense_idx: u64 = resolve_dense_index(set, id)?.to_u64()
+    let last_idx: u64 = set.dense_entities.len() - 1
+
+    set.sparse[id.index] = empty_slot()
+
+    if dense_idx < last_idx {
+        set.dense_entities.swap(dense_idx, last_idx)
+        set.dense_values.swap(dense_idx, last_idx)
+        let moved: ecs.entity.EntityId = set.dense_entities[dense_idx]
+        set.sparse[moved.index] = SparseSlot {
+            dense_index: dense_idx.to_u32(),
+            generation: moved.generation,
+            occupied: true,
+        }
+    }
+
+    set.dense_entities.truncate(last_idx)
+    set.dense_values.pop() catch {
+        NotFound => fail .EntityNotFound
+    }
+}
+
+/// Removes `id`'s component if present, returning `true` if removed and `false` if absent or stale.
+pub fn SparseSet.delete<T>(mut set: SparseSet<T>, id: ecs.entity.EntityId) -> bool
+    requires set.dense_entities.len() == set.dense_values.len()
+    ensures { _ => set.dense_entities.len() == set.dense_values.len() }
+{
+    match try set.remove(id) {
+        .Ok(_) => true,
+        .Err(.EntityNotFound) | .Err(.StaleGeneration) => false,
+    }
+}
+
+/// Borrows `id`'s component in place without cloning, or fails with `StorageError`.
+pub fn SparseSet.get<T>(set: SparseSet<T>, id: ecs.entity.EntityId) -> view T from { set } fails { StorageError }
+    requires set.dense_entities.len() == set.dense_values.len()
+{
+    let dense_idx: u64 = resolve_dense_index(set, id)?.to_u64()
+    set.dense_values[dense_idx]
+}
+
+/// Non-failing read borrow of `id`'s component as `Option<view T>`.
+pub fn SparseSet.get_view<T>(set: SparseSet<T>, id: ecs.entity.EntityId) -> Option<view T>
+    requires set.dense_entities.len() == set.dense_values.len()
+{
+    if set.index_of(id) is .Some(dense_idx) {
+        set.dense_values.get_view(dense_idx.to_u64())
+    } else {
+        .None
+    }
+}
+
+/// Lends `id`'s component mutably in place to `f` without cloning, or fails with `StorageError`.
+pub fn SparseSet.get_mut<T: Storable, R>(
+    mut set: SparseSet<T>,
+    id: ecs.entity.EntityId,
+    f: (mut T) -> R fails E,
+) -> R fails { StorageError, E }
+    requires set.dense_entities.len() == set.dense_values.len()
+    ensures { _ => set.dense_entities.len() == set.dense_values.len() }
+{
+    let dense_idx: u64 = resolve_dense_index(set, id)?.to_u64()
+    f(mut set.dense_values[dense_idx])?
+}
+
+/// Removes all components while retaining dense vector capacity.
+pub fn SparseSet.clear<T>(mut set: SparseSet<T>)
+    requires set.dense_entities.len() == set.dense_values.len()
+    ensures { _ => set.dense_entities.len() == 0 && set.dense_values.len() == 0 }
+{
+    for i in 0..set.dense_entities.len() {
+        let id: ecs.entity.EntityId = set.dense_entities[i]
+        set.sparse[id.index] = empty_slot()
+    }
+    set.dense_entities.clear()
+    set.dense_values.clear()
+}
+
+/// Borrows the dense entity slice aligned 1:1 with `as_slice()`.
+pub fn SparseSet.entities<T>(set: SparseSet<T>) -> [ecs.entity.EntityId]
+    requires set.dense_entities.len() == set.dense_values.len()
+{
+    set.dense_entities.view_of()
+}
+
+/// Borrows the dense component values as a contiguous read-only slice.
+pub fn SparseSet.as_slice<T>(set: SparseSet<T>) -> [T]
+    requires set.dense_entities.len() == set.dense_values.len()
+{
+    set.dense_values.view_of()
+}
+
+/// Borrows the dense component values as a contiguous mutable slice.
+pub fn SparseSet.as_mut_slice<T>(mut set: SparseSet<T>) -> [T]
+    requires set.dense_entities.len() == set.dense_values.len()
+{
+    set.dense_values.view_of_mut()
+}
+
+/// Verifies the full dense-to-sparse bijection invariant in O(sparse.len() + dense.len()).
+pub fn SparseSet.check_invariants<T>(set: SparseSet<T>) -> bool {
+    if set.dense_entities.len() != set.dense_values.len() {
+        return false
+    }
+    for d in 0..set.dense_entities.len() {
+        let id: ecs.entity.EntityId = set.dense_entities[d]
+        if id.index >= set.sparse.len() {
+            return false
+        }
+        let slot: SparseSlot = set.sparse[id.index]
+        if !slot.occupied || slot.dense_index.to_u64() != d || slot.generation != id.generation {
+            return false
+        }
+    }
+    let occupied_count: u64 = 0
+    for s in 0..set.sparse.len() {
+        let slot: SparseSlot = set.sparse[s]
+        if slot.occupied {
+            if slot.dense_index.to_u64() >= set.dense_entities.len() {
+                return false
+            }
+            let id: ecs.entity.EntityId = set.dense_entities[slot.dense_index]
+            if id.index.to_u64() != s || id.generation != slot.generation {
+                return false
+            }
+            occupied_count += 1
+        }
+    }
+    occupied_count == set.dense_entities.len()
+}
+
+// --- Explicit Single- and Multi-Component Queries ---
+//
+// Following Shipyard's captain/sailor model and EnTT's `basic_view::refresh`:
+// multi-component queries always iterate the shortest dense column (the captain)
+// and probe the remaining columns in O(1) via their sparse arrays (the sailors).
+
+/// Reads every `(ecs.entity.EntityId, A)` pair in dense order.
+pub fn query_1<A>(a: SparseSet<A>, f: (ecs.entity.EntityId, A) -> () fails E) fails E
+    requires a.dense_entities.len() == a.dense_values.len()
+{
+    for i in 0..a.dense_entities.len() {
+        f(a.dense_entities[i], a.dense_values[i])?
+    }
+}
+
+/// Mutates every `(ecs.entity.EntityId, mut A)` pair in dense order.
+priv fn query_1_mut_parts<A: Storable>(
+    entities: Vec<ecs.entity.EntityId>,
+    mut values: Vec<A>,
+    f: (ecs.entity.EntityId, mut A) -> () fails E,
+) fails E
+    requires entities.len() == values.len()
+{
+    let n: u64 = entities.len()
+    for i in 0..n {
+        f(entities[i], mut values[i])?
+    }
+}
+
+pub fn query_1_mut<A: Storable>(mut a: SparseSet<A>, f: (ecs.entity.EntityId, mut A) -> () fails E) fails E
+    requires a.dense_entities.len() == a.dense_values.len()
+    ensures { _ => a.dense_entities.len() == a.dense_values.len() }
+{
+    query_1_mut_parts(a.dense_entities, mut a.dense_values, f)?
+}
+
+/// Reads every entity present in both `a` and `b`, driving iteration from the shorter column.
+pub fn query_2<A, B>(
+    a: SparseSet<A>,
+    b: SparseSet<B>,
+    f: (ecs.entity.EntityId, A, B) -> () fails E,
+) fails E
+    requires a.dense_entities.len() == a.dense_values.len()
+        && b.dense_entities.len() == b.dense_values.len()
+{
+    if a.dense_entities.len() <= b.dense_entities.len() {
+        for i in 0..a.dense_entities.len() {
+            if b.index_of(a.dense_entities[i]) is .Some(j) {
+                f(a.dense_entities[i], a.dense_values[i], b.dense_values[j])?
+            }
+        }
+    } else {
+        for j in 0..b.dense_entities.len() {
+            if a.index_of(b.dense_entities[j]) is .Some(i) {
+                f(b.dense_entities[j], a.dense_values[i], b.dense_values[j])?
+            }
+        }
+    }
+}
+
+priv fn query_2_mut_a_parts<A: Storable, B>(
+    a_entities: Vec<ecs.entity.EntityId>,
+    a_sparse: Vec<SparseSlot>,
+    mut a_values: Vec<A>,
+    b: SparseSet<B>,
+    f: (ecs.entity.EntityId, mut A, B) -> () fails E,
+) fails E
+    requires a_entities.len() == a_values.len()
+        && b.dense_entities.len() == b.dense_values.len()
+{
+    if a_entities.len() <= b.dense_entities.len() {
+        let n: u64 = a_entities.len()
+        for i in 0..n {
+            if b.index_of(a_entities[i]) is .Some(j) {
+                f(a_entities[i], mut a_values[i], b.dense_values[j])?
+            }
+        }
+    } else {
+        let n: u64 = b.dense_entities.len()
+        for j in 0..n {
+            let id: ecs.entity.EntityId = b.dense_entities[j]
+            if id.index < a_sparse.len() {
+                let slot: SparseSlot = a_sparse[id.index]
+                if slot.occupied && slot.generation == id.generation {
+                    f(b.dense_entities[j], mut a_values[slot.dense_index], b.dense_values[j])?
+                }
+            }
+        }
+    }
+}
+
+/// Mutates `a` while reading `b` for every entity present in both columns.
+pub fn query_2_mut_a<A: Storable, B>(
+    mut a: SparseSet<A>,
+    b: SparseSet<B>,
+    f: (ecs.entity.EntityId, mut A, B) -> () fails E,
+) fails E
+    requires a.dense_entities.len() == a.dense_values.len()
+        && b.dense_entities.len() == b.dense_values.len()
+    ensures { _ => a.dense_entities.len() == a.dense_values.len() }
+{
+    query_2_mut_a_parts(a.dense_entities, a.sparse, mut a.dense_values, b, f)?
+}
+
+priv fn query_2_mut_parts<A: Storable, B: Storable>(
+    a_entities: Vec<ecs.entity.EntityId>,
+    a_sparse: Vec<SparseSlot>,
+    mut a_values: Vec<A>,
+    b_entities: Vec<ecs.entity.EntityId>,
+    b_sparse: Vec<SparseSlot>,
+    mut b_values: Vec<B>,
+    f: (ecs.entity.EntityId, mut A, mut B) -> () fails E,
+) fails E
+    requires a_entities.len() == a_values.len()
+        && b_entities.len() == b_values.len()
+{
+    if a_entities.len() <= b_entities.len() {
+        let n: u64 = a_entities.len()
+        for i in 0..n {
+            let id: ecs.entity.EntityId = a_entities[i]
+            if id.index < b_sparse.len() {
+                let slot: SparseSlot = b_sparse[id.index]
+                if slot.occupied && slot.generation == id.generation {
+                    f(a_entities[i], mut a_values[i], mut b_values[slot.dense_index])?
+                }
+            }
+        }
+    } else {
+        let n: u64 = b_entities.len()
+        for j in 0..n {
+            let id: ecs.entity.EntityId = b_entities[j]
+            if id.index < a_sparse.len() {
+                let slot: SparseSlot = a_sparse[id.index]
+                if slot.occupied && slot.generation == id.generation {
+                    f(b_entities[j], mut a_values[slot.dense_index], mut b_values[j])?
+                }
+            }
+        }
+    }
+}
+
+/// Mutates both `a` and `b` in place for every entity present in both columns.
+pub fn query_2_mut<A: Storable, B: Storable>(
+    mut a: SparseSet<A>,
+    mut b: SparseSet<B>,
+    f: (ecs.entity.EntityId, mut A, mut B) -> () fails E,
+) fails E
+    requires a.dense_entities.len() == a.dense_values.len()
+        && b.dense_entities.len() == b.dense_values.len()
+    ensures { _ => a.dense_entities.len() == a.dense_values.len()
+        && b.dense_entities.len() == b.dense_values.len() }
+{
+    query_2_mut_parts(
+        a.dense_entities,
+        a.sparse,
+        mut a.dense_values,
+        b.dense_entities,
+        b.sparse,
+        mut b.dense_values,
+        f,
+    )?
+}
+
+/// Reads every entity present in `a`, `b`, and `c`, driving iteration from the shortest column.
+pub fn query_3<A, B, C>(
+    a: SparseSet<A>,
+    b: SparseSet<B>,
+    c: SparseSet<C>,
+    f: (ecs.entity.EntityId, A, B, C) -> () fails E,
+) fails E
+    requires a.dense_entities.len() == a.dense_values.len()
+        && b.dense_entities.len() == b.dense_values.len()
+        && c.dense_entities.len() == c.dense_values.len()
+{
+    let la: u64 = a.dense_entities.len()
+    let lb: u64 = b.dense_entities.len()
+    let lc: u64 = c.dense_entities.len()
+    if la <= lb && la <= lc {
+        for i in 0..la {
+            if b.index_of(a.dense_entities[i]) is .Some(j) && c.index_of(a.dense_entities[i]) is .Some(k) {
+                f(a.dense_entities[i], a.dense_values[i], b.dense_values[j], c.dense_values[k])?
+            }
+        }
+    } else if lb <= lc {
+        for j in 0..lb {
+            if a.index_of(b.dense_entities[j]) is .Some(i) && c.index_of(b.dense_entities[j]) is .Some(k) {
+                f(b.dense_entities[j], a.dense_values[i], b.dense_values[j], c.dense_values[k])?
+            }
+        }
+    } else {
+        for k in 0..lc {
+            if a.index_of(c.dense_entities[k]) is .Some(i) && b.index_of(c.dense_entities[k]) is .Some(j) {
+                f(c.dense_entities[k], a.dense_values[i], b.dense_values[j], c.dense_values[k])?
+            }
+        }
+    }
+}
+
+priv fn query_3_mut_a_parts<A: Storable, B, C>(
+    a_entities: Vec<ecs.entity.EntityId>,
+    a_sparse: Vec<SparseSlot>,
+    mut a_values: Vec<A>,
+    b: SparseSet<B>,
+    c: SparseSet<C>,
+    f: (ecs.entity.EntityId, mut A, B, C) -> () fails E,
+) fails E
+    requires a_entities.len() == a_values.len()
+        && b.dense_entities.len() == b.dense_values.len()
+        && c.dense_entities.len() == c.dense_values.len()
+{
+    let la: u64 = a_entities.len()
+    let lb: u64 = b.dense_entities.len()
+    let lc: u64 = c.dense_entities.len()
+    if la <= lb && la <= lc {
+        for i in 0..la {
+            if b.index_of(a_entities[i]) is .Some(j) && c.index_of(a_entities[i]) is .Some(k) {
+                f(a_entities[i], mut a_values[i], b.dense_values[j], c.dense_values[k])?
+            }
+        }
+    } else if lb <= lc {
+        for j in 0..lb {
+            let id: ecs.entity.EntityId = b.dense_entities[j]
+            if id.index < a_sparse.len() {
+                let slot: SparseSlot = a_sparse[id.index]
+                if slot.occupied && slot.generation == id.generation && c.index_of(id) is .Some(k) {
+                    f(b.dense_entities[j], mut a_values[slot.dense_index], b.dense_values[j], c.dense_values[k])?
+                }
+            }
+        }
+    } else {
+        for k in 0..lc {
+            let id: ecs.entity.EntityId = c.dense_entities[k]
+            if id.index < a_sparse.len() {
+                let slot: SparseSlot = a_sparse[id.index]
+                if slot.occupied && slot.generation == id.generation && b.index_of(id) is .Some(j) {
+                    f(c.dense_entities[k], mut a_values[slot.dense_index], b.dense_values[j], c.dense_values[k])?
+                }
+            }
+        }
+    }
+}
+
+/// Mutates `a` while reading `b` and `c` for every entity present in all three columns.
+pub fn query_3_mut_a<A: Storable, B, C>(
+    mut a: SparseSet<A>,
+    b: SparseSet<B>,
+    c: SparseSet<C>,
+    f: (ecs.entity.EntityId, mut A, B, C) -> () fails E,
+) fails E
+    requires a.dense_entities.len() == a.dense_values.len()
+        && b.dense_entities.len() == b.dense_values.len()
+        && c.dense_entities.len() == c.dense_values.len()
+    ensures { _ => a.dense_entities.len() == a.dense_values.len() }
+{
+    query_3_mut_a_parts(a.dense_entities, a.sparse, mut a.dense_values, b, c, f)?
+}
+
+priv fn query_3_mut_parts<A: Storable, B: Storable, C: Storable>(
+    a_entities: Vec<ecs.entity.EntityId>,
+    a_sparse: Vec<SparseSlot>,
+    mut a_values: Vec<A>,
+    b_entities: Vec<ecs.entity.EntityId>,
+    b_sparse: Vec<SparseSlot>,
+    mut b_values: Vec<B>,
+    c_entities: Vec<ecs.entity.EntityId>,
+    c_sparse: Vec<SparseSlot>,
+    mut c_values: Vec<C>,
+    f: (ecs.entity.EntityId, mut A, mut B, mut C) -> () fails E,
+) fails E
+    requires a_entities.len() == a_values.len()
+        && b_entities.len() == b_values.len()
+        && c_entities.len() == c_values.len()
+{
+    let la: u64 = a_entities.len()
+    let lb: u64 = b_entities.len()
+    let lc: u64 = c_entities.len()
+    if la <= lb && la <= lc {
+        for i in 0..la {
+            let id: ecs.entity.EntityId = a_entities[i]
+            if id.index < b_sparse.len() && id.index < c_sparse.len() {
+                let sb: SparseSlot = b_sparse[id.index]
+                let sc: SparseSlot = c_sparse[id.index]
+                if sb.occupied && sb.generation == id.generation && sc.occupied && sc.generation == id.generation {
+                    f(a_entities[i], mut a_values[i], mut b_values[sb.dense_index], mut c_values[sc.dense_index])?
+                }
+            }
+        }
+    } else if lb <= lc {
+        for j in 0..lb {
+            let id: ecs.entity.EntityId = b_entities[j]
+            if id.index < a_sparse.len() && id.index < c_sparse.len() {
+                let sa: SparseSlot = a_sparse[id.index]
+                let sc: SparseSlot = c_sparse[id.index]
+                if sa.occupied && sa.generation == id.generation && sc.occupied && sc.generation == id.generation {
+                    f(b_entities[j], mut a_values[sa.dense_index], mut b_values[j], mut c_values[sc.dense_index])?
+                }
+            }
+        }
+    } else {
+        for k in 0..lc {
+            let id: ecs.entity.EntityId = c_entities[k]
+            if id.index < a_sparse.len() && id.index < b_sparse.len() {
+                let sa: SparseSlot = a_sparse[id.index]
+                let sb: SparseSlot = b_sparse[id.index]
+                if sa.occupied && sa.generation == id.generation && sb.occupied && sb.generation == id.generation {
+                    f(c_entities[k], mut a_values[sa.dense_index], mut b_values[sb.dense_index], mut c_values[k])?
+                }
+            }
+        }
+    }
+}
+
+/// Mutates `a`, `b`, and `c` in place for every entity present in all three columns.
+pub fn query_3_mut<A: Storable, B: Storable, C: Storable>(
+    mut a: SparseSet<A>,
+    mut b: SparseSet<B>,
+    mut c: SparseSet<C>,
+    f: (ecs.entity.EntityId, mut A, mut B, mut C) -> () fails E,
+) fails E
+    requires a.dense_entities.len() == a.dense_values.len()
+        && b.dense_entities.len() == b.dense_values.len()
+        && c.dense_entities.len() == c.dense_values.len()
+    ensures { _ => a.dense_entities.len() == a.dense_values.len()
+        && b.dense_entities.len() == b.dense_values.len()
+        && c.dense_entities.len() == c.dense_values.len() }
+{
+    query_3_mut_parts(
+        a.dense_entities,
+        a.sparse,
+        mut a.dense_values,
+        b.dense_entities,
+        b.sparse,
+        mut b.dense_values,
+        c.dense_entities,
+        c.sparse,
+        mut c.dense_values,
+        f,
+    )?
+}
+
+/// Matched dense indices yielded by `Join2Cursor.next`.
+@derive(Copy, Eq, Hash, Show)
+pub struct Join2Hit {
+    pub entity: ecs.entity.EntityId
+    pub index_a: u32
+    pub index_b: u32
+}
+
+/// Pull-style cursor iterating the intersection of two `SparseSet` columns.
+///
+/// Drives iteration from whichever column was shorter at construction time and checks
+/// the other column in O(1) on each `next` call.
+@derive(Copy, Eq, Hash, Show)
+pub struct Join2Cursor {
+    priv cursor: u32
+    priv drive_a: bool
+}
+
+/// Creates a `Join2Cursor` positioned at the start of the shorter of `a` and `b`.
+pub fn Join2Cursor.new<A, B>(a: SparseSet<A>, b: SparseSet<B>) -> Join2Cursor
+    requires a.dense_entities.len() == a.dense_values.len()
+        && b.dense_entities.len() == b.dense_values.len()
+{
+    Join2Cursor {
+        cursor: 0,
+        drive_a: a.dense_entities.len() <= b.dense_entities.len(),
+    }
+}
+
+/// Advances the cursor to the next entity present in both `a` and `b`.
+pub fn Join2Cursor.next<A, B>(
+    mut cursor: Join2Cursor,
+    a: SparseSet<A>,
+    b: SparseSet<B>,
+) -> Option<Join2Hit>
+    requires a.dense_entities.len() == a.dense_values.len()
+        && b.dense_entities.len() == b.dense_values.len()
+{
+    if cursor.drive_a {
+        let count: u64 = a.dense_entities.len()
+        while cursor.cursor.to_u64() < count {
+            let index_a: u32 = cursor.cursor
+            cursor.cursor += 1
+            let entity: ecs.entity.EntityId = a.dense_entities[index_a]
+            if b.index_of(entity) is .Some(index_b) {
+                return .Some(Join2Hit { entity, index_a, index_b })
+            }
+        }
+    } else {
+        let count: u64 = b.dense_entities.len()
+        while cursor.cursor.to_u64() < count {
+            let index_b: u32 = cursor.cursor
+            cursor.cursor += 1
+            let entity: ecs.entity.EntityId = b.dense_entities[index_b]
+            if a.index_of(entity) is .Some(index_a) {
+                return .Some(Join2Hit { entity, index_a, index_b })
+            }
+        }
+    }
+    .None
+}

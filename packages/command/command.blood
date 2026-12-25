@@ -1,5 +1,197 @@
 namespace ecs.command
 
-/// Placeholder marker for the `ecs.command` package stub.
-@derive(Copy)
-pub struct CommandStub {}
+/// Explicit identifier for a component column in structural commands (no type-erased pointers).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct ComponentId {
+    pub raw: u32
+}
+
+/// Constructs a `ComponentId` from a stable numeric column identifier.
+pub fn ComponentId.new(raw: u32) -> ComponentId {
+    ComponentId { raw }
+}
+
+/// Deferred structural ECS operations modeled after Flecs's `ecs_cmd_t` queue entries.
+@derive(Copy, Eq, Hash, Show)
+pub enum Command {
+    /// Request spawning a new entity at the next flush boundary.
+    Spawn
+    /// Request despawning `entity` and stripping all of its components.
+    Despawn(ecs.entity.EntityId)
+    /// Request attaching a marker/component identified by `component` to `entity`.
+    AddComponent { entity: ecs.entity.EntityId, component: ComponentId }
+    /// Request removing `component` from `entity`.
+    RemoveComponent { entity: ecs.entity.EntityId, component: ComponentId }
+    /// Request stripping all components from `entity` while keeping the entity alive.
+    ClearEntity(ecs.entity.EntityId)
+}
+
+/// Contiguous FIFO deferred command buffer drained at explicit flush boundaries.
+@derive(Eq, Hash)
+pub struct CommandBuffer {
+    priv queue: Vec<Command>
+}
+
+/// Creates an empty `CommandBuffer`.
+pub fn CommandBuffer.new() -> CommandBuffer
+    ensures { b => b.queue.len() == 0 }
+{
+    CommandBuffer { queue: [] }
+}
+
+/// Creates an empty `CommandBuffer` with pre-allocated capacity for `capacity` commands.
+pub fn CommandBuffer.with_capacity(capacity: u64) -> CommandBuffer
+    ensures { buffer => buffer.queue.len() == 0 }
+{
+    CommandBuffer { queue: Vec.with_capacity(capacity) }
+}
+
+/// Appends `command` to the tail of the FIFO queue.
+pub fn CommandBuffer.push(mut buffer: CommandBuffer, command: Command)
+    ensures { _ => buffer.queue.len() > 0 }
+{
+    buffer.queue.push(command)
+}
+
+/// Enqueues a `Command.Spawn` operation.
+pub fn CommandBuffer.defer_spawn(mut buffer: CommandBuffer) {
+    buffer.push(.Spawn)
+}
+
+/// Enqueues a `Command.Despawn(entity)` operation.
+pub fn CommandBuffer.defer_despawn(mut buffer: CommandBuffer, entity: ecs.entity.EntityId) {
+    buffer.push(.Despawn(entity))
+}
+
+/// Enqueues a `Command.AddComponent` operation.
+pub fn CommandBuffer.defer_add_component(
+    mut buffer: CommandBuffer,
+    entity: ecs.entity.EntityId,
+    component: ComponentId,
+) {
+    buffer.push(.AddComponent { entity, component })
+}
+
+/// Enqueues a `Command.RemoveComponent` operation.
+pub fn CommandBuffer.defer_remove_component(
+    mut buffer: CommandBuffer,
+    entity: ecs.entity.EntityId,
+    component: ComponentId,
+) {
+    buffer.push(.RemoveComponent { entity, component })
+}
+
+/// Enqueues a `Command.ClearEntity(entity)` operation.
+pub fn CommandBuffer.defer_clear_entity(mut buffer: CommandBuffer, entity: ecs.entity.EntityId) {
+    buffer.push(.ClearEntity(entity))
+}
+
+/// Returns the number of buffered commands waiting for flush.
+pub fn CommandBuffer.len(buffer: CommandBuffer) -> u32 {
+    buffer.queue.len().to_u32()
+}
+
+/// Returns `true` when no commands are queued.
+pub fn CommandBuffer.is_empty(buffer: CommandBuffer) -> bool {
+    buffer.queue.is_empty()
+}
+
+/// Discards all queued commands while retaining backing buffer capacity.
+pub fn CommandBuffer.clear(mut buffer: CommandBuffer)
+    ensures { _ => buffer.queue.len() == 0 }
+{
+    buffer.queue.clear()
+}
+
+/// Borrows the queued commands in FIFO order without draining.
+pub fn CommandBuffer.as_slice(buffer: CommandBuffer) -> [Command] {
+    buffer.queue.view_of()
+}
+
+/// Drains all queued commands in strict FIFO order at a flush boundary, clearing the buffer
+/// even if `handler` fails partway through while retaining the backing allocation.
+pub fn CommandBuffer.drain(mut buffer: CommandBuffer, handler: (Command) -> () fails E) fails E
+    ensures { _ => buffer.queue.len() == 0 }
+{
+    defer buffer.queue.clear()
+    let count: u64 = buffer.queue.len()
+    for index in 0..count {
+        handler(buffer.queue[index])?
+    }
+}
+
+/// Removes and returns all queued commands in strict FIFO order, leaving `buffer` empty.
+pub fn CommandBuffer.take_all(mut buffer: CommandBuffer) -> Vec<Command>
+    ensures { _ => buffer.queue.len() == 0 }
+{
+    std.mem.replace(mut buffer.queue, [])
+}
+
+/// Generic contiguous FIFO command buffer for strongly-typed payload commands (zero type erasure).
+@derive(Eq, Hash)
+pub struct TypedCommandBuffer<T> {
+    priv queue: Vec<T>
+}
+
+/// Creates an empty `TypedCommandBuffer<T>`.
+pub fn TypedCommandBuffer.new<T>() -> TypedCommandBuffer<T>
+    ensures { buffer => buffer.queue.len() == 0 }
+{
+    TypedCommandBuffer<T> { queue: [] }
+}
+
+/// Creates an empty `TypedCommandBuffer<T>` with pre-allocated capacity.
+pub fn TypedCommandBuffer.with_capacity<T>(capacity: u64) -> TypedCommandBuffer<T>
+    ensures { buffer => buffer.queue.len() == 0 }
+{
+    TypedCommandBuffer<T> { queue: Vec.with_capacity(capacity) }
+}
+
+/// Appends a typed command `command` to the tail of the FIFO queue.
+pub fn TypedCommandBuffer.push<T>(mut buffer: TypedCommandBuffer<T>, move command: T)
+    ensures { _ => buffer.queue.len() > 0 }
+{
+    buffer.queue.push(move command)
+}
+
+/// Returns the number of queued typed commands.
+pub fn TypedCommandBuffer.len<T>(buffer: TypedCommandBuffer<T>) -> u32 {
+    buffer.queue.len().to_u32()
+}
+
+/// Returns `true` when no typed commands are queued.
+pub fn TypedCommandBuffer.is_empty<T>(buffer: TypedCommandBuffer<T>) -> bool {
+    buffer.queue.is_empty()
+}
+
+/// Clears all queued typed commands while retaining capacity.
+pub fn TypedCommandBuffer.clear<T>(mut buffer: TypedCommandBuffer<T>)
+    ensures { _ => buffer.queue.len() == 0 }
+{
+    buffer.queue.clear()
+}
+
+/// Borrows the queued typed commands in FIFO order.
+pub fn TypedCommandBuffer.as_slice<T>(buffer: TypedCommandBuffer<T>) -> [T] {
+    buffer.queue.view_of()
+}
+
+/// Drains all queued typed commands in strict FIFO order, moving each command to `handler`.
+pub fn TypedCommandBuffer.drain<T: Storable>(
+    mut buffer: TypedCommandBuffer<T>,
+    handler: (move T) -> () fails E,
+) fails E
+    ensures { _ => buffer.queue.len() == 0 }
+{
+    let pending: Vec<T> = std.mem.replace(mut buffer.queue, [])
+    for command in move pending {
+        handler(move command)?
+    }
+}
+
+/// Takes ownership of all queued typed commands in FIFO order, leaving `buffer` empty.
+pub fn TypedCommandBuffer.take_all<T: Storable>(mut buffer: TypedCommandBuffer<T>) -> Vec<T>
+    ensures { _ => buffer.queue.len() == 0 }
+{
+    std.mem.replace(mut buffer.queue, [])
+}

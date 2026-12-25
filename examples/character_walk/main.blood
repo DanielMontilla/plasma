@@ -1,0 +1,455 @@
+namespace examples.character_walk
+
+/// Fixed simulation timestep in seconds (1 tick per second).
+pub const FIXED_DELTA_SECONDS: f64 = 1.0
+
+/// Real-time interval between ticks in nanoseconds (1 second).
+pub const TICK_INTERVAL_NANOSECONDS: u64 = 1_000_000_000
+
+/// Starting walking speed in meters per second.
+pub const INITIAL_SPEED_METERS_PER_SECOND: f64 = 1.0
+
+/// Speed increment/decrement per `+`/`-` key press in meters per second.
+pub const SPEED_STEP_METERS_PER_SECOND: f64 = 0.5
+
+priv const TOKEN_STDIN: u64 = 1
+priv const TOKEN_SIGNAL: u64 = 2
+
+priv const BYTE_CTRL_C: u8 = 3
+priv const BYTE_ESCAPE: u8 = 27
+
+/// Cardinal walking direction controlled by the arrow keys.
+@derive(Copy, Eq, Hash, Show)
+pub enum Direction {
+    Up
+    Down
+    Left
+    Right
+}
+
+/// Returns the unit direction vector `(dx, dy)` for `direction`.
+pub fn Direction.unit_vector(direction: Direction) -> (f64, f64) needs {} {
+    match direction {
+        .Up => (0.0, 1.0),
+        .Down => (0.0, -1.0),
+        .Left => (-1.0, 0.0),
+        .Right => (1.0, 0.0),
+    }
+}
+
+/// Returns an arrow glyph representing `direction`.
+pub fn Direction.glyph(direction: Direction) -> str needs {} {
+    match direction {
+        .Up => "↑",
+        .Down => "↓",
+        .Left => "←",
+        .Right => "→",
+    }
+}
+
+/// 2D position component in meters relative to center `(0.0, 0.0)`.
+@derive(Copy, Eq, Show)
+pub struct Position {
+    pub x: f64
+    pub y: f64
+}
+
+/// 2D velocity component in meters per second.
+@derive(Copy, Eq, Show)
+pub struct Velocity {
+    pub dx: f64
+    pub dy: f64
+}
+
+/// Hero movement state component storing heading and speed in meters per second.
+@derive(Copy, Eq, Show)
+pub struct Motion {
+    pub direction: Direction
+    pub speed_meters_per_second: f64
+}
+
+/// Computes velocity from `motion`.
+pub fn Motion.to_velocity(motion: Motion) -> Velocity needs {} {
+    let (unit_x, unit_y) = motion.direction.unit_vector()
+    Velocity {
+        dx: unit_x * motion.speed_meters_per_second,
+        dy: unit_y * motion.speed_meters_per_second,
+    }
+}
+
+/// Typed deferred input command queued from terminal keypresses.
+@derive(Copy, Eq, Hash, Show)
+pub enum HeroInput {
+    SetDirection(Direction)
+    IncreaseSpeed
+    DecreaseSpeed
+}
+
+/// Explicit simulation world holding only the Hero's position, velocity, motion,
+/// and deferred input commands.
+@derive(Eq)
+pub struct WalkWorld {
+    pub entities: ecs.entity.EntityAllocator
+    pub hero: ecs.entity.EntityId
+    pub positions: ecs.storage.SparseSet<Position>
+    pub velocities: ecs.storage.SparseSet<Velocity>
+    pub motions: ecs.storage.SparseSet<Motion>
+    pub input_commands: ecs.command.TypedCommandBuffer<HeroInput>
+}
+
+/// Spawns the Hero at the center `(0.0, 0.0)` walking `Right` at `INITIAL_SPEED_METERS_PER_SECOND`.
+pub fn WalkWorld.spawn_hero() -> WalkWorld needs {} fails { ecs.entity.EntityError } {
+    let entities: ecs.entity.EntityAllocator = ecs.entity.EntityAllocator.new()
+    let hero: ecs.entity.EntityId = entities.spawn()?
+
+    let initial_motion: Motion = Motion {
+        direction: .Right,
+        speed_meters_per_second: INITIAL_SPEED_METERS_PER_SECOND,
+    }
+
+    let positions: ecs.storage.SparseSet<Position> = ecs.storage.SparseSet.new()
+    let velocities: ecs.storage.SparseSet<Velocity> = ecs.storage.SparseSet.new()
+    let motions: ecs.storage.SparseSet<Motion> = ecs.storage.SparseSet.new()
+
+    positions.insert(hero, Position { x: 0.0, y: 0.0 })
+    motions.insert(hero, initial_motion)
+    velocities.insert(hero, initial_motion.to_velocity())
+
+    WalkWorld {
+        entities,
+        hero,
+        positions,
+        velocities,
+        motions,
+        input_commands: ecs.command.TypedCommandBuffer.new(),
+    }
+}
+
+/// Pure input-phase system draining queued direction and speed commands and updating
+/// the Hero's `Motion` and `Velocity`.
+pub fn sys_apply_hero_input(
+    mut motions: ecs.storage.SparseSet<Motion>,
+    mut velocities: ecs.storage.SparseSet<Velocity>,
+    hero: ecs.entity.EntityId,
+    mut input_commands: ecs.command.TypedCommandBuffer<HeroInput>,
+) needs {} {
+    if input_commands.is_empty() {
+        return
+    }
+    let current: Motion = if motions.get_view(hero) is .Some(motion) {
+        Motion {
+            direction: motion.direction,
+            speed_meters_per_second: motion.speed_meters_per_second,
+        }
+    } else {
+        Motion {
+            direction: .Right,
+            speed_meters_per_second: INITIAL_SPEED_METERS_PER_SECOND,
+        }
+    }
+
+    input_commands.drain { move command =>
+        match command {
+            .SetDirection(direction) => {
+                current.direction = direction
+            },
+            .IncreaseSpeed => {
+                current.speed_meters_per_second += SPEED_STEP_METERS_PER_SECOND
+            },
+            .DecreaseSpeed => {
+                let next_speed: f64 = current.speed_meters_per_second - SPEED_STEP_METERS_PER_SECOND
+                current.speed_meters_per_second = if next_speed < 0.0 { 0.0 } else { next_speed }
+            },
+        }
+    }
+
+    motions.insert(hero, current)
+    velocities.insert(hero, current.to_velocity())
+}
+
+/// Pure update-phase movement integration system operating only on `(mut Position, Velocity)`.
+pub fn sys_integrate_movement(
+    mut positions: ecs.storage.SparseSet<Position>,
+    velocities: ecs.storage.SparseSet<Velocity>,
+    delta_seconds: f64,
+) needs {} {
+    ecs.storage.query_2_mut_a(mut positions, velocities) { _entity, mut position, velocity =>
+        position.x += velocity.dx * delta_seconds
+        position.y += velocity.dy * delta_seconds
+    }
+}
+
+/// Runs a single pure ECS tick through `ecs.schedule.run_tick`.
+pub fn step_walk_tick(mut world: WalkWorld, mut tick_state: ecs.schedule.TickState) needs {}
+    requires tick_state.fixed_delta_seconds > 0.0
+{
+    ecs.schedule.run_tick(mut tick_state) { phase, current_tick =>
+        match phase {
+            .Input => {
+                sys_apply_hero_input(
+                    mut world.motions,
+                    mut world.velocities,
+                    world.hero,
+                    mut world.input_commands,
+                )
+            },
+            .Update => {
+                sys_integrate_movement(mut world.positions, world.velocities, current_tick.fixed_delta_seconds)
+            },
+            .PostUpdate => {},
+            .Flush => {},
+        }
+    }
+}
+
+/// Incremental escape-sequence parser state for terminal arrow keys, speed keys, and Ctrl+C.
+@derive(Copy, Eq, Show)
+pub enum EscapeState {
+    Normal
+    Escape
+    ControlSequence
+}
+
+/// Stateful byte-stream decoder for ANSI/VT arrow keys, `+`/`=`/`-` speed keys, and Ctrl+C (`0x03`).
+@derive(Copy, Eq, Show)
+pub struct InputParser {
+    priv state: EscapeState
+}
+
+/// Constructs a fresh `InputParser`.
+pub fn InputParser.new() -> InputParser needs {} {
+    InputParser { state: .Normal }
+}
+
+/// Feeds `bytes` into `parser`, queuing decoded commands into `input_commands`
+/// and returning `true` if Ctrl+C (`0x03`) was received.
+pub fn parse_input_bytes(
+    mut parser: InputParser,
+    bytes: [u8],
+    mut input_commands: ecs.command.TypedCommandBuffer<HeroInput>,
+) -> bool needs {} {
+    for index in 0..bytes.len() {
+        let byte: u8 = bytes[index]
+        if byte == BYTE_CTRL_C {
+            return true
+        }
+        match parser.state {
+            .Normal => {
+                if byte == BYTE_ESCAPE {
+                    parser.state = .Escape
+                } else if byte == '+' || byte == '=' {
+                    input_commands.push(.IncreaseSpeed)
+                } else if byte == '-' || byte == '_' {
+                    input_commands.push(.DecreaseSpeed)
+                }
+            },
+            .Escape => {
+                if byte == '[' || byte == 'O' {
+                    parser.state = .ControlSequence
+                } else if byte == BYTE_ESCAPE {
+                    parser.state = .Escape
+                } else {
+                    parser.state = .Normal
+                }
+            },
+            .ControlSequence => {
+                if byte == 'A' {
+                    input_commands.push(.SetDirection(.Up))
+                } else if byte == 'B' {
+                    input_commands.push(.SetDirection(.Down))
+                } else if byte == 'C' {
+                    input_commands.push(.SetDirection(.Right))
+                } else if byte == 'D' {
+                    input_commands.push(.SetDirection(.Left))
+                }
+                parser.state = if byte == BYTE_ESCAPE { .Escape } else { .Normal }
+            },
+        }
+    }
+    false
+}
+
+/// Formats `value` with 2 decimal places (e.g. `1.50`, `0.05`, `-2.30`).
+pub fn format_decimal_2(value: f64) -> str needs {} {
+    let scaled: u64 = std.f64.round(std.f64.abs(value) * 100.0).to_u64()
+    let whole: u64 = scaled / 100
+    let fractional: u64 = scaled % 100
+    let sign: str = if value < 0.0 && scaled > 0 { "-" } else { "" }
+    if fractional < 10 {
+        "$sign$whole.0$fractional"
+    } else {
+        "$sign$whole.$fractional"
+    }
+}
+
+/// Formats `value` with an explicit `+`/`-` sign and 2 decimal places (e.g. `+0.00`, `-1.50`).
+pub fn format_signed_decimal_2(value: f64) -> str needs {} {
+    let scaled: u64 = std.f64.round(std.f64.abs(value) * 100.0).to_u64()
+    let whole: u64 = scaled / 100
+    let fractional: u64 = scaled % 100
+    let sign: str = if value < 0.0 && scaled > 0 { "-" } else { "+" }
+    if fractional < 10 {
+        "$sign$whole.0$fractional"
+    } else {
+        "$sign$whole.$fractional"
+    }
+}
+
+priv fn pad_left(text: str, width: u64) -> str needs {} {
+    if text.len() >= width {
+        return text.clone()
+    }
+    let output: str = ""
+    let missing_spaces: u64 = width - text.len()
+    for _ in 0..missing_spaces {
+        output.push(" ")
+    }
+    output.push(text)
+    output
+}
+
+priv fn line_ending(raw_mode: bool) -> str needs {} {
+    if raw_mode { "\r\n" } else { "\n" }
+}
+
+/// Formats a single readable status line showing Hero's `(x, y)` coordinates in meters,
+/// distance from center `(0.00, 0.00)`, speed in m/s, and direction glyph.
+pub fn format_hero_line(position: Position, motion: Motion) -> str needs {} {
+    let x_text: str = pad_left(format_signed_decimal_2(position.x), 7)
+    let y_text: str = pad_left(format_signed_decimal_2(position.y), 7)
+    let distance_meters: f64 = std.f64.hypot(position.x, position.y)
+    let distance_text: str = pad_left(format_decimal_2(distance_meters), 6)
+    let speed_text: str = pad_left(format_decimal_2(motion.speed_meters_per_second), 5)
+    "  x: $x_text m   y: $y_text m   |  $distance_text m from center  |  $speed_text m/s  ${motion.direction.glyph()}"
+}
+
+/// Explicit logging system writing the Hero's position in meters from center to stdout.
+pub fn sys_log_hero(
+    world: WalkWorld,
+    raw_mode: bool,
+) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if world.positions.get_view(world.hero) is .Some(position) && world.motions.get_view(world.hero) is .Some(motion) {
+        let line: str = format_hero_line(
+            Position { x: position.x, y: position.y },
+            Motion {
+                direction: motion.direction,
+                speed_meters_per_second: motion.speed_meters_per_second,
+            },
+        )
+        let line_break: str = line_ending(raw_mode)
+        std.sys.Stdio.write_out("$line$line_break")?
+    }
+}
+
+/// Runs the interactive 1 Hz Hero walk loop until Ctrl+C (`0x03` in raw TTY mode or `SIGINT`).
+pub fn run_live_walk() needs {
+    std.sys.Stdio,
+    std.sys.Tty,
+    std.sys.Clock,
+    std.sys.Poll,
+    std.sys.Signals,
+} fails { ecs.entity.EntityError, std.sys.IoError } {
+    let world: WalkWorld = WalkWorld.spawn_hero()?
+    let tick_state: ecs.schedule.TickState = ecs.schedule.TickState.new(FIXED_DELTA_SECONDS)
+
+    let stdin: std.os.Fd = std.os.from_raw(0i32)
+    defer { let _ = std.os.into_raw(move stdin) }
+
+    let is_tty: bool = std.sys.Stdio.is_tty(0i32)
+    let saved_tty: Option<std.sys.TtyMode> = if is_tty {
+        .Some(std.sys.Tty.raw_mode(stdin)?)
+    } else {
+        .None
+    }
+    defer {
+        if saved_tty is .Some(mode) {
+            let _ = try std.sys.Tty.restore(stdin, mode)
+        }
+    }
+
+    let raw_mode: bool = saved_tty.is_some()
+    let line_break: str = line_ending(raw_mode)
+
+    let signal_watcher: std.sys.SignalWatcher = std.sys.Signals.open([.Int])?
+    defer std.sys.Signals.close(move signal_watcher)?
+
+    let poller: std.sys.Poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller)?
+
+    let readable: std.sys.Interest = std.sys.Interest.of(.Readable)
+    if is_tty {
+        std.sys.Poll.register(mut poller, 0i32, std.sys.Token { raw: TOKEN_STDIN }, readable)?
+    }
+    if std.sys.Signals.poll_fd(signal_watcher) is .Some(signal_fd) {
+        std.sys.Poll.register_fd(mut poller, signal_fd, std.sys.Token { raw: TOKEN_SIGNAL }, readable)?
+    }
+
+    std.sys.Stdio.write_out("Hero walking — Arrows: steer | +/-: speed | Ctrl+C: stop$line_break")?
+    sys_log_hero(world, raw_mode)?
+
+    let parser: InputParser = InputParser.new()
+    let input_buffer: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64)
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity(8)
+    let next_tick_nanoseconds: u64 = std.sys.Clock.now() + TICK_INTERVAL_NANOSECONDS
+    let running: bool = true
+
+    while running {
+        let now_nanoseconds: u64 = std.sys.Clock.now()
+        if now_nanoseconds >= next_tick_nanoseconds {
+            step_walk_tick(mut world, mut tick_state)
+            sys_log_hero(world, raw_mode)?
+            next_tick_nanoseconds += TICK_INTERVAL_NANOSECONDS
+            if next_tick_nanoseconds <= now_nanoseconds {
+                next_tick_nanoseconds = now_nanoseconds + TICK_INTERVAL_NANOSECONDS
+            }
+            continue
+        }
+
+        let wait_nanoseconds: u64 = next_tick_nanoseconds - now_nanoseconds
+        let event_count: u64 = std.sys.Poll.wait(mut poller, mut events, .Some(wait_nanoseconds))?
+
+        for index in 0..event_count {
+            let event: std.sys.PollEvent = events[index]
+            if event.token.raw == TOKEN_SIGNAL {
+                if std.sys.Signals.try_recv(signal_watcher)? is .Some(_) {
+                    running = false
+                }
+            } else if event.token.raw == TOKEN_STDIN {
+                input_buffer.clear()
+                let bytes_read: u64 = std.sys.Stdio.read_in(mut input_buffer)?
+                if bytes_read == 0 {
+                    running = false
+                } else if parse_input_bytes(mut parser, input_buffer, mut world.input_commands) {
+                    running = false
+                }
+            }
+        }
+
+        if running && std.sys.Signals.try_recv(signal_watcher)? is .Some(_) {
+            running = false
+        }
+    }
+}
+
+/// Binary entrypoint wiring default host `Stdio`, `Tty`, `Clock`, `Poll`, and `Signals`.
+pub fn main() -> u8 needs {
+    std.sys.Stdio,
+    std.sys.Tty,
+    std.sys.Clock,
+    std.sys.Poll,
+    std.sys.Signals,
+} {
+    try {
+        run_live_walk()?
+        0
+    } catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("character_walk: io error on $path ($kind)")
+            1
+        },
+        error => {
+            std.sys.Stdio.eprintln("character_walk: entity error ($error)")
+            1
+        },
+    }
+}

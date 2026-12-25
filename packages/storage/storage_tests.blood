@@ -1,0 +1,362 @@
+namespace ecs.storage
+
+@derive(Copy, Eq, Show)
+priv struct Pos {
+    x: i64
+    y: i64
+}
+
+@derive(Copy, Eq, Show)
+priv struct Vel {
+    dx: i64
+    dy: i64
+}
+
+@derive(Copy, Eq, Show)
+priv struct Tag {
+    weight: i64
+}
+
+// --- Unit tests ---
+
+test "insert, get, get_mut, contains, len, and dense slice access" {
+    let set: SparseSet<Pos> = SparseSet.new()
+    assert set.len() == 0
+    assert set.is_empty()
+    assert set.check_invariants()
+
+    let e0: ecs.entity.EntityId = ecs.entity.EntityId.new(0, 0)
+    let e5: ecs.entity.EntityId = ecs.entity.EntityId.new(5, 2)
+    let e2: ecs.entity.EntityId = ecs.entity.EntityId.new(2, 1)
+
+    set.insert(e0, Pos { x: 1, y: 2 })
+    set.insert(e5, Pos { x: 10, y: 20 })
+    set.insert(e2, Pos { x: 3, y: 4 })
+
+    assert set.len() == 3
+    assert !set.is_empty()
+    assert set.contains(e0)
+    assert set.contains(e5)
+    assert set.contains(e2)
+    assert !set.contains(ecs.entity.EntityId.new(1, 0))
+    assert set.check_invariants()
+
+    assert set.get(e0)? == Pos { x: 1, y: 2 }
+    assert set.get(e5)? == Pos { x: 10, y: 20 }
+    assert set.get(e2)? == Pos { x: 3, y: 4 }
+
+    set.get_mut(e5) { mut p =>
+        p.x += 5
+        p.y -= 3
+    }?
+    assert set.get(e5)? == Pos { x: 15, y: 17 }
+
+    // Dense slices are aligned 1:1 with dense entities.
+    let ents: [ecs.entity.EntityId] = set.entities()
+    let vals: [Pos] = set.as_slice()
+    assert ents.len() == 3 && vals.len() == 3
+    assert ents[0] == e0 && vals[0] == Pos { x: 1, y: 2 }
+    assert ents[1] == e5 && vals[1] == Pos { x: 15, y: 17 }
+    assert ents[2] == e2 && vals[2] == Pos { x: 3, y: 4 }
+
+    // Mutable dense slice updates components in place.
+    let mvals: [Pos] = set.as_mut_slice()
+    mvals[0] = Pos { x: 99, y: 100 }
+    assert set.get(e0)? == Pos { x: 99, y: 100 }
+    assert set.check_invariants()
+}
+
+test "swap-remove repairs sparse slot of moved tail element" {
+    let set: SparseSet<i64> = SparseSet.new()
+    let e0: ecs.entity.EntityId = ecs.entity.EntityId.new(0, 0)
+    let e1: ecs.entity.EntityId = ecs.entity.EntityId.new(1, 0)
+    let e2: ecs.entity.EntityId = ecs.entity.EntityId.new(2, 0)
+
+    set.insert(e0, 100)
+    set.insert(e1, 200)
+    set.insert(e2, 300)
+    assert set.check_invariants()
+
+    // Remove first element: e2 swaps into dense index 0.
+    let removed0: i64 = set.remove(e0)?
+    assert removed0 == 100
+    assert set.len() == 2
+    assert !set.contains(e0)
+    assert set.get(e2)? == 300
+    assert set.get(e1)? == 200
+    assert set.index_of(e2) == .Some(0)
+    assert set.index_of(e1) == .Some(1)
+    assert set.check_invariants()
+
+    // Remove tail element e1.
+    let removed1: i64 = set.remove(e1)?
+    assert removed1 == 200
+    assert set.len() == 1
+    assert set.get(e2)? == 300
+    assert set.check_invariants()
+
+    // Remove last remaining element e2.
+    let removed2: i64 = set.remove(e2)?
+    assert removed2 == 300
+    assert set.len() == 0
+    assert set.is_empty()
+    assert set.check_invariants()
+}
+
+test "errors distinguish EntityNotFound from StaleGeneration" {
+    let set: SparseSet<i64> = SparseSet.new()
+    let e0_g0: ecs.entity.EntityId = ecs.entity.EntityId.new(0, 0)
+    let e0_g1: ecs.entity.EntityId = ecs.entity.EntityId.new(0, 1)
+    let e0_g2: ecs.entity.EntityId = ecs.entity.EntityId.new(0, 2)
+    let missing: ecs.entity.EntityId = ecs.entity.EntityId.new(9, 0)
+
+    assert (try set.remove(missing)) == .Err(.EntityNotFound)
+    assert (try set.get_mut(missing) { mut v => v += 1 }) == .Err(.EntityNotFound)
+
+    set.insert(e0_g1, 42)
+    assert set.contains(e0_g1)
+    assert !set.contains(e0_g0)
+    assert !set.contains(e0_g2)
+
+    // Stale generation fails with StaleGeneration on get, get_mut, and remove.
+    let get_res: Result<i64, StorageError> = try {
+        let v: view i64 = set.get(e0_g0)?
+        v.to_owned()
+    }
+    assert get_res == .Err(.StaleGeneration)
+    assert (try set.get_mut(e0_g0) { mut v => v += 1 }) == .Err(.StaleGeneration)
+    assert (try set.remove(e0_g0)) == .Err(.StaleGeneration)
+
+    // Stale insert does not overwrite newer generation.
+    set.insert(e0_g0, 999)
+    assert set.get(e0_g1)? == 42
+
+    // Newer generation replaces older generation in place.
+    set.insert(e0_g2, 84)
+    assert set.len() == 1
+    assert set.get(e0_g2)? == 84
+    assert !set.contains(e0_g1)
+    assert set.check_invariants()
+
+    // Removing leaves slot empty -> subsequent remove fails EntityNotFound.
+    assert set.remove(e0_g2)? == 84
+    assert (try set.remove(e0_g2)) == .Err(.EntityNotFound)
+    assert set.check_invariants()
+}
+
+test "clear empties storage and preserves invariants" {
+    let set: SparseSet<i64> = SparseSet.with_capacity(8)
+    let e0: ecs.entity.EntityId = ecs.entity.EntityId.new(0, 0)
+    let e3: ecs.entity.EntityId = ecs.entity.EntityId.new(3, 1)
+    set.insert(e0, 10)
+    set.insert(e3, 30)
+    set.clear()
+    assert set.len() == 0
+    assert !set.contains(e0)
+    assert !set.contains(e3)
+    assert set.check_invariants()
+
+    set.insert(e0, 11)
+    assert set.len() == 1
+    assert set.get(e0)? == 11
+    assert set.check_invariants()
+}
+
+test "multi-component queries iterate shortest column and mutate in place" {
+    let positions: SparseSet<Pos> = SparseSet.new()
+    let velocities: SparseSet<Vel> = SparseSet.new()
+    let tags: SparseSet<Tag> = SparseSet.new()
+
+    let e0: ecs.entity.EntityId = ecs.entity.EntityId.new(0, 0)
+    let e1: ecs.entity.EntityId = ecs.entity.EntityId.new(1, 0)
+    let e2: ecs.entity.EntityId = ecs.entity.EntityId.new(2, 0)
+    let e3: ecs.entity.EntityId = ecs.entity.EntityId.new(3, 0)
+
+    // 4 positions, 2 velocities (shorter), 1 tag (shortest).
+    positions.insert(e0, Pos { x: 0, y: 0 })
+    positions.insert(e1, Pos { x: 10, y: 10 })
+    positions.insert(e2, Pos { x: 20, y: 20 })
+    positions.insert(e3, Pos { x: 30, y: 30 })
+
+    velocities.insert(e1, Vel { dx: 1, dy: 2 })
+    velocities.insert(e3, Vel { dx: -5, dy: 4 })
+
+    tags.insert(e3, Tag { weight: 3 })
+
+    // query_2_mut_a: velocities is shorter than positions.
+    query_2_mut_a(mut positions, velocities) { _id, mut p, v =>
+        p.x += v.dx
+        p.y += v.dy
+    }
+
+    assert positions.get(e0)? == Pos { x: 0, y: 0 }
+    assert positions.get(e1)? == Pos { x: 11, y: 12 }
+    assert positions.get(e2)? == Pos { x: 20, y: 20 }
+    assert positions.get(e3)? == Pos { x: 25, y: 34 }
+
+    // query_2_mut: mutate both columns where matched.
+    query_2_mut(mut positions, mut velocities) { _id, mut p, mut v =>
+        p.x += v.dx
+        v.dx = 0
+    }
+    assert positions.get(e1)? == Pos { x: 12, y: 12 }
+    assert velocities.get(e1)? == Vel { dx: 0, dy: 2 }
+    assert positions.get(e3)? == Pos { x: 20, y: 34 }
+    assert velocities.get(e3)? == Vel { dx: 0, dy: 4 }
+
+    // query_3_mut_a: tags is shortest (only e3 matches all 3).
+    let matched_3: u32 = 0
+    query_3_mut_a(mut positions, velocities, tags) { id, mut p, v, t =>
+        assert id == e3
+        p.y += v.dy * t.weight
+        matched_3 += 1
+    }
+    assert matched_3 == 1
+    assert positions.get(e3)? == Pos { x: 20, y: 46 }
+
+    // Pull-style Join2Cursor finds exact matched pairs.
+    let cursor: Join2Cursor = Join2Cursor.new(positions, velocities)
+    let found: Vec<ecs.entity.EntityId> = []
+    while cursor.next(positions, velocities) is .Some(hit) {
+        found.push(hit.entity)
+        assert positions.entities()[hit.index_a] == hit.entity
+        assert velocities.entities()[hit.index_b] == hit.entity
+    }
+    assert found.len() == 2
+
+    // Exercise read-only query_1, query_2, query_3 and query_1_mut / query_3_mut on both column orderings.
+    let sum_x: i64 = 0
+    query_1(positions) { _id, p =>
+        sum_x += p.x
+    }
+    assert sum_x == 0 + 12 + 20 + 20
+
+    query_1_mut(mut tags) { _id, mut t =>
+        t.weight += 2
+    }
+    assert tags.get(e3)? == Tag { weight: 5 }
+
+    let pair_count: u32 = 0
+    query_2(velocities, positions) { _id, v, p =>
+        assert p.y >= v.dy
+        pair_count += 1
+    }
+    assert pair_count == 2
+
+    let triple_sum: i64 = 0
+    query_3(tags, velocities, positions) { _id, t, v, p =>
+        triple_sum += t.weight + v.dy + p.x
+    }
+    assert triple_sum == 5 + 4 + 20
+
+    query_3_mut(mut positions, mut velocities, mut tags) { _id, mut p, mut v, mut t =>
+        p.x += 1
+        v.dx += 2
+        t.weight += 3
+    }
+    assert positions.get(e3)? == Pos { x: 21, y: 46 }
+    assert velocities.get(e3)? == Vel { dx: 2, dy: 4 }
+    assert tags.get(e3)? == Tag { weight: 8 }
+}
+
+// --- Property-based tests (`std.Tape`) ---
+
+priv fn run_sparse_set_oracle(mut t: std.Tape, max_slots: u32, max_ops: u64) -> bool {
+    let alloc: ecs.entity.EntityAllocator = ecs.entity.EntityAllocator.with_limits(max_slots, 64)
+    let set: SparseSet<i64> = SparseSet.new()
+    let oracle: Map<ecs.entity.EntityId, i64> = Map.new()
+    let live: Vec<ecs.entity.EntityId> = []
+    let dead: Vec<ecs.entity.EntityId> = []
+
+    let ops: u64 = t.uint_span(1, max_ops)
+    for _ in 0..ops {
+        let action: u64 = t.pick(5)
+        if action == 0 {
+            // Spawn a fresh entity and optionally insert a value.
+            if (try alloc.spawn()) is .Ok(id) {
+                live.push(id)
+                let val: i64 = t.uint_span(0, 1000).to_i64() - 500
+                set.insert(id, val)
+                oracle.insert(id, val)
+            }
+        } else if action == 1 && !live.is_empty() {
+            // Insert or overwrite an existing live entity.
+            let idx: u64 = t.pick(live.len())
+            let id: ecs.entity.EntityId = live[idx]
+            let val: i64 = t.uint_span(0, 1000).to_i64() - 500
+            set.insert(id, val)
+            oracle.insert(id, val)
+        } else if action == 2 && !live.is_empty() {
+            // Remove from SparseSet and verify against oracle map.
+            let idx: u64 = t.pick(live.len())
+            let id: ecs.entity.EntityId = live[idx]
+            let expected: Option<i64> = oracle.remove(id)
+            let actual: Result<i64, StorageError> = try set.remove(id)
+            match expected {
+                .Some(exp_val) => {
+                    if actual != .Ok(exp_val) { return false }
+                },
+                .None => {
+                    if actual != .Err(.EntityNotFound) { return false }
+                },
+            }
+        } else if action == 3 && !live.is_empty() {
+            // Mutate in place via get_mut.
+            let idx: u64 = t.pick(live.len())
+            let id: ecs.entity.EntityId = live[idx]
+            let delta: i64 = t.uint_span(0, 20).to_i64() - 10
+            let res: Result<(), StorageError> = try set.get_mut(id) { mut v =>
+                v += delta
+            }
+            if oracle.get_cloned(id) is .Some(old_val) {
+                if !(res is .Ok(_)) { return false }
+                oracle.insert(id, old_val + delta)
+            } else {
+                if res != .Err(.EntityNotFound) { return false }
+            }
+        } else if action == 4 && !live.is_empty() {
+            // Despawn an entity (leaving or removing its component, then recycling its slot later).
+            let idx: u64 = t.pick(live.len())
+            let id: ecs.entity.EntityId = live.swap_remove(idx) catch { NotFound => continue }
+            if (try alloc.despawn(id)) is .Ok(_) {
+                let _ = set.delete(id)
+                let _ = oracle.remove(id)
+                dead.push(id)
+            }
+        }
+
+        // Check full bijection invariant and agreement with oracle on every step.
+        if !set.check_invariants() { return false }
+        if set.len().to_u64() != oracle.len() { return false }
+
+        for i in 0..live.len() {
+            let id: ecs.entity.EntityId = live[i]
+            match oracle.get_cloned(id) {
+                .Some(exp_val) => {
+                    if !set.contains(id) { return false }
+                    let got: Option<view i64> = set.get_view(id)
+                    if !(got is .Some(v) && v == exp_val) { return false }
+                },
+                .None => {
+                    if set.contains(id) { return false }
+                },
+            }
+        }
+        for i in 0..dead.len() {
+            let stale_id: ecs.entity.EntityId = dead[i]
+            if set.contains(stale_id) { return false }
+        }
+    }
+    true
+}
+
+test "tape fuzz: random insert/remove/mutate sequences match reference map" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    assert run_sparse_set_oracle(mut t, 12, 64)
+}
+
+test "verify.property: 500 tape trials match reference map and bijection invariant" {
+    verify.property(seed: 1337, trials: 500) { mut t =>
+        run_sparse_set_oracle(mut t, 12, 64)
+    }
+}

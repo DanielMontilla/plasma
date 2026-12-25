@@ -1,0 +1,142 @@
+namespace ecs.sim
+
+priv fn build_standard_scenario() -> (
+    SimWorld,
+    ecs.entity.EntityId,
+    ecs.entity.EntityId,
+    ecs.entity.EntityId,
+    ecs.entity.EntityId,
+) fails { ecs.entity.EntityError } {
+    let world: SimWorld = SimWorld.new()
+
+    // e_runner: moves (+2, +1)/s, 20 HP (dies on tick 2 at 10 dmg/tick).
+    let e_runner: ecs.entity.EntityId = world.entities.spawn()?
+    world.positions.insert(e_runner, Position { x: 0.0, y: 0.0 })
+    world.velocities.insert(e_runner, Velocity { dx: 2.0, dy: 1.0 })
+    world.healths.insert(e_runner, Health { current: 20, max: 20 })
+
+    // e_tank: moves (-1, +3)/s, 50 HP (survives 4 ticks at 10 dmg/tick with 10 HP left).
+    let e_tank: ecs.entity.EntityId = world.entities.spawn()?
+    world.positions.insert(e_tank, Position { x: 10.0, y: 5.0 })
+    world.velocities.insert(e_tank, Velocity { dx: -1.0, dy: 3.0 })
+    world.healths.insert(e_tank, Health { current: 50, max: 50 })
+
+    // e_turret: stationary (no Velocity), 10 HP (dies on tick 1).
+    let e_turret: ecs.entity.EntityId = world.entities.spawn()?
+    world.positions.insert(e_turret, Position { x: 4.0, y: -2.0 })
+    world.healths.insert(e_turret, Health { current: 10, max: 10 })
+
+    // e_beacon: immortal (no Health), moves (+0.5, 0.0)/s indefinitely.
+    let e_beacon: ecs.entity.EntityId = world.entities.spawn()?
+    world.positions.insert(e_beacon, Position { x: 1.0, y: 1.0 })
+    world.velocities.insert(e_beacon, Velocity { dx: 0.5, dy: 0.0 })
+
+    (world, e_runner, e_tank, e_turret, e_beacon)
+}
+
+test "multi-tick simulation integrates movement, applies damage, and flushes despawns" {
+    let (world, e_runner, e_tank, e_turret, e_beacon) = build_standard_scenario()?
+    let tick_state: ecs.schedule.TickState = ecs.schedule.TickState.new(0.5)
+
+    // Tick 1: turret drops to 0 HP and is despawned during Flush.
+    run_sim_ticks(mut world, mut tick_state, 1, 10)
+    assert tick_state.tick == 1
+    assert tick_state.elapsed_seconds == 0.5
+    assert world.entities.alive_count() == 3
+    assert !world.entities.is_alive(e_turret)
+    assert !world.positions.contains(e_turret)
+    assert !world.healths.contains(e_turret)
+    assert world.commands.is_empty()
+
+    assert world.positions.get(e_runner)? == Position { x: 1.0, y: 0.5 }
+    assert world.healths.get(e_runner)? == Health { current: 10, max: 20 }
+    assert world.positions.get(e_tank)? == Position { x: 9.5, y: 6.5 }
+    assert world.healths.get(e_tank)? == Health { current: 40, max: 50 }
+    assert world.positions.get(e_beacon)? == Position { x: 1.25, y: 1.0 }
+
+    // Tick 2: runner drops to 0 HP and is despawned across all columns.
+    run_sim_ticks(mut world, mut tick_state, 1, 10)
+    assert tick_state.tick == 2
+    assert world.entities.alive_count() == 2
+    assert !world.entities.is_alive(e_runner)
+    assert !world.positions.contains(e_runner)
+    assert !world.velocities.contains(e_runner)
+    assert !world.healths.contains(e_runner)
+
+    // Ticks 3..4: tank and beacon keep integrating; tank ends at 10 HP.
+    run_sim_ticks(mut world, mut tick_state, 2, 10)
+    assert tick_state.tick == 4
+    assert tick_state.elapsed_seconds == 2.0
+    assert world.entities.alive_count() == 2
+    assert world.positions.get(e_tank)? == Position { x: 8.0, y: 11.0 }
+    assert world.healths.get(e_tank)? == Health { current: 10, max: 50 }
+    assert world.positions.get(e_beacon)? == Position { x: 2.0, y: 1.0 }
+    assert world.positions.check_invariants()
+    assert world.velocities.check_invariants()
+    assert world.healths.check_invariants()
+}
+
+test "repeated simulation runs produce bit-identical final world state" {
+    let (world_a, _, _, _, _) = build_standard_scenario()?
+    let (world_b, _, _, _, _) = build_standard_scenario()?
+    let state_a: ecs.schedule.TickState = ecs.schedule.TickState.new(0.25)
+    let state_b: ecs.schedule.TickState = ecs.schedule.TickState.new(0.25)
+
+    run_sim_ticks(mut world_a, mut state_a, 8, 7)
+    run_sim_ticks(mut world_b, mut state_b, 8, 7)
+
+    assert state_a == state_b
+    assert world_a == world_b
+    assert world_a.entities.alive_count() == 1
+    assert world_a.healths.is_empty()
+    assert world_a.positions.len() == 1
+    assert world_a.velocities.len() == 1
+    assert world_a.commands.is_empty()
+}
+
+test "early-stop simulation halts cleanly once all mortal entities despawn" {
+    let (world, _e_runner, e_tank, _e_turret, e_beacon) = build_standard_scenario()?
+    let tick_state: ecs.schedule.TickState = ecs.schedule.TickState.new(0.5)
+
+    // Tank has 50 HP and takes 10 dmg/tick -> dies on tick 5.
+    let executed_ticks: u64 = run_sim_until_no_mortal_entities(mut world, mut tick_state, 20, 10)
+    assert executed_ticks == 5
+    assert tick_state.tick == 5
+    assert tick_state.elapsed_seconds == 2.5
+    assert !world.entities.is_alive(e_tank)
+    assert world.entities.is_alive(e_beacon)
+    assert world.entities.alive_count() == 1
+    assert world.healths.is_empty()
+    assert world.positions.get(e_beacon)? == Position { x: 2.25, y: 1.0 }
+}
+
+test "despawned slots recycle cleanly with bumped generation across ticks" {
+    let world: SimWorld = SimWorld.new()
+    let tick_state: ecs.schedule.TickState = ecs.schedule.TickState.new(1.0)
+
+    let first: ecs.entity.EntityId = world.entities.spawn()?
+    world.positions.insert(first, Position { x: 5.0, y: 5.0 })
+    world.velocities.insert(first, Velocity { dx: 1.0, dy: 0.0 })
+    world.healths.insert(first, Health { current: 5, max: 5 })
+
+    // Duplicate despawn queued explicitly alongside lethal damage is handled idempotently.
+    world.commands.defer_despawn(first)
+    run_sim_ticks(mut world, mut tick_state, 1, 10)
+    assert !world.entities.is_alive(first)
+    assert world.entities.alive_count() == 0
+
+    // Spawn a fresh entity reusing slot 0 at generation 1.
+    let second: ecs.entity.EntityId = world.entities.spawn()?
+    assert second.index == first.index
+    assert second.generation == first.generation + 1
+    world.positions.insert(second, Position { x: 0.0, y: 0.0 })
+    world.velocities.insert(second, Velocity { dx: 3.0, dy: -2.0 })
+    world.healths.insert(second, Health { current: 25, max: 25 })
+
+    run_sim_ticks(mut world, mut tick_state, 2, 5)
+    assert world.entities.is_alive(second)
+    assert !world.entities.is_alive(first)
+    assert world.positions.get(second)? == Position { x: 6.0, y: -4.0 }
+    assert world.healths.get(second)? == Health { current: 15, max: 25 }
+    assert (try world.positions.remove(first)) == .Err(.StaleGeneration)
+}

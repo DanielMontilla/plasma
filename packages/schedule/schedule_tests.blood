@@ -1,0 +1,124 @@
+namespace ecs.schedule
+
+test "phase ordering and next transitions are deterministic" {
+    assert PIPELINE_PHASES.len() == 4
+    assert Phase.order(.Input) == 0
+    assert Phase.order(.Update) == 1
+    assert Phase.order(.PostUpdate) == 2
+    assert Phase.order(.Flush) == 3
+
+    assert Phase.next(.Input) == .Some(.Update)
+    assert Phase.next(.Update) == .Some(.PostUpdate)
+    assert Phase.next(.PostUpdate) == .Some(.Flush)
+    assert Phase.next(.Flush) == .None
+}
+
+test "run_ticks executes all four phases per tick in strict order" {
+    let state: TickState = TickState.new(0.25)
+    let log: Vec<(u64, Phase)> = []
+
+    run_ticks(mut state, 3) { phase, tick_state =>
+        log.push((tick_state.tick, phase))
+    }
+
+    assert state.tick == 3
+    assert state.elapsed_seconds == 0.75
+    assert log.len() == 12
+
+    for tick in 0u64..3u64 {
+        let base: u64 = tick * 4
+        assert log[base] == (tick, .Input)
+        assert log[base + 1] == (tick, .Update)
+        assert log[base + 2] == (tick, .PostUpdate)
+        assert log[base + 3] == (tick, .Flush)
+    }
+}
+
+test "run_until stops early when stop condition holds" {
+    let state: TickState = TickState.new(0.5)
+    let updates: u64 = 0
+
+    let executed_ticks: u64 = run_until(
+        mut state,
+        10,
+        { tick_state => tick_state.tick >= 4 },
+        { phase, _tick_state =>
+            if phase is .Update {
+                updates += 1
+            }
+        },
+    )
+
+    assert executed_ticks == 4
+    assert state.tick == 4
+    assert state.elapsed_seconds == 2.0
+    assert updates == 4
+}
+
+test "run_controlled finishes Flush phase of stopping tick before exiting" {
+    let state: TickState = TickState.new(1.0)
+    let flushed_ticks: Vec<u64> = []
+
+    let executed_ticks: u64 = run_controlled(mut state, 10) { phase, tick_state =>
+        match phase {
+            .Input => .Continue,
+            .Update => if tick_state.tick == 2 { .Stop } else { .Continue },
+            .PostUpdate => .Continue,
+            .Flush => {
+                flushed_ticks.push(tick_state.tick)
+                .Continue
+            },
+        }
+    }
+
+    assert executed_ticks == 3
+    assert state.tick == 3
+    assert flushed_ticks.len() == 3
+    assert flushed_ticks[0] == 0
+    assert flushed_ticks[1] == 1
+    assert flushed_ticks[2] == 2
+}
+
+test "effectful ClockAccumulator drives pure fixed-timestep ticks deterministically" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.reset()
+        let accumulator: ClockAccumulator = ClockAccumulator.start(4)
+        let state: TickState = TickState.new(0.25)
+        let flush_count: u64 = 0
+
+        // Advance test clock by 0.6s -> 2 full 0.25s ticks, 0.1s remainder.
+        std.sys.Clock.Test.advance(std.time.millis(600))
+        let first_frame_ticks: u64 = step_fixed_updates(mut accumulator, mut state) { phase, _tick_state =>
+            if phase is .Flush {
+                flush_count += 1
+            }
+        }
+        assert first_frame_ticks == 2
+        assert state.tick == 2
+        assert state.elapsed_seconds == 0.5
+        assert flush_count == 2
+
+        // Advance another 0.4s -> 0.5s accumulated -> 2 more ticks.
+        std.sys.Clock.Test.advance(std.time.millis(400))
+        let second_frame_ticks: u64 = step_fixed_updates(mut accumulator, mut state) { phase, _tick_state =>
+            if phase is .Flush {
+                flush_count += 1
+            }
+        }
+        assert second_frame_ticks == 2
+        assert state.tick == 4
+        assert state.elapsed_seconds == 1.0
+        assert flush_count == 4
+
+        // Huge jump clamps to max_ticks_per_frame (4).
+        std.sys.Clock.Test.advance(std.time.seconds(10))
+        let third_frame_ticks: u64 = step_fixed_updates(mut accumulator, mut state) { phase, _tick_state =>
+            if phase is .Flush {
+                flush_count += 1
+            }
+        }
+        assert third_frame_ticks == 4
+        assert state.tick == 8
+        assert flush_count == 8
+    }
+}
