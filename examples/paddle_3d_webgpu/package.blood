@@ -1,0 +1,19 @@
+/// `examples.paddle_3d_webgpu`: 3D paddle and ping pong ball WebGPU proof game compiling to zero-import WASM32.
+Package {
+    name: "examples.paddle_3d_webgpu"
+    caps: []
+    ffi: Ffi {
+        symbols: ["paddle3d_*", "blood_alloc", "blood_free"]
+    }
+    deps: [
+        Dep { name: "plasma.entity" }
+        Dep { name: "plasma.storage" }
+        Dep { name: "plasma.schedule" }
+        Dep { name: "plasma.math" }
+        Dep { name: "plasma.input" }
+        Dep { name: "plasma.platform.web" }
+        Dep { name: "plasma.rhi" }
+        Dep { name: "plasma.rhi.webgpu" }
+        Dep { name: "plasma.render_3d" }
+    ]
+}

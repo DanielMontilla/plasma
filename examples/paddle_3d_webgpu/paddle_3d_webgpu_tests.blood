@@ -1,0 +1,123 @@
+namespace examples.paddle_3d_webgpu
+
+test "initial scene builds valid 256B-aligned DrawList3D with paddle blade, handle, and ball" {
+    let s: Paddle3DSession = Paddle3DSession.new(1280u32, 720u32)
+    let hdr: plasma.rhi.webgpu.DrawList3DHeader = s.draw_list.header()
+    let instances: [plasma.rhi.webgpu.Instance3D] = s.draw_list.instances_view()
+
+    assert hdr.magic == plasma.rhi.webgpu.DRAW_LIST_3D_MAGIC
+    assert hdr.version == plasma.rhi.webgpu.DRAW_LIST_3D_VERSION
+    assert hdr.viewport_width == 1280u32
+    assert hdr.viewport_height == 720u32
+    assert hdr.clear_rgba == plasma.rhi.pack_rgba(224u8, 229u8, 236u8, 255u8)
+    assert hdr.instance_count >= 3u32
+    assert hdr.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert hdr.uniform_offset_bytes == plasma.rhi.webgpu.UNIFORM_3D_OFFSET_BYTES
+    assert hdr.instance_offset_bytes == plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES
+
+    let boxes: u32 = 0u32
+    let spheres: u32 = 0u32
+    for i in 0..instances.len() {
+        if instances[i].mesh_kind == plasma.rhi.webgpu.MESH_KIND_BOX {
+            boxes += 1u32
+        } else if instances[i].mesh_kind == plasma.rhi.webgpu.MESH_KIND_SPHERE {
+            spheres += 1u32
+        }
+    }
+    assert boxes == 2u32
+    assert spheres == 1u32
+}
+
+test "ball falls under gravity and bounces off paddle incrementing bounces" {
+    let s: Paddle3DSession = Paddle3DSession.new(1280u32, 720u32)
+    let now: u64 = 1_000_000_000u64
+    let _ = s.step(now)
+
+    let initial_y: f32 = s.ball_y
+    let _ = s.step(now + TICK_INTERVAL_NS)
+    assert s.ball_y < initial_y
+    assert s.ball_vy < 0.0f32
+
+    let bounced: bool = false
+    for i in 2..90 {
+        let _ = s.step(now + i * TICK_INTERVAL_NS)
+        if s.bounces > 0u32 && s.ball_vy > 0.0f32 {
+            bounced = true
+            break
+        }
+    }
+
+    assert bounced
+    assert s.bounces >= 1u32
+    assert s.best_bounces >= 1u32
+}
+
+test "moving the mouse updates paddle_x and paddle_y in world coordinates" {
+    let s: Paddle3DSession = Paddle3DSession.new(1000u32, 500u32)
+    let now: u64 = 2_000_000_000u64
+    let _ = s.step(now)
+
+    assert s.push_mouse(plasma.platform.web.MOUSE_KIND_MOVE, 0u32, 800, 100, 0u32)
+    let _ = s.step(now + TICK_INTERVAL_NS)
+
+    assert s.paddle_x > 1.5f32
+    assert s.paddle_y > 0.7f32
+
+    assert s.push_mouse(plasma.platform.web.MOUSE_KIND_MOVE, 0u32, 100, 450, 0u32)
+    let _ = s.step(now + 2u64 * TICK_INTERVAL_NS)
+
+    assert s.paddle_x < -2.0f32
+    assert s.paddle_y < -0.2f32
+}
+
+test "holding A or ArrowLeft moves camera left and holding D or ArrowRight moves camera right" {
+    let s: Paddle3DSession = Paddle3DSession.new(1280u32, 720u32)
+    let now: u64 = 3_000_000_000u64
+    let _ = s.step(now)
+
+    assert s.push_key('a', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    for i in 1..15 {
+        let _ = s.step(now + i * TICK_INTERVAL_NS)
+    }
+    assert s.camera.position.x < -0.5f32
+    assert s.push_key('a', plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
+
+    let left_x: f32 = s.camera.position.x
+    assert s.push_key(plasma.platform.web.KEY_ARROW_RIGHT, plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    for i in 15..55 {
+        let _ = s.step(now + i * TICK_INTERVAL_NS)
+    }
+    assert s.camera.position.x > left_x + 1.5f32
+    assert s.camera.position.x > 0.5f32
+}
+
+test "missing the ball lets it fall below floor, increments misses, resets bounces, and respawns" {
+    let s: Paddle3DSession = Paddle3DSession.new(1000u32, 500u32)
+    let now: u64 = 4_000_000_000u64
+    let _ = s.step(now)
+
+    // First score one bounce with centered paddle.
+    let tick: u64 = 1u64
+    while tick < 90u64 && s.bounces == 0u32 {
+        let _ = s.step(now + tick * TICK_INTERVAL_NS)
+        tick += 1u64
+    }
+    assert s.bounces == 1u32
+
+    // Move paddle far to the right so the ball misses and falls below the floor.
+    assert s.push_mouse(plasma.platform.web.MOUSE_KIND_MOVE, 0u32, 990, 450, 0u32)
+    let missed: bool = false
+    for step_idx in 0..180 {
+        let _ = s.step(now + (tick + step_idx) * TICK_INTERVAL_NS)
+        if s.misses > 0u32 {
+            missed = true
+            break
+        }
+    }
+
+    assert missed
+    assert s.misses == 1u32
+    assert s.bounces == 0u32
+    assert s.best_bounces == 1u32
+    assert s.ball_y > 2.0f32
+}
