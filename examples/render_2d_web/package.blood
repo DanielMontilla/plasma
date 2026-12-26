@@ -1,0 +1,16 @@
+/// `examples.render_2d_web`: standalone browser WASM32 2D ECS scene built on `ecs.render_2d` and `ecs.kbm`.
+Package {
+    name: "examples.render_2d_web"
+    caps: []
+    ffi: Ffi {
+        symbols: ["render2d_*", "blood_alloc", "blood_free"]
+    }
+    deps: [
+        Dep { name: "ecs.entity" }
+        Dep { name: "ecs.storage" }
+        Dep { name: "ecs.schedule" }
+        Dep { name: "ecs.kbm" }
+        Dep { name: "ecs.render_2d" }
+        Dep { name: "ecs.render.web" }
+    ]
+}
