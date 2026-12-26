@@ -41,7 +41,8 @@ The root [workspace.blood](workspace.blood) declares segregated library packages
 | `packages/render_grid` | `ecs.render.grid` | Pure, target-agnostic 2D grid rendering data structures (`GridPos`, `Color`, `Glyph`, `GridViewport`, `FrameBuffer`) and frame-building systems (`sys_build_frame`, `sys_build_frame_scaled`; `caps: []`) | `ecs.entity`, `ecs.storage` |
 | `packages/render_tui` | `ecs.render.tui` | Terminal TUI presenter and input adapter (`color_to_tui`, `color_to_terminal`, `paint_framebuffer_to_grid`, `InputEvent`, `translate_terminal_event`, and thin effectful `TuiPresenter` over Blood's `tui`; `caps: [.Env]`, `ffi: Ffi {}`) | `ecs.render.grid`, `ecs.kbm` (plus `tui` from `.Blood`) |
 | `packages/render_web` | `ecs.render.web` | Pure browser render export layouts (`FrameHeader`/`WebCell`/`WebFrameSurface` for grid targets; `CanvasHeader`/`CanvasQuad`/`WebCanvasSurface` for 2D vector canvas targets) and numeric browser input translator (`translate_key_event`, `translate_mouse_event`, `translate_focus_event`; `caps: []`, zero FFI) | `ecs.render.grid`, `ecs.kbm` |
-| `examples/*` (e.g., `examples/tetris_core`, `examples/tetris_tui`, `examples/tetris_web`, `examples/pong_web`) | `examples.*` | Shared pure example simulations (`examples.tetris_core`, `caps: []`) and runnable target frontends (`examples.tetris_tui` with `caps: [.Env, .Stdio]`, `examples.pong_web` and `examples.tetris_web` WASM32 cdylibs with `caps: []` and zero WASM imports + HTML/JS Canvas 2D hosts) | `ecs.entity`, `ecs.storage`, `ecs.command`, `ecs.schedule`, `ecs.kbm`, `ecs.render.grid`, `ecs.render.tui`, `ecs.render.web` (and `ecs.sim` if needed) |
+| `packages/render_2d` | `ecs.render_2d` | Pure 2D GPU draw-list renderer (`Transform2D`, `Quad`, `Sprite`, `Camera2D`, `DrawListHeader`/`SceneUniforms`/`Instance2D`/`DrawList2D` aligned to `WEBGPU_ROW_ALIGN = 256`, and pure culling/sorting systems `sys_collect_quads`, `sys_collect_sprites`, `sys_build_draw_list`; `caps: []`, zero FFI) | `ecs.entity`, `ecs.storage` |
+| `examples/*` (e.g., `examples/tetris_core`, `examples/tetris_tui`, `examples/tetris_web`, `examples/pong_web`, `examples/render_2d_web`) | `examples.*` | Shared pure example simulations (`examples.tetris_core`, `caps: []`) and runnable target frontends (`examples.tetris_tui` with `caps: [.Env, .Stdio]`, `examples.pong_web`, `examples.tetris_web`, and `examples.render_2d_web` WASM32 cdylibs with `caps: []` and zero WASM imports + HTML/JS WebGPU/Canvas 2D hosts) | `ecs.entity`, `ecs.storage`, `ecs.command`, `ecs.schedule`, `ecs.kbm`, `ecs.render.grid`, `ecs.render.tui`, `ecs.render.web`, `ecs.render_2d` (and `ecs.sim` if needed) |
 
 ### Allowed Dependency DAG
 
@@ -49,6 +50,7 @@ The root [workspace.blood](workspace.blood) declares segregated library packages
 ecs.entity
 ├── ecs.storage ──┬── ecs.render.grid ──┬── ecs.render.tui ──┐
 │                 │                     └── ecs.render.web ──┤
+│                 └── ecs.render_2d ─────────────────────────┤
 ├── ecs.command ──┴── ecs.schedule ──────────────────────────┼──▶ ecs.sim / examples/*
 └────────────────────────────────────────────────────────────┤
 ecs.kbm ───────────────────────────────┴─────────────────────┘
@@ -56,6 +58,6 @@ ecs.tui_session (standalone)
 ```
 
 - Edges are strictly acyclic and enforced in each package's `package.blood` `deps` list.
-- Core ECS packages (`entity`, `storage`, `command`, `schedule`, `sim`, `kbm`, `tui_session`, `render_grid`, `render_web`) remain pure (`caps: []`). `packages/render_tui` declares `caps: [.Env]` and `ffi: Ffi {}` strictly for Blood's `tui` terminal backend while keeping `color_to_tui`, `color_to_terminal`, `paint_framebuffer_to_grid`, and `translate_terminal_event` pure (`needs {}`).
+- Core ECS packages (`entity`, `storage`, `command`, `schedule`, `sim`, `kbm`, `tui_session`, `render_grid`, `render_web`, `render_2d`) remain pure (`caps: []`). `packages/render_tui` declares `caps: [.Env]` and `ffi: Ffi {}` strictly for Blood's `tui` terminal backend while keeping `color_to_tui`, `color_to_terminal`, `paint_framebuffer_to_grid`, and `translate_terminal_event` pure (`needs {}`).
 - Runnable targets under `examples/*` declare only the explicit host capabilities they require (`examples/tetris_tui`: `caps: [.Env, .Stdio]`; `examples/tetris_web`: `caps: []` with zero WASM imports), while keeping shared simulation systems pure (`examples/tetris_core`, `caps: []`, `needs {}`).
 - Test-only verification dependencies (such as `verify` from `.Blood`) belong strictly in `test_deps`, never in `deps`.
