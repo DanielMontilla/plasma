@@ -6,9 +6,38 @@ export const WEBGPU_ROW_ALIGN = 256;
 export const DRAW_LIST_3D_HEADER_BYTES = 64;
 export const SCENE_UNIFORMS_3D_BYTES = 128;
 export const INSTANCE_3D_BYTES = 80;
+export const RENDER_EXTRA_UNIFORMS_BYTES = 80;
 
 export const MESH_KIND_BOX = 0;
 export const MESH_KIND_SPHERE = 1;
+
+export const RENDER_FLAG_3D_MSAA_4X = 1;
+export const RENDER_FLAG_3D_BLUEPRINT_GRID = 2;
+export const RENDER_FLAG_3D_DEPTH_FOG = 4;
+export const RENDER_FLAG_3D_SPECULAR = 8;
+export const RENDER_FLAG_3D_BACKFACE_CULL = 16;
+export const RENDER_FLAGS_3D_DEFAULT = 31;
+
+export const DEFAULT_RENDERER_SETTINGS = Object.freeze({
+  msaa4x: true,
+  blueprintGrid: true,
+  depthFog: true,
+  specular: true,
+  backfaceCull: true,
+  exposure: 1.0,
+  resolutionScale: 1.0,
+  floorY: -2.6,
+});
+
+export function settingsToFlags(settings) {
+  let flags = 0;
+  if (settings.msaa4x) flags |= RENDER_FLAG_3D_MSAA_4X;
+  if (settings.blueprintGrid) flags |= RENDER_FLAG_3D_BLUEPRINT_GRID;
+  if (settings.depthFog) flags |= RENDER_FLAG_3D_DEPTH_FOG;
+  if (settings.specular) flags |= RENDER_FLAG_3D_SPECULAR;
+  if (settings.backfaceCull) flags |= RENDER_FLAG_3D_BACKFACE_CULL;
+  return flags >>> 0;
+}
 
 /**
  * Reads a zero-copy view of `[DrawList3DHeader | SceneUniforms3D | Instance3D[]]` from WASM linear memory.
@@ -93,6 +122,55 @@ export function readDrawList3DView(memory, headerPtr) {
   };
 }
 
+/**
+ * Inverts a column-major 4x4 matrix `m` into `out` (16 floats). Falls back to identity if singular.
+ */
+export function invertMat4(m, out) {
+  const m00 = m[0], m01 = m[1], m02 = m[2], m03 = m[3];
+  const m10 = m[4], m11 = m[5], m12 = m[6], m13 = m[7];
+  const m20 = m[8], m21 = m[9], m22 = m[10], m23 = m[11];
+  const m30 = m[12], m31 = m[13], m32 = m[14], m33 = m[15];
+
+  const b00 = m00 * m11 - m01 * m10;
+  const b01 = m00 * m12 - m02 * m10;
+  const b02 = m00 * m13 - m03 * m10;
+  const b03 = m01 * m12 - m02 * m11;
+  const b04 = m01 * m13 - m03 * m11;
+  const b05 = m02 * m13 - m03 * m12;
+  const b06 = m20 * m31 - m21 * m30;
+  const b07 = m20 * m32 - m22 * m30;
+  const b08 = m20 * m33 - m23 * m30;
+  const b09 = m21 * m32 - m22 * m31;
+  const b10 = m21 * m33 - m23 * m31;
+  const b11 = m22 * m33 - m23 * m32;
+
+  const det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-8) {
+    out.fill(0);
+    out[0] = out[5] = out[10] = out[15] = 1;
+    return out;
+  }
+
+  const invDet = 1.0 / det;
+  out[0] = (m11 * b11 - m12 * b10 + m13 * b09) * invDet;
+  out[1] = (m02 * b10 - m01 * b11 - m03 * b09) * invDet;
+  out[2] = (m31 * b05 - m32 * b04 + m33 * b03) * invDet;
+  out[3] = (m22 * b04 - m21 * b05 - m23 * b03) * invDet;
+  out[4] = (m12 * b08 - m10 * b11 - m13 * b07) * invDet;
+  out[5] = (m00 * b11 - m02 * b08 + m03 * b07) * invDet;
+  out[6] = (m32 * b02 - m30 * b05 - m33 * b01) * invDet;
+  out[7] = (m20 * b05 - m22 * b02 + m23 * b01) * invDet;
+  out[8] = (m10 * b10 - m11 * b08 + m13 * b06) * invDet;
+  out[9] = (m01 * b08 - m00 * b10 - m03 * b06) * invDet;
+  out[10] = (m30 * b04 - m31 * b02 + m33 * b00) * invDet;
+  out[11] = (m21 * b02 - m20 * b04 - m23 * b00) * invDet;
+  out[12] = (m11 * b07 - m10 * b09 - m12 * b06) * invDet;
+  out[13] = (m00 * b09 - m01 * b07 + m02 * b06) * invDet;
+  out[14] = (m31 * b01 - m30 * b03 - m32 * b00) * invDet;
+  out[15] = (m20 * b03 - m21 * b01 + m22 * b00) * invDet;
+  return out;
+}
+
 // --- Procedural Unit Meshes (interleaved `[px, py, pz, nx, ny, nz]`, CCW outward winding) ---
 
 /**
@@ -141,7 +219,7 @@ export function buildUnitBoxVertices() {
 /**
  * Generates a unit sphere of radius `0.5` (diameter `1.0`) with smooth outward normals.
  */
-export function buildUnitSphereVertices(stacks = 20, slices = 28) {
+export function buildUnitSphereVertices(stacks = 24, slices = 32) {
   const radius = 0.5;
   const triVerts = stacks * slices * 6;
   const data = new Float32Array(triVerts * 6);
@@ -186,6 +264,128 @@ export function buildUnitSphereVertices(stacks = 20, slices = 28) {
   return data;
 }
 
+// --- WGSL 3D Blueprint Background Shader ---
+
+export const WGSL_BLUEPRINT_3D = /* wgsl */ `
+struct SceneUniforms3D {
+  view_proj: mat4x4<f32>,
+  camera_pos: vec4<f32>,
+  light_dir: vec4<f32>,
+  clear_color: vec4<f32>,
+  viewport_w: f32,
+  viewport_h: f32,
+  time_sec: f32,
+  instance_count: u32,
+};
+
+struct RenderExtraUniforms {
+  inv_view_proj: mat4x4<f32>,
+  flags: u32,
+  exposure: f32,
+  floor_y: f32,
+  pad0: f32,
+};
+
+@group(0) @binding(0) var<uniform> u: SceneUniforms3D;
+@group(0) @binding(1) var<uniform> r: RenderExtraUniforms;
+
+struct BgVertexOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) ndc: vec2<f32>,
+};
+
+@vertex
+fn vs_bg(@builtin(vertex_index) vid: u32) -> BgVertexOut {
+  var pos = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>(3.0, -1.0),
+    vec2<f32>(-1.0, 3.0),
+  );
+  let p = pos[vid];
+  var out: BgVertexOut;
+  out.clip_pos = vec4<f32>(p, 1.0, 1.0);
+  out.ndc = p;
+  return out;
+}
+
+fn aa_line_zero(val: f32, thickness: f32) -> f32 {
+  let fw = max(fwidth(val), 1e-4);
+  return 1.0 - smoothstep(thickness * fw, (thickness + 1.15) * fw, abs(val));
+}
+
+fn grid_2d(coord: vec2<f32>, thickness: f32) -> f32 {
+  let fw = max(fwidth(coord), vec2<f32>(1e-4));
+  let cell = abs(fract(coord - 0.5) - 0.5) / fw;
+  let d = min(cell.x, cell.y);
+  return 1.0 - smoothstep(thickness, thickness + 1.15, d);
+}
+
+@fragment
+fn fs_bg(in: BgVertexOut) -> @location(0) vec4<f32> {
+  let world_far_h = r.inv_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
+  let w_sign = select(1.0, -1.0, world_far_h.w < 0.0);
+  let world_far = world_far_h.xyz / (max(abs(world_far_h.w), 1e-5) * w_sign);
+  let ray_origin = u.camera_pos.xyz;
+  let ray_dir = normalize(world_far - ray_origin);
+
+  // Evaluate all screen-space derivative (fwidth) terms in uniform control flow.
+  let azimuth = atan2(ray_dir.x, -ray_dir.z);
+  let elevation = asin(clamp(ray_dir.y, -1.0, 1.0));
+  let pole_fade = smoothstep(0.96, 0.70, abs(ray_dir.y));
+
+  let mer_minor = aa_line_zero(sin(azimuth * 12.0), 0.45) * pole_fade;
+  let mer_major = aa_line_zero(sin(azimuth * 4.0), 0.72) * pole_fade;
+  let lat_minor = aa_line_zero(sin(elevation * 12.0), 0.45);
+  let lat_major = aa_line_zero(sin(elevation * 4.0), 0.72);
+  let horizon_line = aa_line_zero(ray_dir.y, 0.95);
+
+  let safe_ry = min(ray_dir.y, -0.002);
+  let raw_t = (r.floor_y - ray_origin.y) / safe_ry;
+  let t = clamp(raw_t, 0.0, 140.0);
+  let hit = ray_origin + ray_dir * t;
+  let minor = grid_2d(hit.xz, 0.45);
+  let major = grid_2d(hit.xz * 0.2, 0.75);
+  let fw_xz = max(fwidth(hit.xz), vec2<f32>(1e-4));
+  let axis_x = 1.0 - smoothstep(0.8, 2.0, abs(hit.z) / fw_xz.y);
+  let axis_z = 1.0 - smoothstep(0.8, 2.0, abs(hit.x) / fw_xz.x);
+
+  let base = u.clear_color.rgb;
+  let horizon_band = exp(-abs(ray_dir.y) * 5.2);
+  let zenith_dark = mix(base * 1.05, base * 0.62, clamp(abs(ray_dir.y), 0.0, 1.0));
+  var color = mix(zenith_dark, base + vec3<f32>(0.032, 0.044, 0.062), horizon_band);
+
+  let blueprint_on = (r.flags & 2u) != 0u;
+  let fog_on = (r.flags & 4u) != 0u;
+
+  if (blueprint_on) {
+    let sky_minor_col = vec3<f32>(0.15, 0.24, 0.34);
+    let sky_major_col = vec3<f32>(0.24, 0.38, 0.52);
+    let horizon_col = vec3<f32>(0.34, 0.54, 0.70);
+
+    color = mix(color, sky_minor_col, max(mer_minor, lat_minor) * 0.26);
+    color = mix(color, sky_major_col, max(mer_major, lat_major) * 0.44);
+    color = mix(color, horizon_col, horizon_line * 0.58);
+
+    let hit_floor = ray_dir.y < -0.002 && raw_t > 0.0 && raw_t < 140.0;
+    let dist = length(hit.xz - ray_origin.xz);
+    let fade_far = select(125.0, 52.0, fog_on);
+    let dist_fade = 1.0 - smoothstep(8.0, fade_far, dist);
+    let grazing_fade = smoothstep(0.002, 0.055, -ray_dir.y);
+    let floor_mask = select(0.0, dist_fade * grazing_fade, hit_floor);
+
+    var floor_col = base * 0.92;
+    floor_col = mix(floor_col, vec3<f32>(0.16, 0.26, 0.37), minor * 0.38);
+    floor_col = mix(floor_col, vec3<f32>(0.28, 0.46, 0.62), major * 0.68);
+    floor_col = mix(floor_col, vec3<f32>(0.42, 0.76, 0.88), max(axis_x, axis_z) * 0.82);
+
+    color = mix(color, floor_col, floor_mask);
+  }
+
+  let exposed = color * r.exposure;
+  return vec4<f32>(clamp(exposed, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+`;
+
 // --- WGSL 3D Lit Mesh Shader ---
 
 export const WGSL_SHADER_3D = /* wgsl */ `
@@ -208,8 +408,17 @@ struct Instance3D {
   pad0: u32,
 };
 
+struct RenderExtraUniforms {
+  inv_view_proj: mat4x4<f32>,
+  flags: u32,
+  exposure: f32,
+  floor_y: f32,
+  pad0: f32,
+};
+
 @group(0) @binding(0) var<uniform> u: SceneUniforms3D;
 @group(0) @binding(1) var<storage, read> instances: array<Instance3D>;
+@group(0) @binding(2) var<uniform> r: RenderExtraUniforms;
 
 struct VertexIn {
   @location(0) position: vec3<f32>,
@@ -224,11 +433,11 @@ struct VertexOut {
 };
 
 fn unpack_rgba(rgba: u32) -> vec4<f32> {
-  let r = f32((rgba >> 24u) & 0xffu) / 255.0;
-  let g = f32((rgba >> 16u) & 0xffu) / 255.0;
-  let b = f32((rgba >> 8u) & 0xffu) / 255.0;
-  let a = f32(rgba & 0xffu) / 255.0;
-  return vec4<f32>(r, g, b, a);
+  let red = f32((rgba >> 24u) & 0xffu) / 255.0;
+  let green = f32((rgba >> 16u) & 0xffu) / 255.0;
+  let blue = f32((rgba >> 8u) & 0xffu) / 255.0;
+  let alpha = f32(rgba & 0xffu) / 255.0;
+  return vec4<f32>(red, green, blue, alpha);
 }
 
 @vertex
@@ -256,19 +465,34 @@ fn vs_main(
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
   let n = normalize(in.world_normal);
   let l = normalize(u.light_dir.xyz);
-  let v = normalize(u.camera_pos.xyz - in.world_pos);
+  let view_vec = u.camera_pos.xyz - in.world_pos;
+  let dist = length(view_vec);
+  let v = view_vec / max(dist, 1e-5);
   let h = normalize(l + v);
 
   let hemi = 0.5 * n.y + 0.5;
-  let ambient = mix(vec3<f32>(0.24, 0.26, 0.30), vec3<f32>(0.42, 0.45, 0.50), hemi);
+  let ambient = mix(vec3<f32>(0.22, 0.25, 0.31), vec3<f32>(0.42, 0.46, 0.54), hemi);
 
   let ndl = max(dot(n, l), 0.0);
-  let diffuse = vec3<f32>(0.76, 0.75, 0.73) * ndl;
+  let diffuse = vec3<f32>(0.78, 0.77, 0.75) * ndl;
 
-  let spec = pow(max(dot(n, h), 0.0), 36.0) * 0.26;
-  let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.12;
+  let specular_on = (r.flags & 8u) != 0u;
+  var highlight = vec3<f32>(0.0);
+  if (specular_on) {
+    let spec = pow(max(dot(n, h), 0.0), 42.0) * 0.32;
+    let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.16;
+    highlight = vec3<f32>(spec) + vec3<f32>(0.55, 0.78, 0.95) * rim;
+  }
 
-  let lit = in.color.rgb * (ambient + diffuse) + vec3<f32>(spec + rim);
+  var lit = in.color.rgb * (ambient + diffuse) + highlight;
+
+  let fog_on = (r.flags & 4u) != 0u;
+  if (fog_on) {
+    let fog_factor = clamp((dist - 12.0) / 48.0, 0.0, 0.85);
+    lit = mix(lit, u.clear_color.rgb, fog_factor);
+  }
+
+  lit = lit * r.exposure;
   return vec4<f32>(clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0)), in.color.a);
 }
 `;
@@ -281,7 +505,7 @@ function nextPow2(n) {
   return v;
 }
 
-export async function createWebGpu3DPresenter(canvas) {
+export async function createWebGpu3DPresenter(canvas, initialSettings = {}) {
   if (typeof navigator === "undefined" || !navigator.gpu) {
     throw new Error("WebGPU is not available in this browser");
   }
@@ -290,6 +514,9 @@ export async function createWebGpu3DPresenter(canvas) {
     throw new Error("Failed to acquire a WebGPU adapter");
   }
   const device = await adapter.requestDevice();
+  device.addEventListener("uncapturederror", (ev) => {
+    console.error("[WebGPU 3D]", ev.error?.message || ev.error);
+  });
   const context = canvas.getContext("webgpu");
   if (!context) {
     device.destroy();
@@ -303,6 +530,13 @@ export async function createWebGpu3DPresenter(canvas) {
     alphaMode: "opaque",
   });
 
+  const maxTexDim = device.limits?.maxTextureDimension2D || 4096;
+
+  const settings = {
+    ...DEFAULT_RENDERER_SETTINGS,
+    ...initialSettings,
+  };
+
   const boxData = buildUnitBoxVertices();
   const boxVertexCount = boxData.length / 6;
   const boxBuffer = device.createBuffer({
@@ -311,7 +545,7 @@ export async function createWebGpu3DPresenter(canvas) {
   });
   device.queue.writeBuffer(boxBuffer, 0, boxData);
 
-  const sphereData = buildUnitSphereVertices(20, 28);
+  const sphereData = buildUnitSphereVertices(24, 32);
   const sphereVertexCount = sphereData.length / 6;
   const sphereBuffer = device.createBuffer({
     size: sphereData.byteLength,
@@ -324,40 +558,16 @@ export async function createWebGpu3DPresenter(canvas) {
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
 
-  const shaderModule = device.createShaderModule({ code: WGSL_SHADER_3D });
-  const pipeline = device.createRenderPipeline({
-    layout: "auto",
-    vertex: {
-      module: shaderModule,
-      entryPoint: "vs_main",
-      buffers: [
-        {
-          arrayStride: 24,
-          attributes: [
-            { shaderLocation: 0, offset: 0, format: "float32x3" },
-            { shaderLocation: 1, offset: 12, format: "float32x3" },
-          ],
-        },
-      ],
-    },
-    fragment: {
-      module: shaderModule,
-      entryPoint: "fs_main",
-      targets: [{ format }],
-    },
-    primitive: {
-      topology: "triangle-list",
-      cullMode: "back",
-      frontFace: "ccw",
-    },
-    depthStencil: {
-      format: "depth24plus",
-      depthWriteEnabled: true,
-      depthCompare: "less",
-    },
+  const extraUniformBuffer = device.createBuffer({
+    size: WEBGPU_ROW_ALIGN,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
+  const extraUniformRaw = new ArrayBuffer(RENDER_EXTRA_UNIFORMS_BYTES);
+  const extraUniformF32 = new Float32Array(extraUniformRaw);
+  const extraUniformU32 = new Uint32Array(extraUniformRaw);
 
-  const bindGroupLayout = pipeline.getBindGroupLayout(0);
+  const bgShaderModule = device.createShaderModule({ code: WGSL_BLUEPRINT_3D });
+  const meshShaderModule = device.createShaderModule({ code: WGSL_SHADER_3D });
 
   let instanceCapacity = 64;
   let instanceBuffer = device.createBuffer({
@@ -365,20 +575,108 @@ export async function createWebGpu3DPresenter(canvas) {
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   });
 
-  const buildBindGroup = () =>
-    device.createBindGroup({
-      layout: bindGroupLayout,
+  let currentSampleCount = 0;
+  let currentCullMode = "";
+  let bgPipeline = null;
+  let meshPipeline = null;
+  let bgBindGroup = null;
+  let meshBindGroup = null;
+
+  let msaaColorTexture = null;
+  let depthTexture = null;
+  let texWidth = 0;
+  let texHeight = 0;
+  let texSampleCount = 0;
+  let destroyed = false;
+
+  const rebuildBindGroups = () => {
+    if (!bgPipeline || !meshPipeline) return;
+    bgBindGroup = device.createBindGroup({
+      layout: bgPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuffer, offset: 0, size: SCENE_UNIFORMS_3D_BYTES } },
+        { binding: 1, resource: { buffer: extraUniformBuffer, offset: 0, size: RENDER_EXTRA_UNIFORMS_BYTES } },
+      ],
+    });
+    meshBindGroup = device.createBindGroup({
+      layout: meshPipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: uniformBuffer, offset: 0, size: SCENE_UNIFORMS_3D_BYTES } },
         { binding: 1, resource: { buffer: instanceBuffer } },
+        { binding: 2, resource: { buffer: extraUniformBuffer, offset: 0, size: RENDER_EXTRA_UNIFORMS_BYTES } },
       ],
     });
+  };
 
-  let bindGroup = buildBindGroup();
-  let depthTexture = null;
-  let depthWidth = 0;
-  let depthHeight = 0;
-  let destroyed = false;
+  const ensurePipelines = (sampleCount, cullMode) => {
+    if (bgPipeline && meshPipeline && currentSampleCount === sampleCount && currentCullMode === cullMode) {
+      return;
+    }
+    currentSampleCount = sampleCount;
+    currentCullMode = cullMode;
+
+    bgPipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: {
+        module: bgShaderModule,
+        entryPoint: "vs_bg",
+      },
+      fragment: {
+        module: bgShaderModule,
+        entryPoint: "fs_bg",
+        targets: [{ format }],
+      },
+      primitive: {
+        topology: "triangle-list",
+        cullMode: "none",
+      },
+      depthStencil: {
+        format: "depth24plus",
+        depthWriteEnabled: false,
+        depthCompare: "always",
+      },
+      multisample: {
+        count: sampleCount,
+      },
+    });
+
+    meshPipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: {
+        module: meshShaderModule,
+        entryPoint: "vs_main",
+        buffers: [
+          {
+            arrayStride: 24,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: "float32x3" },
+              { shaderLocation: 1, offset: 12, format: "float32x3" },
+            ],
+          },
+        ],
+      },
+      fragment: {
+        module: meshShaderModule,
+        entryPoint: "fs_main",
+        targets: [{ format }],
+      },
+      primitive: {
+        topology: "triangle-list",
+        cullMode,
+        frontFace: "ccw",
+      },
+      depthStencil: {
+        format: "depth24plus",
+        depthWriteEnabled: true,
+        depthCompare: "less",
+      },
+      multisample: {
+        count: sampleCount,
+      },
+    });
+
+    rebuildBindGroups();
+  };
 
   const ensureInstanceCapacity = (needed) => {
     if (needed <= instanceCapacity) return;
@@ -388,59 +686,127 @@ export async function createWebGpu3DPresenter(canvas) {
       size: instanceCapacity * INSTANCE_3D_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
-    bindGroup = buildBindGroup();
+    rebuildBindGroups();
   };
 
-  const ensureDepthTexture = (width, height) => {
-    if (depthTexture && depthWidth === width && depthHeight === height) return;
+  const ensureAttachments = (width, height, sampleCount) => {
+    if (depthTexture && texWidth === width && texHeight === height && texSampleCount === sampleCount) {
+      return;
+    }
+    if (msaaColorTexture) {
+      msaaColorTexture.destroy();
+      msaaColorTexture = null;
+    }
     if (depthTexture) {
       depthTexture.destroy();
+      depthTexture = null;
     }
-    depthWidth = width;
-    depthHeight = height;
+    texWidth = width;
+    texHeight = height;
+    texSampleCount = sampleCount;
+
+    if (sampleCount > 1) {
+      msaaColorTexture = device.createTexture({
+        size: { width, height, depthOrArrayLayers: 1 },
+        sampleCount,
+        format,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+    }
     depthTexture = device.createTexture({
       size: { width, height, depthOrArrayLayers: 1 },
+      sampleCount,
       format: "depth24plus",
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
   };
 
+  const getSettings = () => ({ ...settings });
+
+  const updateSettings = (partial = {}) => {
+    if (typeof partial.msaa4x === "boolean") settings.msaa4x = partial.msaa4x;
+    if (typeof partial.blueprintGrid === "boolean") settings.blueprintGrid = partial.blueprintGrid;
+    if (typeof partial.depthFog === "boolean") settings.depthFog = partial.depthFog;
+    if (typeof partial.specular === "boolean") settings.specular = partial.specular;
+    if (typeof partial.backfaceCull === "boolean") settings.backfaceCull = partial.backfaceCull;
+    if (typeof partial.exposure === "number" && Number.isFinite(partial.exposure)) {
+      settings.exposure = Math.min(1.8, Math.max(0.5, partial.exposure));
+    }
+    if (typeof partial.resolutionScale === "number" && Number.isFinite(partial.resolutionScale)) {
+      settings.resolutionScale = Math.min(2.0, Math.max(0.5, partial.resolutionScale));
+    }
+    if (typeof partial.floorY === "number" && Number.isFinite(partial.floorY)) {
+      settings.floorY = partial.floorY;
+    }
+    return getSettings();
+  };
+
   const render = (scene, dpr = 1) => {
     if (destroyed || !scene) return;
     const { header, uniformBytesView, uniformF32, instanceBytesView, instanceU32 } = scene;
-    const scale = dpr > 0 ? dpr : 1;
-    const targetW = Math.max(1, Math.floor(header.viewportWidth * scale));
-    const targetH = Math.max(1, Math.floor(header.viewportHeight * scale));
+
+    const effectiveFlags = header.flags >>> 0;
+    const useMsaa = (effectiveFlags & RENDER_FLAG_3D_MSAA_4X) !== 0;
+    const useBackfaceCull = (effectiveFlags & RENDER_FLAG_3D_BACKFACE_CULL) !== 0;
+    const sampleCount = useMsaa ? 4 : 1;
+    const cullMode = useBackfaceCull ? "back" : "none";
+
+    const sceneExposure = uniformF32[23];
+    const effectiveExposure = Number.isFinite(sceneExposure) && sceneExposure > 0 ? sceneExposure : settings.exposure;
+
+    const baseScale = dpr > 0 ? dpr : 1;
+    const pixelScale = baseScale * settings.resolutionScale;
+    const targetW = Math.min(maxTexDim, Math.max(1, Math.floor(header.viewportWidth * pixelScale)));
+    const targetH = Math.min(maxTexDim, Math.max(1, Math.floor(header.viewportHeight * pixelScale)));
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
       canvas.height = targetH;
     }
-    ensureDepthTexture(targetW, targetH);
+
+    ensurePipelines(sampleCount, cullMode);
+    ensureAttachments(targetW, targetH, sampleCount);
+
+    invertMat4(uniformF32, extraUniformF32);
+    extraUniformU32[16] = effectiveFlags;
+    extraUniformF32[17] = effectiveExposure;
+    extraUniformF32[18] = settings.floorY;
+    extraUniformF32[19] = 0.0;
 
     device.queue.writeBuffer(uniformBuffer, 0, uniformBytesView);
+    device.queue.writeBuffer(extraUniformBuffer, 0, extraUniformRaw);
     if (header.instanceCount > 0) {
       ensureInstanceCapacity(header.instanceCount);
       device.queue.writeBuffer(instanceBuffer, 0, instanceBytesView);
     }
 
     const encoder = device.createCommandEncoder();
-    const colorView = context.getCurrentTexture().createView();
+    const swapchainView = context.getCurrentTexture().createView();
     const depthView = depthTexture.createView();
 
-    const pass = encoder.beginRenderPass({
-      colorAttachments: [
-        {
-          view: colorView,
-          clearValue: {
-            r: uniformF32[24],
-            g: uniformF32[25],
-            b: uniformF32[26],
-            a: uniformF32[27],
-          },
+    const clearValue = {
+      r: uniformF32[24],
+      g: uniformF32[25],
+      b: uniformF32[26],
+      a: uniformF32[27],
+    };
+
+    const colorAttachment = sampleCount > 1
+      ? {
+          view: msaaColorTexture.createView(),
+          resolveTarget: swapchainView,
+          clearValue,
+          loadOp: "clear",
+          storeOp: "discard",
+        }
+      : {
+          view: swapchainView,
+          clearValue,
           loadOp: "clear",
           storeOp: "store",
-        },
-      ],
+        };
+
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [colorAttachment],
       depthStencilAttachment: {
         view: depthView,
         depthClearValue: 1.0,
@@ -449,9 +815,15 @@ export async function createWebGpu3DPresenter(canvas) {
       },
     });
 
+    // Pass 1: 3D procedural neutral-dark / blueprint reference background.
+    pass.setPipeline(bgPipeline);
+    pass.setBindGroup(0, bgBindGroup);
+    pass.draw(3, 1, 0, 0);
+
+    // Pass 2: 3D instanced meshes with depth testing.
     if (header.instanceCount > 0) {
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, bindGroup);
+      pass.setPipeline(meshPipeline);
+      pass.setBindGroup(0, meshBindGroup);
       let activeKind = -1;
       for (let i = 0; i < header.instanceCount; i++) {
         const meshKind = instanceU32[i * 20 + 17];
@@ -478,13 +850,21 @@ export async function createWebGpu3DPresenter(canvas) {
   const destroy = () => {
     if (destroyed) return;
     destroyed = true;
+    if (msaaColorTexture) msaaColorTexture.destroy();
     if (depthTexture) depthTexture.destroy();
     boxBuffer.destroy();
     sphereBuffer.destroy();
     uniformBuffer.destroy();
+    extraUniformBuffer.destroy();
     instanceBuffer.destroy();
     device.destroy();
   };
 
-  return { backend: "webgpu", render, destroy };
+  return {
+    backend: "webgpu",
+    getSettings,
+    updateSettings,
+    render,
+    destroy,
+  };
 }

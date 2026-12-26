@@ -120,6 +120,19 @@ pub const MESH_KIND_BOX: u32 = 0u32
 /// Mesh primitive kind for a unit sphere.
 pub const MESH_KIND_SPHERE: u32 = 1u32
 
+/// `DrawList3DHeader.flags` bit: enable 4x MSAA antialiasing.
+pub const RENDER_FLAG_3D_MSAA_4X: u32 = 1u32
+/// `DrawList3DHeader.flags` bit: render the procedural 3D blueprint reference grid background.
+pub const RENDER_FLAG_3D_BLUEPRINT_GRID: u32 = 2u32
+/// `DrawList3DHeader.flags` bit: enable atmospheric distance fog.
+pub const RENDER_FLAG_3D_DEPTH_FOG: u32 = 4u32
+/// `DrawList3DHeader.flags` bit: enable Blinn-Phong specular and Fresnel rim highlights.
+pub const RENDER_FLAG_3D_SPECULAR: u32 = 8u32
+/// `DrawList3DHeader.flags` bit: enable hardware backface culling.
+pub const RENDER_FLAG_3D_BACKFACE_CULL: u32 = 16u32
+/// Default `DrawList3DHeader.flags` bitmask with all standard 3D renderer features enabled.
+pub const RENDER_FLAGS_3D_DEFAULT: u32 = 31u32
+
 // --- `@repr(C)` Linear-Memory 3D Draw-List Structures (`needs {}`) ---
 
 /// Stable 64-byte `@repr(C)` header describing a GPU-aligned 3D draw list in linear memory.

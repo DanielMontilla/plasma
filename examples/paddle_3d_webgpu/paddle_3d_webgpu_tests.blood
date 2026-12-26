@@ -9,7 +9,8 @@ test "initial scene builds valid 256B-aligned DrawList3D with paddle blade, hand
     assert hdr.version == plasma.rhi.webgpu.DRAW_LIST_3D_VERSION
     assert hdr.viewport_width == 1280u32
     assert hdr.viewport_height == 720u32
-    assert hdr.clear_rgba == plasma.rhi.pack_rgba(224u8, 229u8, 236u8, 255u8)
+    assert hdr.clear_rgba == plasma.rhi.pack_rgba(14u8, 18u8, 25u8, 255u8)
+    assert hdr.flags == plasma.rhi.webgpu.RENDER_FLAGS_3D_DEFAULT
     assert hdr.instance_count >= 3u32
     assert hdr.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
     assert hdr.uniform_offset_bytes == plasma.rhi.webgpu.UNIFORM_3D_OFFSET_BYTES
@@ -50,45 +51,84 @@ test "ball falls under gravity and bounces off paddle incrementing bounces" {
     assert bounced
     assert s.bounces >= 1u32
     assert s.best_bounces >= 1u32
+    assert std.f32.abs(s.ball_omega) >= STRAIGHT_HIT_MIN_VARIANCE - 0.001f32
 }
 
-test "moving the mouse updates paddle_x and paddle_y in world coordinates" {
+test "mouse movement does not move the paddle" {
     let s: Paddle3DSession = Paddle3DSession.new(1000u32, 500u32)
     let now: u64 = 2_000_000_000u64
     let _ = s.step(now)
 
-    assert s.push_mouse(plasma.platform.web.MOUSE_KIND_MOVE, 0u32, 800, 100, 0u32)
+    assert s.push_mouse(plasma.platform.web.MOUSE_KIND_MOVE, 0u32, 850, 100, 0u32)
     let _ = s.step(now + TICK_INTERVAL_NS)
 
-    assert s.paddle_x > 1.5f32
-    assert s.paddle_y > 0.7f32
-
-    assert s.push_mouse(plasma.platform.web.MOUSE_KIND_MOVE, 0u32, 100, 450, 0u32)
-    let _ = s.step(now + 2u64 * TICK_INTERVAL_NS)
-
-    assert s.paddle_x < -2.0f32
-    assert s.paddle_y < -0.2f32
+    assert std.f32.abs(s.paddle_angle) < 0.0001f32
+    assert std.f32.abs(s.paddle_x) < 0.0001f32
+    assert std.f32.abs(s.paddle_y - PADDLE_Y) < 0.0001f32
 }
 
-test "holding A or ArrowLeft moves camera left and holding D or ArrowRight moves camera right" {
+test "A/D and Left/Right move paddle around 360 degree circle with camera centered on paddle and no walls" {
     let s: Paddle3DSession = Paddle3DSession.new(1280u32, 720u32)
     let now: u64 = 3_000_000_000u64
     let _ = s.step(now)
 
+    // Moving left from 0 wraps seamlessly into (0, TAU) near 2*PI.
     assert s.push_key('a', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
     for i in 1..15 {
         let _ = s.step(now + i * TICK_INTERVAL_NS)
     }
-    assert s.camera.position.x < -0.5f32
+    assert s.paddle_angle > 5.0f32 && s.paddle_angle < TAU
     assert s.push_key('a', plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
 
-    let left_x: f32 = s.camera.position.x
+    // Moving right continuously orbits around the circle, keeping the paddle at ORBIT_RADIUS
+    // with eased camera follow and banking roll tilt while the ball can go off-screen.
     assert s.push_key(plasma.platform.web.KEY_ARROW_RIGHT, plasma.platform.web.KEY_PHASE_PRESS, 0u32)
-    for i in 15..55 {
+    let saw_ball_behind: bool = false
+    let saw_roll_tilt: bool = false
+    for i in 15..240 {
+        let _ = s.step(now + i * TICK_INTERVAL_NS)
+        assert s.paddle_angle >= 0.0f32 && s.paddle_angle < TAU
+        let r: f32 = std.f32.sqrt(s.paddle_x * s.paddle_x + s.paddle_z * s.paddle_z)
+        assert std.f32.abs(r - ORBIT_RADIUS) < 0.01f32
+        let cam_r: f32 = std.f32.sqrt(s.camera.target.x * s.camera.target.x + s.camera.target.z * s.camera.target.z)
+        assert std.f32.abs(cam_r - ORBIT_RADIUS) < 0.01f32
+        if s.paddle_roll < -0.15f32 {
+            saw_roll_tilt = true
+        }
+
+        let view: plasma.math.Mat4 = s.camera.view_matrix()
+        let ball_view: plasma.math.Vec3 = plasma.math.Mat4.transform_point(
+            view,
+            plasma.math.Vec3.new(s.ball_x, s.ball_y, s.ball_z),
+        )
+        if ball_view.z > 0.0f32 {
+            saw_ball_behind = true
+        }
+    }
+    assert saw_ball_behind
+    assert saw_roll_tilt
+    assert s.push_key(plasma.platform.web.KEY_ARROW_RIGHT, plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
+
+    // After releasing the key, angular velocity and roll ease smoothly toward zero (not an instant snap).
+    let _ = s.step(now + 240u64 * TICK_INTERVAL_NS)
+    assert s.paddle_omega > 0.5f32
+    for i in 241..320 {
         let _ = s.step(now + i * TICK_INTERVAL_NS)
     }
-    assert s.camera.position.x > left_x + 1.5f32
-    assert s.camera.position.x > 0.5f32
+    assert std.f32.abs(s.paddle_omega) < 0.01f32
+    assert std.f32.abs(s.paddle_roll) < 0.01f32
+}
+
+test "render settings and FOV updates propagate to DrawList3DHeader and Camera3D" {
+    let s: Paddle3DSession = Paddle3DSession.new(1280u32, 720u32)
+    let custom_flags: u32 = plasma.rhi.webgpu.RENDER_FLAG_3D_BLUEPRINT_GRID | plasma.rhi.webgpu.RENDER_FLAG_3D_SPECULAR
+    s.set_render_flags(custom_flags)
+    s.set_exposure(1.25f32)
+    s.set_fov_deg(65.0f32)
+
+    assert s.draw_list.header().flags == custom_flags
+    assert std.f32.abs(s.draw_list.uniforms().light_pad - 1.25f32) < 0.001f32
+    assert std.f32.abs(s.camera.fov_y_rad - 65.0f32 * DEG_TO_RAD) < 0.001f32
 }
 
 test "missing the ball lets it fall below floor, increments misses, resets bounces, and respawns" {
@@ -96,7 +136,7 @@ test "missing the ball lets it fall below floor, increments misses, resets bounc
     let now: u64 = 4_000_000_000u64
     let _ = s.step(now)
 
-    // First score one bounce with centered paddle.
+    // First score one bounce with paddle under the ball.
     let tick: u64 = 1u64
     while tick < 90u64 && s.bounces == 0u32 {
         let _ = s.step(now + tick * TICK_INTERVAL_NS)
@@ -104,10 +144,10 @@ test "missing the ball lets it fall below floor, increments misses, resets bounc
     }
     assert s.bounces == 1u32
 
-    // Move paddle far to the right so the ball misses and falls below the floor.
-    assert s.push_mouse(plasma.platform.web.MOUSE_KIND_MOVE, 0u32, 990, 450, 0u32)
+    // Move paddle away around the circle with D so the ball misses and falls below the floor.
+    assert s.push_key('d', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
     let missed: bool = false
-    for step_idx in 0..180 {
+    for step_idx in 0..220 {
         let _ = s.step(now + (tick + step_idx) * TICK_INTERVAL_NS)
         if s.misses > 0u32 {
             missed = true
@@ -120,4 +160,28 @@ test "missing the ball lets it fall below floor, increments misses, resets bounc
     assert s.bounces == 0u32
     assert s.best_bounces == 1u32
     assert s.ball_y > 2.0f32
+}
+
+test "euler_zyx_from_yrp matches Ry(yaw) * Rz(roll) * Rx(pitch) around 360 degrees" {
+    let roll: f32 = 0.25f32
+    let pitch: f32 = -0.12f32
+    for step in 0..16 {
+        let yaw: f32 = -(step.to_f32() * TAU / 16.0f32)
+        let euler: plasma.math.Vec3 = euler_zyx_from_yrp(yaw, roll, pitch)
+        let got: plasma.math.Mat4 = plasma.math.Mat4.from_trs(
+            plasma.math.Vec3.zero(),
+            euler,
+            plasma.math.Vec3.one(),
+        )
+        let expected: plasma.math.Mat4 = plasma.math.Mat4.mul(
+            plasma.math.Mat4.rotation_y(yaw),
+            plasma.math.Mat4.mul(
+                plasma.math.Mat4.rotation_z(roll),
+                plasma.math.Mat4.rotation_x(pitch),
+            ),
+        )
+        for i in 0..16u64 {
+            assert std.f32.abs(got.m[i] - expected.m[i]) < 0.001f32
+        }
+    }
 }

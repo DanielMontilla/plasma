@@ -1,6 +1,11 @@
 // Thin zero-dependency WASM32 host for `examples/paddle_3d_webgpu` (zero WASM imports).
 
-import { createWebGpu3DPresenter, readDrawList3DView } from "./presenter.js";
+import {
+  DEFAULT_RENDERER_SETTINGS,
+  createWebGpu3DPresenter,
+  readDrawList3DView,
+  settingsToFlags,
+} from "./presenter.js";
 
 export const KEY_PHASE_RELEASE = 0;
 export const KEY_PHASE_PRESS = 1;
@@ -19,6 +24,8 @@ export const MOUSE_KIND_SCROLL_DOWN = 4;
 export const MOUSE_KIND_SCROLL_LEFT = 5;
 export const MOUSE_KIND_SCROLL_RIGHT = 6;
 export const MOUSE_KIND_LEAVE = 7;
+
+export const DEFAULT_FOV_DEG = 48;
 
 const SPECIAL_KEY_MAP = new Map([
   ["ArrowUp", 0x00110001],
@@ -74,10 +81,11 @@ export async function mountPaddle3DWebgpu({
   canvas,
   bouncesEl,
   bestEl,
-  cameraXEl,
+  cameraYawEl,
   fpsEl,
   backendBadgeEl,
   statusEl,
+  settingsControls,
   wasmUrl = "./paddle_3d_webgpu.wasm",
 } = {}) {
   const [response, presenter] = await Promise.all([
@@ -104,8 +112,8 @@ export async function mountPaddle3DWebgpu({
 
   const measureViewport = () => {
     const rect = canvas.getBoundingClientRect();
-    const width = Math.max(1, Math.round(rect.width || 1280));
-    const height = Math.max(1, Math.round(rect.height || 720));
+    const width = Math.max(1, Math.round(rect.width || window.innerWidth || 1280));
+    const height = Math.max(1, Math.round(rect.height || window.innerHeight || 720));
     return { width, height };
   };
 
@@ -115,14 +123,24 @@ export async function mountPaddle3DWebgpu({
   let rafId = 0;
   let destroyed = false;
 
+  const uiSettings = {
+    ...DEFAULT_RENDERER_SETTINGS,
+    fovDeg: DEFAULT_FOV_DEG,
+  };
+
   const getStats = () => ({
     bounces: exports.paddle3d_bounces(handle),
     bestBounces: exports.paddle3d_best_bounces(handle),
     misses: exports.paddle3d_misses(handle),
     instanceCount: exports.paddle3d_instance_count(handle),
+    cameraYawDeg: exports.paddle3d_camera_yaw_deg_milli(handle) / 1000,
+    cameraPitchDeg: exports.paddle3d_camera_pitch_deg_milli(handle) / 1000,
     cameraX: exports.paddle3d_camera_x_milli(handle) / 1000,
     paddleX: exports.paddle3d_paddle_x_milli(handle) / 1000,
     ballY: exports.paddle3d_ball_y_milli(handle) / 1000,
+    renderFlags: exports.paddle3d_render_flags(handle),
+    fovDeg: exports.paddle3d_fov_deg_milli(handle) / 1000,
+    exposure: exports.paddle3d_exposure_milli(handle) / 1000,
     viewportWidth: viewport.width,
     viewportHeight: viewport.height,
   });
@@ -131,7 +149,10 @@ export async function mountPaddle3DWebgpu({
     const stats = getStats();
     if (bouncesEl) bouncesEl.textContent = String(stats.bounces);
     if (bestEl) bestEl.textContent = String(stats.bestBounces);
-    if (cameraXEl) cameraXEl.textContent = stats.cameraX.toFixed(2);
+    if (cameraYawEl) {
+      const deg = ((Math.round(stats.cameraYawDeg) % 360) + 360) % 360;
+      cameraYawEl.textContent = `${deg}°`;
+    }
   };
 
   const drawScene = (force = false) => {
@@ -146,30 +167,131 @@ export async function mountPaddle3DWebgpu({
     syncHud();
   };
 
-  const toCanvasCoords = (clientX, clientY) => {
-    const rect = canvas.getBoundingClientRect();
-    const x = Math.round(clientX - rect.left);
-    const y = Math.round(clientY - rect.top);
-    return { x, y };
+  const applyRendererSettings = (partial = {}) => {
+    Object.assign(uiSettings, partial);
+    uiSettings.fovDeg = Math.min(90, Math.max(35, uiSettings.fovDeg));
+    const flags = settingsToFlags(uiSettings);
+    exports.paddle3d_set_render_flags(handle, flags);
+    exports.paddle3d_set_exposure_milli(handle, Math.round(uiSettings.exposure * 1000));
+    exports.paddle3d_set_fov_deg_milli(handle, Math.round(uiSettings.fovDeg * 1000));
+    presenter.updateSettings(uiSettings);
+    drawScene(true);
   };
 
-  const onMouseMove = (ev) => {
-    const { x, y } = toCanvasCoords(ev.clientX, ev.clientY);
-    exports.paddle3d_push_mouse(handle, MOUSE_KIND_MOVE, 0, x, y, encodeModifiers(ev));
-  };
+  let syncControlsFromState = () => {};
+  const cleanupCallbacks = [];
+  if (settingsControls) {
+    const {
+      toggleBtn,
+      closeBtn,
+      panel,
+      msaaInput,
+      blueprintInput,
+      fogInput,
+      specularInput,
+      cullInput,
+      fovInput,
+      fovVal,
+      exposureInput,
+      exposureVal,
+      resScaleSelect,
+      resetBtn,
+    } = settingsControls;
 
-  const onMouseDown = (ev) => {
+    syncControlsFromState = () => {
+      if (msaaInput) msaaInput.checked = uiSettings.msaa4x;
+      if (blueprintInput) blueprintInput.checked = uiSettings.blueprintGrid;
+      if (fogInput) fogInput.checked = uiSettings.depthFog;
+      if (specularInput) specularInput.checked = uiSettings.specular;
+      if (cullInput) cullInput.checked = uiSettings.backfaceCull;
+      if (fovInput) fovInput.value = String(Math.round(uiSettings.fovDeg));
+      if (fovVal) fovVal.textContent = `${Math.round(uiSettings.fovDeg)}°`;
+      if (exposureInput) exposureInput.value = uiSettings.exposure.toFixed(2);
+      if (exposureVal) exposureVal.textContent = uiSettings.exposure.toFixed(2);
+      if (resScaleSelect) resScaleSelect.value = String(uiSettings.resolutionScale);
+    };
+
+    const setPanelOpen = (open) => {
+      if (!panel) return;
+      panel.hidden = !open;
+      if (toggleBtn) toggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    };
+
+    const bind = (el, event, fn) => {
+      if (!el) return;
+      el.addEventListener(event, fn);
+      cleanupCallbacks.push(() => el.removeEventListener(event, fn));
+    };
+
+    bind(toggleBtn, "click", () => {
+      if (panel) setPanelOpen(panel.hidden);
+    });
+    bind(closeBtn, "click", () => {
+      setPanelOpen(false);
+      canvas.focus();
+    });
+    bind(msaaInput, "change", () => applyRendererSettings({ msaa4x: msaaInput.checked }));
+    bind(blueprintInput, "change", () => applyRendererSettings({ blueprintGrid: blueprintInput.checked }));
+    bind(fogInput, "change", () => applyRendererSettings({ depthFog: fogInput.checked }));
+    bind(specularInput, "change", () => applyRendererSettings({ specular: specularInput.checked }));
+    bind(cullInput, "change", () => applyRendererSettings({ backfaceCull: cullInput.checked }));
+    bind(fovInput, "input", () => {
+      const fovDeg = Number(fovInput.value);
+      if (fovVal) fovVal.textContent = `${Math.round(fovDeg)}°`;
+      applyRendererSettings({ fovDeg });
+    });
+    bind(exposureInput, "input", () => {
+      const exposure = Number(exposureInput.value);
+      if (exposureVal) exposureVal.textContent = exposure.toFixed(2);
+      applyRendererSettings({ exposure });
+    });
+    bind(resScaleSelect, "change", () => {
+      const resolutionScale = Number(resScaleSelect.value);
+      applyRendererSettings({ resolutionScale });
+    });
+    bind(resetBtn, "click", () => {
+      applyRendererSettings({
+        ...DEFAULT_RENDERER_SETTINGS,
+        fovDeg: DEFAULT_FOV_DEG,
+      });
+      syncControlsFromState();
+    });
+
+    syncControlsFromState();
+  }
+
+  const onCanvasMouseDown = () => {
     canvas.focus();
-    const { x, y } = toCanvasCoords(ev.clientX, ev.clientY);
-    exports.paddle3d_push_mouse(handle, MOUSE_KIND_PRESS, ev.button >>> 0, x, y, encodeModifiers(ev));
   };
 
-  const onMouseUp = (ev) => {
-    const { x, y } = toCanvasCoords(ev.clientX, ev.clientY);
-    exports.paddle3d_push_mouse(handle, MOUSE_KIND_RELEASE, ev.button >>> 0, x, y, encodeModifiers(ev));
+  const onCanvasWheel = (ev) => {
+    if (ev.deltaY === 0) return;
+    ev.preventDefault();
+    const step = ev.deltaY > 0 ? 2 : -2;
+    const nextFov = Math.min(90, Math.max(35, Math.round(uiSettings.fovDeg + step)));
+    if (nextFov !== Math.round(uiSettings.fovDeg)) {
+      applyRendererSettings({ fovDeg: nextFov });
+      syncControlsFromState();
+    }
+  };
+
+  const isInteractiveTarget = (target) => {
+    if (!target || !(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    return tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA";
   };
 
   const onKeyDown = (ev) => {
+    if (ev.key === "Escape" && settingsControls?.panel && !settingsControls.panel.hidden) {
+      settingsControls.panel.hidden = true;
+      if (settingsControls.toggleBtn) {
+        settingsControls.toggleBtn.setAttribute("aria-expanded", "false");
+      }
+      canvas.focus();
+      return;
+    }
+    if (isInteractiveTarget(ev.target)) return;
+
     const code = encodeDomKey(ev.key);
     if (code === 0) return;
     if (ev.key.startsWith("Arrow") || ev.key === " ") {
@@ -184,6 +306,7 @@ export async function mountPaddle3DWebgpu({
   };
 
   const onKeyUp = (ev) => {
+    if (isInteractiveTarget(ev.target)) return;
     const code = encodeDomKey(ev.key);
     if (code === 0) return;
     exports.paddle3d_push_key(handle, code, KEY_PHASE_RELEASE, encodeModifiers(ev));
@@ -206,9 +329,8 @@ export async function mountPaddle3DWebgpu({
   window.addEventListener("blur", onBlur);
   window.addEventListener("focus", onFocus);
   window.addEventListener("resize", onResize);
-  canvas.addEventListener("mousemove", onMouseMove);
-  canvas.addEventListener("mousedown", onMouseDown);
-  canvas.addEventListener("mouseup", onMouseUp);
+  canvas.addEventListener("mousedown", onCanvasMouseDown);
+  canvas.addEventListener("wheel", onCanvasWheel, { passive: false });
 
   if (statusEl) {
     statusEl.textContent = "Ready";
@@ -246,22 +368,22 @@ export async function mountPaddle3DWebgpu({
     if (destroyed) return;
     destroyed = true;
     cancelAnimationFrame(rafId);
+    for (const cleanup of cleanupCallbacks) cleanup();
     window.removeEventListener("keydown", onKeyDown);
     window.removeEventListener("keyup", onKeyUp);
     window.removeEventListener("blur", onBlur);
     window.removeEventListener("focus", onFocus);
     window.removeEventListener("resize", onResize);
-    canvas.removeEventListener("mousemove", onMouseMove);
-    canvas.removeEventListener("mousedown", onMouseDown);
-    canvas.removeEventListener("mouseup", onMouseUp);
+    canvas.removeEventListener("mousedown", onCanvasMouseDown);
+    canvas.removeEventListener("wheel", onCanvasWheel);
     presenter.destroy();
     exports.paddle3d_destroy(handle);
   };
 
   window.addEventListener("pagehide", destroy, { once: true });
 
-  const api = { handle, exports, presenter, getStats, destroy };
-  window.__paddle3d = { handle, exports, presenter, getStats };
+  const api = { handle, exports, presenter, getStats, applyRendererSettings, destroy };
+  window.__paddle3d = { handle, exports, presenter, getStats, applyRendererSettings };
   return api;
 }
 
@@ -269,20 +391,38 @@ if (typeof document !== "undefined") {
   const canvas = document.getElementById("stage");
   const bouncesEl = document.getElementById("bounces");
   const bestEl = document.getElementById("best");
-  const cameraXEl = document.getElementById("camera-x");
+  const cameraYawEl = document.getElementById("camera-yaw");
   const fpsEl = document.getElementById("fps");
   const backendBadgeEl = document.getElementById("backend-badge");
   const statusEl = document.getElementById("status");
+
+  const settingsControls = {
+    toggleBtn: document.getElementById("settings-toggle"),
+    closeBtn: document.getElementById("settings-close"),
+    panel: document.getElementById("settings-panel"),
+    msaaInput: document.getElementById("opt-msaa"),
+    blueprintInput: document.getElementById("opt-blueprint"),
+    fogInput: document.getElementById("opt-fog"),
+    specularInput: document.getElementById("opt-specular"),
+    cullInput: document.getElementById("opt-cull"),
+    fovInput: document.getElementById("opt-fov"),
+    fovVal: document.getElementById("val-fov"),
+    exposureInput: document.getElementById("opt-exposure"),
+    exposureVal: document.getElementById("val-exposure"),
+    resScaleSelect: document.getElementById("opt-res-scale"),
+    resetBtn: document.getElementById("opt-reset"),
+  };
 
   if (canvas) {
     mountPaddle3DWebgpu({
       canvas,
       bouncesEl,
       bestEl,
-      cameraXEl,
+      cameraYawEl,
       fpsEl,
       backendBadgeEl,
       statusEl,
+      settingsControls,
     }).catch((err) => {
       console.error(err);
       if (statusEl) statusEl.textContent = `Error: ${err.message}`;

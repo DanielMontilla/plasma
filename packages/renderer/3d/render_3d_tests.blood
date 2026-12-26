@@ -178,3 +178,32 @@ test "sys_collect_meshes and sys_build_draw_list_3d collect boxes and spheres an
         assert approx_eq(insts[1].model[i], expected_sphere_mat.m[i], 0.0001f32)
     }
 }
+
+test "RenderSettings3D packs and unpacks DrawList3DHeader flags and exposure" {
+    let def: RenderSettings3D = RenderSettings3D.default()
+    assert def.to_flags() == plasma.rhi.webgpu.RENDER_FLAGS_3D_DEFAULT
+    assert RenderSettings3D.from_flags(def.to_flags()) == def
+
+    let custom: RenderSettings3D = RenderSettings3D {
+        msaa_4x: false,
+        blueprint_grid: true,
+        depth_fog: false,
+        specular: true,
+        backface_cull: false,
+        exposure: 1.35f32,
+    }
+    let flags: u32 = custom.to_flags()
+    assert (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_MSAA_4X) == 0u32
+    assert (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_BLUEPRINT_GRID) != 0u32
+    assert (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_DEPTH_FOG) == 0u32
+    assert (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_SPECULAR) != 0u32
+    assert (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_BACKFACE_CULL) == 0u32
+
+    let list: DrawList3D = DrawList3D.new()
+    let cam: Camera3D = Camera3D.new(1280u32, 720u32)
+    list.begin_frame_with_settings(cam, plasma.math.Vec3.new(0.0f32, 1.0f32, 0.0f32), 0.5f32, custom)
+    list.finish_frame()
+
+    assert list.header().flags == flags
+    assert approx_eq(list.uniforms().light_pad, 1.35f32, 0.0001f32)
+}

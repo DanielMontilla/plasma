@@ -43,6 +43,62 @@ pub fn Mesh3D.sphere(rgba: u32) -> Mesh3D needs {} {
     Mesh3D { kind: .Sphere, material: Material3D.solid(rgba) }
 }
 
+/// Pure 3D renderer settings serialized into `DrawList3DHeader.flags` and `SceneUniforms3D`.
+@derive(Copy, Eq, Show)
+pub struct RenderSettings3D {
+    pub msaa_4x: bool
+    pub blueprint_grid: bool
+    pub depth_fog: bool
+    pub specular: bool
+    pub backface_cull: bool
+    pub exposure: f32
+}
+
+/// Returns the default `RenderSettings3D` (4x MSAA, blueprint grid, depth fog, specular, backface culling, 1.0 exposure).
+pub fn RenderSettings3D.default() -> RenderSettings3D needs {} {
+    RenderSettings3D {
+        msaa_4x: true,
+        blueprint_grid: true,
+        depth_fog: true,
+        specular: true,
+        backface_cull: true,
+        exposure: 1.0f32,
+    }
+}
+
+/// Packs boolean toggles in `settings` into a `DrawList3DHeader.flags` bitmask.
+pub fn RenderSettings3D.to_flags(settings: RenderSettings3D) -> u32 needs {} {
+    let flags: u32 = 0u32
+    if settings.msaa_4x {
+        flags = flags | plasma.rhi.webgpu.RENDER_FLAG_3D_MSAA_4X
+    }
+    if settings.blueprint_grid {
+        flags = flags | plasma.rhi.webgpu.RENDER_FLAG_3D_BLUEPRINT_GRID
+    }
+    if settings.depth_fog {
+        flags = flags | plasma.rhi.webgpu.RENDER_FLAG_3D_DEPTH_FOG
+    }
+    if settings.specular {
+        flags = flags | plasma.rhi.webgpu.RENDER_FLAG_3D_SPECULAR
+    }
+    if settings.backface_cull {
+        flags = flags | plasma.rhi.webgpu.RENDER_FLAG_3D_BACKFACE_CULL
+    }
+    flags
+}
+
+/// Unpacks a `DrawList3DHeader.flags` bitmask into `RenderSettings3D` with default exposure `1.0`.
+pub fn RenderSettings3D.from_flags(flags: u32) -> RenderSettings3D needs {} {
+    RenderSettings3D {
+        msaa_4x: (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_MSAA_4X) != 0u32,
+        blueprint_grid: (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_BLUEPRINT_GRID) != 0u32,
+        depth_fog: (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_DEPTH_FOG) != 0u32,
+        specular: (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_SPECULAR) != 0u32,
+        backface_cull: (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_BACKFACE_CULL) != 0u32,
+        exposure: 1.0f32,
+    }
+}
+
 /// 3D right-handed perspective camera with look-at target, clip planes, viewport size, and clear color.
 @derive(Copy, Eq, Show)
 pub struct Camera3D {
@@ -163,12 +219,13 @@ pub fn DrawList3D.with_capacity(cap: u64) -> DrawList3D needs {} {
     }
 }
 
-/// Begins a new frame, clearing queued instances while retaining capacity and updating camera and light uniforms.
-pub fn DrawList3D.begin_frame(
+/// Begins a new frame, clearing queued instances while retaining capacity and updating camera, light, and renderer settings.
+pub fn DrawList3D.begin_frame_with_settings(
     mut list: DrawList3D,
     camera: Camera3D,
     light_dir: plasma.math.Vec3,
     time_sec: f32,
+    settings: RenderSettings3D,
 ) needs {} {
     list.instances.clear()
 
@@ -180,7 +237,13 @@ pub fn DrawList3D.begin_frame(
         plasma.math.Vec3.normalize(plasma.math.Vec3.new(0.4f32, 0.85f32, 0.5f32))
     }
     let (clear_r, clear_g, clear_b, clear_a): (f32, f32, f32, f32) = plasma.rhi.unpack_rgba_f32(camera.clear_rgba)
+    let safe_exposure: f32 = if std.f32.is_finite(settings.exposure) && settings.exposure > 0.0f32 {
+        settings.exposure
+    } else {
+        1.0f32
+    }
 
+    list.header.flags = settings.to_flags()
     list.header.viewport_width = camera.viewport_width
     list.header.viewport_height = camera.viewport_height
     list.header.clear_rgba = camera.clear_rgba
@@ -196,7 +259,7 @@ pub fn DrawList3D.begin_frame(
     list.uniforms.light_dir_x = safe_light.x
     list.uniforms.light_dir_y = safe_light.y
     list.uniforms.light_dir_z = safe_light.z
-    list.uniforms.light_pad = 0.0f32
+    list.uniforms.light_pad = safe_exposure
     list.uniforms.clear_r = clear_r
     list.uniforms.clear_g = clear_g
     list.uniforms.clear_b = clear_b
@@ -205,6 +268,16 @@ pub fn DrawList3D.begin_frame(
     list.uniforms.viewport_h = camera.viewport_height.to_f32()
     list.uniforms.time_sec = time_sec
     list.uniforms.instance_count = 0u32
+}
+
+/// Begins a new frame with default `RenderSettings3D`, clearing queued instances while retaining capacity.
+pub fn DrawList3D.begin_frame(
+    mut list: DrawList3D,
+    camera: Camera3D,
+    light_dir: plasma.math.Vec3,
+    time_sec: f32,
+) needs {} {
+    list.begin_frame_with_settings(camera, light_dir, time_sec, RenderSettings3D.default())
 }
 
 /// Appends `inst` to the current frame's 3D draw list.
@@ -278,7 +351,22 @@ pub fn sys_collect_meshes(
     }
 }
 
-/// Pure ECS system (`needs {}`): builds a complete `DrawList3D` for the frame.
+/// Pure ECS system (`needs {}`): builds a complete `DrawList3D` for the frame with explicit `RenderSettings3D`.
+pub fn sys_build_draw_list_3d_with_settings(
+    transforms: plasma.storage.SparseSet<plasma.math.Transform3D>,
+    meshes: plasma.storage.SparseSet<Mesh3D>,
+    camera: Camera3D,
+    light_dir: plasma.math.Vec3,
+    time_sec: f32,
+    settings: RenderSettings3D,
+    mut list: DrawList3D,
+) needs {} {
+    list.begin_frame_with_settings(camera, light_dir, time_sec, settings)
+    sys_collect_meshes(transforms, meshes, mut list)
+    list.finish_frame()
+}
+
+/// Pure ECS system (`needs {}`): builds a complete `DrawList3D` for the frame with default `RenderSettings3D`.
 pub fn sys_build_draw_list_3d(
     transforms: plasma.storage.SparseSet<plasma.math.Transform3D>,
     meshes: plasma.storage.SparseSet<Mesh3D>,
@@ -287,7 +375,13 @@ pub fn sys_build_draw_list_3d(
     time_sec: f32,
     mut list: DrawList3D,
 ) needs {} {
-    list.begin_frame(camera, light_dir, time_sec)
-    sys_collect_meshes(transforms, meshes, mut list)
-    list.finish_frame()
+    sys_build_draw_list_3d_with_settings(
+        transforms,
+        meshes,
+        camera,
+        light_dir,
+        time_sec,
+        RenderSettings3D.default(),
+        mut list,
+    )
 }
