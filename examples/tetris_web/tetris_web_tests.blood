@@ -1,9 +1,77 @@
 namespace examples.tetris_web
 
+test "FrameHeader and WebCell C-ABI layout sizes and alignments match JS contract" {
+    assert std.mem.size_of<FrameHeader>() == FRAME_HEADER_BYTES.to_u64()
+    assert std.mem.align_of<FrameHeader>() == 4
+    assert std.mem.size_of<WebCell>() == WEB_CELL_BYTES.to_u64()
+    assert std.mem.align_of<WebCell>() == 4
+}
+
+test "color_to_rgba_u32 and glyph_to_web_cell pack colors and default flags deterministically" {
+    assert color_to_rgba_u32(.Default) == 0u32
+    assert color_to_rgba_u32(.Rgb { r: 255u8, g: 165u8, b: 0u8 }) == 0xFF_A5_00_FFu32
+    assert color_to_rgba_u32(.BrightCyan) == plasma.render.web.pack_rgba(82u8, 228u8, 248u8, 255u8)
+    assert color_to_rgba_u32(.BrightWhite) == plasma.render.web.pack_rgba(245u8, 248u8, 255u8, 255u8)
+
+    let blank: WebCell = glyph_to_web_cell(examples.tetris_core.Glyph.blank())
+    assert blank.codepoint == ' '
+    assert blank.fg_rgba == 0u32
+    assert blank.bg_rgba == 0u32
+    assert blank.flags == (CELL_FLAG_FG_DEFAULT | CELL_FLAG_BG_DEFAULT)
+
+    let block: WebCell = glyph_to_web_cell(
+        examples.tetris_core.Glyph.new(std.text.Char('█'), .BrightYellow, .Black),
+    )
+    assert block.codepoint == '█'
+    assert block.fg_rgba == color_to_rgba_u32(.BrightYellow)
+    assert block.bg_rgba == color_to_rgba_u32(.Black)
+    assert block.flags == 0u32
+}
+
+test "WebFrameSurface.sync_from_framebuffer packs row-major cells, resizes cleanly, and bumps revision" {
+    let fb: examples.tetris_core.FrameBuffer = examples.tetris_core.FrameBuffer.new(4, 2)
+    fb.set(0, 0, examples.tetris_core.Glyph.new(std.text.Char('A'), .BrightRed, .Default))
+    fb.set(3, 1, examples.tetris_core.Glyph.new(std.text.Char('█'), .Rgb { r: 10u8, g: 20u8, b: 30u8 }, .Blue))
+
+    let surface: WebFrameSurface = WebFrameSurface.new(4, 2)
+    assert surface.header().revision == 0u32
+    surface.sync_from_framebuffer(fb)
+
+    let hdr: FrameHeader = surface.header()
+    assert hdr.magic == WEB_FRAME_MAGIC
+    assert hdr.version == WEB_FRAME_VERSION
+    assert hdr.width == 4u32
+    assert hdr.height == 2u32
+    assert hdr.cell_count == 8u32
+    assert hdr.cell_stride_bytes == WEB_CELL_BYTES
+    assert hdr.cells_offset_bytes == FRAME_HEADER_BYTES
+    assert hdr.revision == 1u32
+    assert surface.total_words() == 8u64 + 8u64 * 4u64
+    assert surface.total_bytes() == 32u64 + 8u64 * 16u64
+
+    let cells: [WebCell] = surface.cells_view()
+    assert cells.len() == 8u64
+    assert cells[0].codepoint == 'A'
+    assert cells[0].fg_rgba == color_to_rgba_u32(.BrightRed)
+    assert cells[0].flags == CELL_FLAG_BG_DEFAULT
+    assert cells[7].codepoint == '█'
+    assert cells[7].fg_rgba == plasma.render.web.pack_rgba(10u8, 20u8, 30u8, 255u8)
+    assert cells[7].bg_rgba == color_to_rgba_u32(.Blue)
+    assert cells[7].flags == 0u32
+
+    fb.resize(3, 3)
+    surface.sync_from_framebuffer(fb)
+    assert surface.header().width == 3u32
+    assert surface.header().height == 3u32
+    assert surface.header().cell_count == 9u32
+    assert surface.header().revision == 2u32
+    assert surface.cells_view().len() == 9u64
+}
+
 test "WebSession initializes, steps gravity, handles browser key events, and resizes cleanly" {
     let s: WebSession = WebSession.new(80u32, 24u32, 1337u64)
-    let hdr0: plasma.render.web.FrameHeader = s.surface.header()
-    assert hdr0.magic == plasma.render.web.WEB_FRAME_MAGIC
+    let hdr0: FrameHeader = s.surface.header()
+    assert hdr0.magic == WEB_FRAME_MAGIC
     assert hdr0.width == 80u32
     assert hdr0.height == 24u32
     assert hdr0.cell_count == 1920u32

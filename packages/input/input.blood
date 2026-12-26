@@ -1,4 +1,4 @@
-namespace plasma.kbm
+namespace plasma.input
 
 // --- Backend-Agnostic Keyboard & Mouse Types (`needs {}`) ---
 

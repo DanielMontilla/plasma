@@ -9,7 +9,7 @@ Package {
         Dep { name: "plasma.entity" }
         Dep { name: "plasma.storage" }
         Dep { name: "plasma.schedule" }
-        Dep { name: "plasma.kbm" }
+        Dep { name: "plasma.input" }
         Dep { name: "plasma.render_2d" }
         Dep { name: "plasma.render.web" }
     ]

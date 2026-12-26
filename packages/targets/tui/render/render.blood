@@ -1,72 +1,17 @@
 namespace plasma.render.tui
 
-// --- Terminal Color Mapping & Grid Painting (`needs {}`) ---
-
-/// Converts `color` into Blood's packed 32-bit `tui.Color`.
-pub fn color_to_tui(color: plasma.render.grid.Color) -> tui.Color needs {} {
-    match color {
-        .Default => tui.Color.default(),
-        .Black => tui.Color.ansi(terminal.ANSI_BLACK),
-        .Red => tui.Color.ansi(terminal.ANSI_RED),
-        .Green => tui.Color.ansi(terminal.ANSI_GREEN),
-        .Yellow => tui.Color.ansi(terminal.ANSI_YELLOW),
-        .Blue => tui.Color.ansi(terminal.ANSI_BLUE),
-        .Magenta => tui.Color.ansi(terminal.ANSI_MAGENTA),
-        .Cyan => tui.Color.ansi(terminal.ANSI_CYAN),
-        .White => tui.Color.ansi(terminal.ANSI_WHITE),
-        .BrightBlack => tui.Color.ansi(terminal.ANSI_BRIGHT_BLACK),
-        .BrightRed => tui.Color.ansi(terminal.ANSI_BRIGHT_RED),
-        .BrightGreen => tui.Color.ansi(terminal.ANSI_BRIGHT_GREEN),
-        .BrightYellow => tui.Color.ansi(terminal.ANSI_BRIGHT_YELLOW),
-        .BrightBlue => tui.Color.ansi(terminal.ANSI_BRIGHT_BLUE),
-        .BrightMagenta => tui.Color.ansi(terminal.ANSI_BRIGHT_MAGENTA),
-        .BrightCyan => tui.Color.ansi(terminal.ANSI_BRIGHT_CYAN),
-        .BrightWhite => tui.Color.ansi(terminal.ANSI_BRIGHT_WHITE),
-        .Rgb { r, g, b } => tui.Color.rgb(r, g, b),
-    }
-}
-
-/// Converts `color` into `terminal.Color`.
-pub fn color_to_terminal(color: plasma.render.grid.Color) -> terminal.Color needs {} {
-    color_to_tui(color).to_term()
-}
-
-/// Paints `fb` into a Blood `terminal.Grid` within the visible clipped `area`.
-pub fn paint_framebuffer_to_grid(
-    fb: plasma.render.grid.FrameBuffer,
-    area: ui.tokens.Area,
-    mut grid: terminal.Grid,
-) needs {} {
-    let max_cols: u64 = std.num.min(fb.width().to_u64(), area.w.to_u64())
-    let max_rows: u64 = std.num.min(fb.height().to_u64(), area.h.to_u64())
-    let ox: u64 = area.x.to_u64()
-    let oy: u64 = area.y.to_u64()
-    for row in 0..max_rows {
-        for col in 0..max_cols {
-            if fb.get(col.to_i32(), row.to_i32()) is .Some(cell) {
-                let style: terminal.Style = tui.to_term_style(
-                    color_to_tui(cell.fg),
-                    color_to_tui(cell.bg),
-                    0u16,
-                )
-                terminal.put_char(mut grid, ox + col, oy + row, cell.ch, style)
-            }
-        }
-    }
-}
-
 // --- Explicit Input Event Translation (`needs {}`) ---
 
 /// Game-agnostic input events decoded from Blood's `tui`/`terminal`:
 /// keyboard/mouse/focus events (`Kbm`) and terminal viewport resizes (`Resize`).
 @derive(Copy, Eq, Hash, Show)
 pub enum InputEvent {
-    Kbm(plasma.kbm.KbmEvent)
+    Kbm(plasma.input.KbmEvent)
     Resize { cols: u16, rows: u16 }
 }
 
-priv fn translate_modifiers(mods: u8) -> plasma.kbm.Modifiers needs {} {
-    plasma.kbm.Modifiers {
+priv fn translate_modifiers(mods: u8) -> plasma.input.Modifiers needs {} {
+    plasma.input.Modifiers {
         shift: (mods & terminal.MOD_SHIFT) != 0,
         ctrl: (mods & terminal.MOD_CTRL) != 0,
         alt: (mods & terminal.MOD_ALT) != 0,
@@ -74,7 +19,7 @@ priv fn translate_modifiers(mods: u8) -> plasma.kbm.Modifiers needs {} {
     }
 }
 
-priv fn translate_mouse_button(button: u8) -> plasma.kbm.MouseButton needs {} {
+priv fn translate_mouse_button(button: u8) -> plasma.input.MouseButton needs {} {
     match button {
         0 => .Left,
         1 => .Middle,
@@ -100,14 +45,14 @@ priv fn normalize_kitty_keypad(code: u32) -> u32 needs {} {
 pub fn translate_terminal_event(ev: terminal.Event) -> Option<InputEvent> needs {} {
     match ev {
         terminal.Event.Key { code, mods, kind, key, .. } => {
-            let phase: plasma.kbm.KeyPhase = if kind == terminal.KEY_RELEASE {
+            let phase: plasma.input.KeyPhase = if kind == terminal.KEY_RELEASE {
                 .Release
             } else if kind == terminal.KEY_REPEAT {
                 .Repeat
             } else {
                 .Press
             }
-            let mapped_mods: plasma.kbm.Modifiers = translate_modifiers(mods)
+            let mapped_mods: plasma.input.Modifiers = translate_modifiers(mods)
             // Under Kitty keyboard protocol, releases may carry `code == 0` with the unshifted `key`.
             let raw_code: u32 = if key != 0 { key } else { code }
             let effective_code: u32 = normalize_kitty_keypad(raw_code)
@@ -115,7 +60,7 @@ pub fn translate_terminal_event(ev: terminal.Event) -> Option<InputEvent> needs 
             if code == 3 || (mapped_mods.ctrl && (effective_code == 'c' || effective_code == 'C')) {
                 return .Some(.Kbm(.Key { key: .CtrlC, phase, mods: mapped_mods }))
             }
-            let mapped_key: Option<plasma.kbm.KeyCode> = if effective_code == terminal.KEY_UP {
+            let mapped_key: Option<plasma.input.KeyCode> = if effective_code == terminal.KEY_UP {
                 .Some(.ArrowUp)
             } else if effective_code == terminal.KEY_DOWN {
                 .Some(.ArrowDown)
@@ -148,7 +93,7 @@ pub fn translate_terminal_event(ev: terminal.Event) -> Option<InputEvent> needs 
             } else if effective_code == ' ' {
                 .Some(.Space)
             } else if effective_code >= 0x20 {
-                match plasma.kbm.normalize_key_scalar(effective_code) {
+                match plasma.input.normalize_key_scalar(effective_code) {
                     .Some(ch) => .Some(.Char(ch)),
                     .None => .None,
                 }
@@ -162,8 +107,8 @@ pub fn translate_terminal_event(ev: terminal.Event) -> Option<InputEvent> needs 
             }
         },
         terminal.Event.Mouse { kind, button, col, row, mods, .. } => {
-            let mapped_mods: plasma.kbm.Modifiers = translate_modifiers(mods)
-            let mapped_kind: plasma.kbm.MouseEventKind = if kind == terminal.MOUSE_PRESS {
+            let mapped_mods: plasma.input.Modifiers = translate_modifiers(mods)
+            let mapped_kind: plasma.input.MouseEventKind = if kind == terminal.MOUSE_PRESS {
                 .Press(translate_mouse_button(button))
             } else if kind == terminal.MOUSE_RELEASE {
                 .Release(translate_mouse_button(button))
@@ -354,11 +299,11 @@ pub fn TuiPresenter.poll_inputs(
     true
 }
 
-/// Renders `fb` into Blood's `tui.Runtime` canvas and flushes the encoded delta to the terminal.
-/// Returns `false` if the host is inactive or the write failed.
-pub fn TuiPresenter.present(
+/// Renders into Blood's `tui.Runtime` full-screen canvas via `paint` and flushes the encoded delta
+/// to the terminal. Returns `false` if the host is inactive or the write failed.
+pub fn TuiPresenter.present_canvas(
     mut presenter: TuiPresenter,
-    fb: plasma.render.grid.FrameBuffer,
+    paint: (ui.tokens.Area, mut terminal.Grid) -> (),
 ) -> bool needs {
     terminal.HostSys,
     std.os.Libc,
@@ -378,7 +323,7 @@ pub fn TuiPresenter.present(
         },
         { d, l, mut g =>
             tui.paint_each_canvas(d, l, mut g) { _slot, area, mut g =>
-                paint_framebuffer_to_grid(fb, area, mut g)
+                paint(area, mut g)
             }
         },
     )

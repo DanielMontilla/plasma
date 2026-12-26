@@ -1,15 +1,7 @@
 namespace plasma.render.tui
 
-test "Color maps cleanly to tui.Color and terminal.Color" {
-    assert color_to_tui(.Default).is_default()
-    assert color_to_terminal(.Default) == terminal.Color.Default
-    assert color_to_terminal(.Cyan) == terminal.Color.Ansi { idx: terminal.ANSI_CYAN }
-    assert color_to_terminal(.BrightRed) == terminal.Color.Ansi { idx: terminal.ANSI_BRIGHT_RED }
-    assert color_to_terminal(.Rgb { r: 255, g: 128, b: 16 }) == terminal.Color.Rgb { r: 255, g: 128, b: 16 }
-}
-
 test "translate_terminal_event converts key phases, Kitty releases, focus, mouse, and resize" {
-    let no_mods: plasma.kbm.Modifiers = plasma.kbm.Modifiers.none()
+    let no_mods: plasma.input.Modifiers = plasma.input.Modifiers.none()
 
     assert translate_terminal_event(terminal.Event.Key {
         code: terminal.KEY_LEFT,
@@ -40,7 +32,7 @@ test "translate_terminal_event converts key phases, Kitty releases, focus, mouse
     }) == .Some(.Kbm(.Key {
         key: .Char(std.text.Char('a')),
         phase: .Press,
-        mods: plasma.kbm.Modifiers { shift: true, ctrl: false, alt: false, super_key: false },
+        mods: plasma.input.Modifiers { shift: true, ctrl: false, alt: false, super_key: false },
     }))
 
     assert translate_terminal_event(terminal.Event.Key {
@@ -62,7 +54,7 @@ test "translate_terminal_event converts key phases, Kitty releases, focus, mouse
     }) == .Some(.Kbm(.Key {
         key: .CtrlC,
         phase: .Press,
-        mods: plasma.kbm.Modifiers { shift: false, ctrl: true, alt: false, super_key: false },
+        mods: plasma.input.Modifiers { shift: false, ctrl: true, alt: false, super_key: false },
     }))
 
     assert translate_terminal_event(terminal.Event.Focus { gained: false }) == .Some(.Kbm(.FocusLost))
@@ -87,35 +79,9 @@ test "translate_terminal_event converts key phases, Kitty releases, focus, mouse
     assert translate_terminal_event(terminal.Event.DeviceAttrs) == .None
 }
 
-test "paint_framebuffer_to_grid renders headlessly into tui.Runtime canvas" {
-    let fb: plasma.render.grid.FrameBuffer = plasma.render.grid.FrameBuffer.new(8, 3)
-    fb.draw_border(0, 0, 8, 3, .White, .Default)
-    fb.draw_text(1, 1, "HI ECS", .BrightGreen, .Default)
-
-    let app: tui.TestApp<u8> = tui.TestApp.new<u8>(12, 5)
-    let bytes_encoded: u64 = app.rt.render_with_canvas(
-        0u64,
-        { mut v =>
-            v.canvas("fb", .{
-                width: tui.Sizing.fixed(8),
-                height: tui.Sizing.fixed(3),
-            })
-        },
-        { d, l, mut g =>
-            tui.paint_each_canvas(d, l, mut g) { _slot, area, mut g =>
-                paint_framebuffer_to_grid(fb, area, mut g)
-            }
-        },
-    )
-    assert bytes_encoded > 0
-    assert app.row(0) == "┌──────┐"
-    assert app.row(1) == "│HI ECS│"
-    assert app.row(2) == "└──────┘"
-}
-
 test "end-to-end Kitty byte stream decoding into KbmState releases all keys cleanly" {
     let app: tui.TestApp<u8> = tui.TestApp.new<u8>(40, 10)
-    let kbm: plasma.kbm.KbmState = plasma.kbm.KbmState.new(true)
+    let kbm: plasma.input.KbmState = plasma.input.KbmState.new(true)
 
     // Press Right, repeat Right, press Up, release Up, release Right, then late repeat Right.
     let raw: Vec<terminal.Event> = app.feed_bytes(

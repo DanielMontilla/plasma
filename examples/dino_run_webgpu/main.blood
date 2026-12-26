@@ -104,7 +104,7 @@ pub struct DustParticle {
     pub base_size: f32
 }
 
-/// Explicit 2D ECS endless-runner simulation world built on `plasma.render_2d` and `plasma.kbm`.
+/// Explicit 2D ECS endless-runner simulation world built on `plasma.render_2d` and `plasma.input`.
 pub struct DinoSession {
     pub entities: plasma.entity.EntityAllocator
     pub transforms: plasma.storage.SparseSet<plasma.render_2d.Transform2D>
@@ -119,7 +119,7 @@ pub struct DinoSession {
     pub draw_list: plasma.render_2d.DrawList2D
     pub tick_state: plasma.schedule.TickState
     pub accumulator: plasma.schedule.FixedStepAccumulator
-    pub kbm: plasma.kbm.KbmState
+    pub kbm: plasma.input.KbmState
     pub state: u32
     pub score: u32
     pub high_score: u32
@@ -760,7 +760,7 @@ pub fn DinoSession.new(width_px: u32, height_px: u32, seed: u64) -> DinoSession 
         draw_list: plasma.render_2d.DrawList2D.with_capacity(128),
         tick_state: plasma.schedule.TickState.new(FIXED_DELTA_SECONDS),
         accumulator: plasma.schedule.FixedStepAccumulator.new(0u64, 4),
-        kbm: plasma.kbm.KbmState.new(true),
+        kbm: plasma.input.KbmState.new(true),
         state: STATE_READY,
         score: 0u32,
         high_score: 0u32,
@@ -834,21 +834,21 @@ pub fn DinoSession.push_focus(mut s: DinoSession, gained: bool) needs {} {
     s.dirty = true
 }
 
-priv fn jump_just_pressed(kbm: plasma.kbm.KbmState) -> bool needs {} {
+priv fn jump_just_pressed(kbm: plasma.input.KbmState) -> bool needs {} {
     kbm.key_just_pressed(.Space)
         || kbm.key_just_pressed(.ArrowUp)
         || kbm.key_just_pressed(.Char(std.text.Char('w')))
         || kbm.mouse_just_pressed(.Left)
 }
 
-priv fn jump_held(kbm: plasma.kbm.KbmState) -> bool needs {} {
+priv fn jump_held(kbm: plasma.input.KbmState) -> bool needs {} {
     kbm.is_key_held(.Space)
         || kbm.is_key_held(.ArrowUp)
         || kbm.is_key_held(.Char(std.text.Char('w')))
         || kbm.is_mouse_held(.Left)
 }
 
-priv fn duck_held(kbm: plasma.kbm.KbmState) -> bool needs {} {
+priv fn duck_held(kbm: plasma.input.KbmState) -> bool needs {} {
     kbm.is_key_held(.ArrowDown) || kbm.is_key_held(.Char(std.text.Char('s')))
 }
 

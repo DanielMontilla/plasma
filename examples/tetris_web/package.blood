@@ -7,8 +7,7 @@ Package {
     }
     deps: [
         Dep { name: "plasma.schedule" }
-        Dep { name: "plasma.kbm" }
-        Dep { name: "plasma.render.grid" }
+        Dep { name: "plasma.input" }
         Dep { name: "plasma.render.web" }
         Dep { name: "examples.tetris_core" }
     ]

@@ -7,7 +7,6 @@ Package {
         Dep { name: "plasma.storage" }
         Dep { name: "plasma.command" }
         Dep { name: "plasma.schedule" }
-        Dep { name: "plasma.kbm" }
-        Dep { name: "plasma.render.grid" }
+        Dep { name: "plasma.input" }
     ]
 }

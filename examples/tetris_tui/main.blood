@@ -1,5 +1,53 @@
 namespace examples.tetris_tui
 
+// --- Tetris Grid -> Terminal Painting (`needs {}`) ---
+
+priv fn color_to_tui(color: examples.tetris_core.Color) -> tui.Color needs {} {
+    match color {
+        .Default => tui.Color.default(),
+        .Black => tui.Color.ansi(terminal.ANSI_BLACK),
+        .Red => tui.Color.ansi(terminal.ANSI_RED),
+        .Green => tui.Color.ansi(terminal.ANSI_GREEN),
+        .Yellow => tui.Color.ansi(terminal.ANSI_YELLOW),
+        .Blue => tui.Color.ansi(terminal.ANSI_BLUE),
+        .Magenta => tui.Color.ansi(terminal.ANSI_MAGENTA),
+        .Cyan => tui.Color.ansi(terminal.ANSI_CYAN),
+        .White => tui.Color.ansi(terminal.ANSI_WHITE),
+        .BrightBlack => tui.Color.ansi(terminal.ANSI_BRIGHT_BLACK),
+        .BrightRed => tui.Color.ansi(terminal.ANSI_BRIGHT_RED),
+        .BrightGreen => tui.Color.ansi(terminal.ANSI_BRIGHT_GREEN),
+        .BrightYellow => tui.Color.ansi(terminal.ANSI_BRIGHT_YELLOW),
+        .BrightBlue => tui.Color.ansi(terminal.ANSI_BRIGHT_BLUE),
+        .BrightMagenta => tui.Color.ansi(terminal.ANSI_BRIGHT_MAGENTA),
+        .BrightCyan => tui.Color.ansi(terminal.ANSI_BRIGHT_CYAN),
+        .BrightWhite => tui.Color.ansi(terminal.ANSI_BRIGHT_WHITE),
+        .Rgb { r, g, b } => tui.Color.rgb(r, g, b),
+    }
+}
+
+priv fn paint_framebuffer_to_grid(
+    fb: examples.tetris_core.FrameBuffer,
+    area: ui.tokens.Area,
+    mut grid: terminal.Grid,
+) needs {} {
+    let max_cols: u64 = std.num.min(fb.width().to_u64(), area.w.to_u64())
+    let max_rows: u64 = std.num.min(fb.height().to_u64(), area.h.to_u64())
+    let ox: u64 = area.x.to_u64()
+    let oy: u64 = area.y.to_u64()
+    for row in 0..max_rows {
+        for col in 0..max_cols {
+            if fb.get(col.to_i32(), row.to_i32()) is .Some(cell) {
+                let style: terminal.Style = tui.to_term_style(
+                    color_to_tui(cell.fg),
+                    color_to_tui(cell.bg),
+                    0u16,
+                )
+                terminal.put_char(mut grid, ox + col, oy + row, cell.ch, style)
+            }
+        }
+    }
+}
+
 // --- Thin Effectful Entrypoint (`main`) ---
 
 /// Runs the interactive Tetris TUI loop until the player quits or the terminal disconnects.
@@ -34,7 +82,7 @@ pub fn main() -> u8 {
             examples.tetris_core.FIXED_DELTA_SECONDS,
         )
         let accumulator: plasma.schedule.FixedStepAccumulator = plasma.schedule.FixedStepAccumulator.new(start_ns, 4)
-        let fb: plasma.render.grid.FrameBuffer = plasma.render.grid.FrameBuffer.new(
+        let fb: examples.tetris_core.FrameBuffer = examples.tetris_core.FrameBuffer.new(
             init_cols.to_u32(),
             init_rows.to_u32(),
         )
@@ -45,7 +93,9 @@ pub fn main() -> u8 {
 
         // Present initial full-screen frame before waiting for input.
         examples.tetris_core.render_tetris_frame(mut fb, world.game, world.positions, world.glyphs)
-        if !presenter.present(fb) {
+        if !presenter.present_canvas({ area, mut grid =>
+            paint_framebuffer_to_grid(fb, area, mut grid)
+        }) {
             return 1u8
         }
 
@@ -103,7 +153,9 @@ pub fn main() -> u8 {
 
             if ticks > 0 || !actions.is_empty() || resized {
                 examples.tetris_core.render_tetris_frame(mut fb, world.game, world.positions, world.glyphs)
-                if !presenter.present(fb) {
+                if !presenter.present_canvas({ area, mut grid =>
+                    paint_framebuffer_to_grid(fb, area, mut grid)
+                }) {
                     break
                 }
             }

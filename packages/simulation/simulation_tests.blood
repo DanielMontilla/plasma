@@ -1,4 +1,4 @@
-namespace plasma.sim
+namespace plasma.simulation
 
 priv fn build_standard_scenario() -> (
     SimWorld,

@@ -1,0 +1,164 @@
+namespace examples.tetris_web
+
+// --- Linear-Memory Grid Frame Export ABI Constants (`needs {}`) ---
+
+/// ASCII "PLSM" magic tag validating the exported `FrameHeader` in WASM linear memory.
+pub const WEB_FRAME_MAGIC: u32 = 0x504C_534D
+/// Binary layout version for `FrameHeader` + contiguous `WebCell` rows.
+pub const WEB_FRAME_VERSION: u32 = 1
+
+/// Number of `u32` words in `FrameHeader`.
+pub const FRAME_HEADER_WORDS: u32 = 8
+/// Byte size of `FrameHeader` (`8 * 4 = 32` bytes).
+pub const FRAME_HEADER_BYTES: u32 = 32
+/// Number of `u32` words in each `WebCell`.
+pub const WEB_CELL_WORDS: u32 = 4
+/// Byte stride of each `WebCell` (`4 * 4 = 16` bytes).
+pub const WEB_CELL_BYTES: u32 = 16
+
+/// `WebCell.flags` bit indicating the foreground color uses the host theme default.
+pub const CELL_FLAG_FG_DEFAULT: u32 = 1
+/// `WebCell.flags` bit indicating the background color uses the host theme default.
+pub const CELL_FLAG_BG_DEFAULT: u32 = 2
+
+// --- C-ABI Frame Export Structures (`needs {}`) ---
+
+/// Stable `@repr(C)` header describing a flat row-major grid of `WebCell` entries in linear memory.
+/// Cells begin at `header_ptr + cells_offset_bytes` and occupy `cell_count * cell_stride_bytes` bytes.
+@repr(C)
+@derive(Copy, Eq, Hash, Show)
+pub struct FrameHeader {
+    pub magic: u32
+    pub version: u32
+    pub width: u32
+    pub height: u32
+    pub cell_count: u32
+    pub cell_stride_bytes: u32
+    pub cells_offset_bytes: u32
+    pub revision: u32
+}
+
+/// Stable `@repr(C)` 16-byte cell record readable directly as four `u32` words from JS `Uint32Array`.
+@repr(C)
+@derive(Copy, Eq, Hash, Show)
+pub struct WebCell {
+    pub codepoint: u32
+    pub fg_rgba: u32
+    pub bg_rgba: u32
+    pub flags: u32
+}
+
+/// Pure retained web-frame export buffer synchronizing `examples.tetris_core.FrameBuffer` into flat `WebCell` storage.
+@derive(Eq)
+pub struct WebFrameSurface {
+    priv header: FrameHeader
+    priv cells: Vec<WebCell>
+}
+
+/// Maps `examples.tetris_core.Color` to packed `0xRRGGBBAA`.
+/// `.Default` packs as `0x0000_0000` (alpha `0`) so the browser host applies its default theme color.
+pub fn color_to_rgba_u32(color: examples.tetris_core.Color) -> u32 needs {} {
+    match color {
+        .Default => 0u32,
+        .Black => plasma.render.web.pack_rgba(24u8, 24u8, 32u8, 255u8),
+        .Red => plasma.render.web.pack_rgba(214u8, 72u8, 72u8, 255u8),
+        .Green => plasma.render.web.pack_rgba(68u8, 188u8, 108u8, 255u8),
+        .Yellow => plasma.render.web.pack_rgba(220u8, 178u8, 60u8, 255u8),
+        .Blue => plasma.render.web.pack_rgba(72u8, 128u8, 224u8, 255u8),
+        .Magenta => plasma.render.web.pack_rgba(188u8, 88u8, 212u8, 255u8),
+        .Cyan => plasma.render.web.pack_rgba(60u8, 188u8, 212u8, 255u8),
+        .White => plasma.render.web.pack_rgba(216u8, 222u8, 233u8, 255u8),
+        .BrightBlack => plasma.render.web.pack_rgba(104u8, 114u8, 134u8, 255u8),
+        .BrightRed => plasma.render.web.pack_rgba(248u8, 96u8, 96u8, 255u8),
+        .BrightGreen => plasma.render.web.pack_rgba(88u8, 228u8, 136u8, 255u8),
+        .BrightYellow => plasma.render.web.pack_rgba(252u8, 218u8, 84u8, 255u8),
+        .BrightBlue => plasma.render.web.pack_rgba(96u8, 162u8, 255u8, 255u8),
+        .BrightMagenta => plasma.render.web.pack_rgba(224u8, 116u8, 252u8, 255u8),
+        .BrightCyan => plasma.render.web.pack_rgba(82u8, 228u8, 248u8, 255u8),
+        .BrightWhite => plasma.render.web.pack_rgba(245u8, 248u8, 255u8, 255u8),
+        .Rgb { r, g, b } => plasma.render.web.pack_rgba(r, g, b, 255u8),
+    }
+}
+
+/// Converts an `examples.tetris_core.Glyph` into a flat `@repr(C)` `WebCell`.
+pub fn glyph_to_web_cell(glyph: examples.tetris_core.Glyph) -> WebCell needs {} {
+    let fg_default: u32 = if glyph.fg is .Default { CELL_FLAG_FG_DEFAULT } else { 0u32 }
+    let bg_default: u32 = if glyph.bg is .Default { CELL_FLAG_BG_DEFAULT } else { 0u32 }
+    WebCell {
+        codepoint: glyph.ch.to_u64().to_u32(),
+        fg_rgba: color_to_rgba_u32(glyph.fg),
+        bg_rgba: color_to_rgba_u32(glyph.bg),
+        flags: fg_default | bg_default,
+    }
+}
+
+/// Constructs a `WebFrameSurface` sized for `width x height` cells initialized to blank glyphs.
+pub fn WebFrameSurface.new(width: u32, height: u32) -> WebFrameSurface needs {} {
+    let count: u64 = width.to_u64() * height.to_u64()
+    let blank: WebCell = glyph_to_web_cell(examples.tetris_core.Glyph.blank())
+    WebFrameSurface {
+        header: FrameHeader {
+            magic: WEB_FRAME_MAGIC,
+            version: WEB_FRAME_VERSION,
+            width,
+            height,
+            cell_count: count.to_u32(),
+            cell_stride_bytes: WEB_CELL_BYTES,
+            cells_offset_bytes: FRAME_HEADER_BYTES,
+            revision: 0u32,
+        },
+        cells: Vec.filled(count, blank),
+    }
+}
+
+/// Returns the current `FrameHeader`.
+pub fn WebFrameSurface.header(surface: WebFrameSurface) -> FrameHeader needs {} {
+    surface.header
+}
+
+/// Borrows the contiguous row-major `WebCell` array.
+pub fn WebFrameSurface.cells_view(surface: WebFrameSurface) -> [WebCell] needs {} {
+    surface.cells.view_of()
+}
+
+/// Returns the total number of `u32` words needed to serialize `[FrameHeader | WebCell[]]`.
+pub fn WebFrameSurface.total_words(surface: WebFrameSurface) -> u64 needs {} {
+    FRAME_HEADER_WORDS.to_u64() + surface.cells.len() * WEB_CELL_WORDS.to_u64()
+}
+
+/// Returns the total byte size of `[FrameHeader | WebCell[]]`.
+pub fn WebFrameSurface.total_bytes(surface: WebFrameSurface) -> u64 needs {} {
+    surface.total_words() * 4u64
+}
+
+/// Packs `fb` into `surface` in row-major order and increments `header.revision`.
+pub fn WebFrameSurface.sync_from_framebuffer(
+    mut surface: WebFrameSurface,
+    fb: examples.tetris_core.FrameBuffer,
+) needs {} {
+    let w: u32 = fb.width()
+    let h: u32 = fb.height()
+    let count: u64 = w.to_u64() * h.to_u64()
+    if surface.cells.len() != count {
+        let blank: WebCell = glyph_to_web_cell(examples.tetris_core.Glyph.blank())
+        surface.cells = Vec.filled(count, blank)
+    }
+
+    let idx: u64 = 0
+    for row in 0..h.to_u64() {
+        for col in 0..w.to_u64() {
+            let cell: examples.tetris_core.Glyph = fb.get(col.to_i32(), row.to_i32()) ?? examples.tetris_core.Glyph.blank()
+            surface.cells[idx] = glyph_to_web_cell(cell)
+            idx += 1
+        }
+    }
+
+    surface.header.magic = WEB_FRAME_MAGIC
+    surface.header.version = WEB_FRAME_VERSION
+    surface.header.width = w
+    surface.header.height = h
+    surface.header.cell_count = count.to_u32()
+    surface.header.cell_stride_bytes = WEB_CELL_BYTES
+    surface.header.cells_offset_bytes = FRAME_HEADER_BYTES
+    surface.header.revision += 1
+}

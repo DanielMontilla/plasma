@@ -1,0 +1,10 @@
+/// `plasma.render.tui`: terminal TUI presenter and input adapter over `plasma.input` and Blood's `tui`.
+Package {
+    name: "plasma.render.tui"
+    caps: [.Env]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "plasma.input" }
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
+    ]
+}

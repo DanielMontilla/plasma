@@ -1,9 +1,0 @@
-/// `plasma.render.grid`: pure, target-agnostic 2D grid rendering data structures and frame-building systems.
-Package {
-    name: "plasma.render.grid"
-    caps: []
-    deps: [
-        Dep { name: "plasma.entity" }
-        Dep { name: "plasma.storage" }
-    ]
-}

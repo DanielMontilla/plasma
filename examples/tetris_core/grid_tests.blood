@@ -1,4 +1,4 @@
-namespace plasma.render.grid
+namespace examples.tetris_core
 
 test "FrameBuffer composition, borders, HUD lines, and clear" {
     let fb: FrameBuffer = FrameBuffer.new(12, 5)

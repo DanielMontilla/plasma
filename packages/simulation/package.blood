@@ -1,6 +1,6 @@
-/// `plasma.sim`: headless simulation harness composing entity, storage, command, and schedule.
+/// `plasma.simulation`: headless simulation harness composing entity, storage, command, and schedule.
 Package {
-    name: "plasma.sim"
+    name: "plasma.simulation"
     caps: []
     deps: [
         Dep { name: "plasma.entity" }

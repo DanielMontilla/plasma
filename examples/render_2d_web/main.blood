@@ -33,7 +33,7 @@ pub struct Orbiter {
     pub spin_speed: f32
 }
 
-/// Explicit 2D ECS simulation world exercising `plasma.render_2d` and `plasma.kbm`.
+/// Explicit 2D ECS simulation world exercising `plasma.render_2d` and `plasma.input`.
 pub struct Render2DSession {
     pub entities: plasma.entity.EntityAllocator
     pub transforms: plasma.storage.SparseSet<plasma.render_2d.Transform2D>
@@ -44,7 +44,7 @@ pub struct Render2DSession {
     pub draw_list: plasma.render_2d.DrawList2D
     pub tick_state: plasma.schedule.TickState
     pub accumulator: plasma.schedule.FixedStepAccumulator
-    pub kbm: plasma.kbm.KbmState
+    pub kbm: plasma.input.KbmState
     pub paused: bool
     pub sim_time_sec: f32
     pub spawn_counter: u32
@@ -361,7 +361,7 @@ pub fn Render2DSession.new(width_px: u32, height_px: u32, seed: u64) -> Render2D
         draw_list: plasma.render_2d.DrawList2D.with_capacity(128),
         tick_state: plasma.schedule.TickState.new(FIXED_DELTA_SECONDS),
         accumulator: plasma.schedule.FixedStepAccumulator.new(0u64, 4),
-        kbm: plasma.kbm.KbmState.new(true),
+        kbm: plasma.input.KbmState.new(true),
         paused: false,
         sim_time_sec: 0.0f32,
         spawn_counter: 0u32,

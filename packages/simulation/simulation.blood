@@ -1,4 +1,4 @@
-namespace plasma.sim
+namespace plasma.simulation
 
 /// 2D world-space position component.
 @derive(Copy, Eq, Show)

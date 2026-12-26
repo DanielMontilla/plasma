@@ -1,9 +1,0 @@
-/// `plasma.render.web`: pure browser render export layout and numeric input translation over `plasma.render.grid` and `plasma.kbm`.
-Package {
-    name: "plasma.render.web"
-    caps: []
-    deps: [
-        Dep { name: "plasma.render.grid" }
-        Dep { name: "plasma.kbm" }
-    ]
-}

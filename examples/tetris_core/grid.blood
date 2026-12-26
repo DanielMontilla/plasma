@@ -1,4 +1,4 @@
-namespace plasma.render.grid
+namespace examples.tetris_core
 
 // --- Render Components & Pure Color ---
 

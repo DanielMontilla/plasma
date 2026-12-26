@@ -95,7 +95,7 @@ pub struct PongSession {
     pub match_state: MatchState
     pub tick_state: plasma.schedule.TickState
     pub accumulator: plasma.schedule.FixedStepAccumulator
-    pub kbm: plasma.kbm.KbmState
+    pub kbm: plasma.input.KbmState
     pub surface: plasma.render.web.WebCanvasSurface
     priv trail: [TrailPoint; 6]
     priv started: bool
@@ -267,7 +267,7 @@ pub fn PongSession.new(seed: u64) -> PongSession needs {} {
         },
         tick_state: plasma.schedule.TickState.new(FIXED_DELTA_SECONDS),
         accumulator: plasma.schedule.FixedStepAccumulator.new(0u64, 4),
-        kbm: plasma.kbm.KbmState.new(true),
+        kbm: plasma.input.KbmState.new(true),
         surface,
         trail: [TrailPoint { x: 0.0f32, y: 0.0f32, active: false }; 6],
         started: false,

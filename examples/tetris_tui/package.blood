@@ -6,7 +6,6 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "plasma.schedule" }
-        Dep { name: "plasma.render.grid" }
         Dep { name: "plasma.render.tui", caps: [.Env], allow_ffi: true }
         Dep { name: "examples.tetris_core" }
     ]

@@ -27,7 +27,7 @@ Use `mf` for all Montflow artifact operations. Discover with `mf <domain> list` 
 
 ## Workspace Architecture
 
-The root [workspace.blood](workspace.blood) declares segregated library packages under `packages/*` plus runnable example binaries under `examples/*`.
+The root [workspace.blood](workspace.blood) declares segregated library packages under `packages/**` plus runnable example binaries under `examples/*`.
 
 | Path | Namespace | Responsibility | Allowed Internal Dependencies |
 |---|---|---|---|
@@ -35,29 +35,25 @@ The root [workspace.blood](workspace.blood) declares segregated library packages
 | `packages/storage` | `plasma.storage` | Typed sparse-set component columns (`caps: []`) | `plasma.entity` |
 | `packages/command` | `plasma.command` | Deterministic deferred command queues (`caps: []`) | `plasma.entity` |
 | `packages/schedule` | `plasma.schedule` | Explicit pipeline phases and deterministic system scheduling (`caps: []`) | `plasma.entity`, `plasma.command` |
-| `packages/sim` | `plasma.sim` | Top-level simulation harness composing all ECS layers (`caps: []`) | `plasma.entity`, `plasma.storage`, `plasma.command`, `plasma.schedule` |
-| `packages/tui_session` | `plasma.tui_session` | Scoped terminal raw-mode, signal-watcher, and pull-based event polling session (`caps: []`) | None |
-| `packages/kbm` | `plasma.kbm` | Pure keyboard & mouse input state (`KeyCode`, `KbmEvent`, `KbmState` held/edge tracking, `DirectionalDas`, `HoldRepeat`; `caps: []`) | None |
-| `packages/render_grid` | `plasma.render.grid` | Pure, target-agnostic 2D grid rendering data structures (`GridPos`, `Color`, `Glyph`, `GridViewport`, `FrameBuffer`) and frame-building systems (`sys_build_frame`, `sys_build_frame_scaled`; `caps: []`) | `plasma.entity`, `plasma.storage` |
-| `packages/render_tui` | `plasma.render.tui` | Terminal TUI presenter and input adapter (`color_to_tui`, `color_to_terminal`, `paint_framebuffer_to_grid`, `InputEvent`, `translate_terminal_event`, and thin effectful `TuiPresenter` over Blood's `tui`; `caps: [.Env]`, `ffi: Ffi {}`) | `plasma.render.grid`, `plasma.kbm` (plus `tui` from `.Blood`) |
-| `packages/render_web` | `plasma.render.web` | Pure browser render export layouts (`FrameHeader`/`WebCell`/`WebFrameSurface` for grid targets; `CanvasHeader`/`CanvasQuad`/`WebCanvasSurface` for 2D vector canvas targets) and numeric browser input translator (`translate_key_event`, `translate_mouse_event`, `translate_focus_event`; `caps: []`, zero FFI) | `plasma.render.grid`, `plasma.kbm` |
+| `packages/simulation` | `plasma.simulation` | Top-level simulation harness composing all ECS layers (`caps: []`) | `plasma.entity`, `plasma.storage`, `plasma.command`, `plasma.schedule` |
+| `packages/input` | `plasma.input` | Pure keyboard & mouse input state (`KeyCode`, `KbmEvent`, `KbmState` held/edge tracking, `DirectionalDas`, `HoldRepeat`; `caps: []`) | None |
+| `packages/targets/tui/render` | `plasma.render.tui` | Terminal TUI presenter and input adapter (`InputEvent`, `translate_terminal_event`, and thin effectful `TuiPresenter` over Blood's `tui`; `caps: [.Env]`, `ffi: Ffi {}`) | `plasma.input` (plus `tui` from `.Blood`) |
+| `packages/targets/web/render` | `plasma.render.web` | Pure browser 2D canvas render export layouts (`CanvasHeader`/`CanvasQuad`/`WebCanvasSurface`) and numeric browser input translator (`translate_key_event`, `translate_mouse_event`, `translate_focus_event`; `caps: []`, zero FFI) | `plasma.input` |
 | `packages/render_2d` | `plasma.render_2d` | Pure 2D GPU draw-list renderer (`Transform2D`, `Quad`, `Sprite`, `Camera2D`, `DrawListHeader`/`SceneUniforms`/`Instance2D`/`DrawList2D` aligned to `WEBGPU_ROW_ALIGN = 256`, and pure culling/sorting systems `sys_collect_quads`, `sys_collect_sprites`, `sys_build_draw_list`; `caps: []`, zero FFI) | `plasma.entity`, `plasma.storage` |
-| `examples/*` (e.g., `examples/tetris_core`, `examples/tetris_tui`, `examples/tetris_web`, `examples/pong_web`, `examples/render_2d_web`, `examples/dino_run_webgpu`, `examples/web_server`) | `examples.*` | Shared pure example simulations (`examples.tetris_core`, `caps: []`), runnable target frontends (`examples.tetris_tui` with `caps: [.Env, .Stdio]`, `examples.pong_web`, `examples.tetris_web`, `examples.render_2d_web`, and `examples.dino_run_webgpu` WASM32 cdylibs with `caps: []` and zero WASM imports + HTML/JS WebGPU/Canvas 2D hosts), and the native Blood `http` dev server (`examples.web_server`) hosting all web examples locally | `plasma.entity`, `plasma.storage`, `plasma.command`, `plasma.schedule`, `plasma.kbm`, `plasma.render.grid`, `plasma.render.tui`, `plasma.render.web`, `plasma.render_2d` (and `plasma.sim` / `http` if needed) |
+| `examples/*` (e.g., `examples/tetris_core`, `examples/tetris_tui`, `examples/tetris_web`, `examples/pong_web`, `examples/render_2d_web`, `examples/dino_run_webgpu`, `examples/web_server`) | `examples.*` | Shared pure example simulations (`examples.tetris_core`, `caps: []`), runnable target frontends (`examples.tetris_tui` with `caps: [.Env, .Stdio]`, `examples.pong_web`, `examples.tetris_web`, `examples.render_2d_web`, and `examples.dino_run_webgpu` WASM32 cdylibs with `caps: []` and zero WASM imports + HTML/JS WebGPU/Canvas 2D hosts), and the native Blood `http` dev server (`examples.web_server`) hosting all web examples locally | `plasma.entity`, `plasma.storage`, `plasma.command`, `plasma.schedule`, `plasma.input`, `plasma.render.tui`, `plasma.render.web`, `plasma.render_2d` (and `plasma.simulation` / `http` if needed) |
 
 ### Allowed Dependency DAG
 
 ```text
 plasma.entity
-├── plasma.storage ──┬── plasma.render.grid ──┬── plasma.render.tui ──┐
-│                    │                        └── plasma.render.web ──┤
-│                    └── plasma.render_2d ────────────────────────────┤
-├── plasma.command ──┴── plasma.schedule ─────────────────────────────┼──▶ plasma.sim / examples/*
+├── plasma.storage ───── plasma.render_2d ────────────────────────────┐
+├── plasma.command ──┴── plasma.schedule ─────────────────────────────┼──▶ plasma.simulation / examples/*
 └─────────────────────────────────────────────────────────────────────┤
-plasma.kbm ───────────────────────────────────────┴───────────────────┘
-plasma.tui_session (standalone)
+plasma.input ───────┬── plasma.render.tui ────────────────────────────┤
+                    └── plasma.render.web ────────────────────────────┘
 ```
 
 - Edges are strictly acyclic and enforced in each package's `package.blood` `deps` list.
-- Core ECS packages (`entity`, `storage`, `command`, `schedule`, `sim`, `kbm`, `tui_session`, `render_grid`, `render_web`, `render_2d`) remain pure (`caps: []`). `packages/render_tui` declares `caps: [.Env]` and `ffi: Ffi {}` strictly for Blood's `tui` terminal backend while keeping `color_to_tui`, `color_to_terminal`, `paint_framebuffer_to_grid`, and `translate_terminal_event` pure (`needs {}`).
+- Core ECS packages (`entity`, `storage`, `command`, `schedule`, `simulation`, `input`, `targets/web/render`, `render_2d`) remain pure (`caps: []`). `packages/targets/tui/render` declares `caps: [.Env]` and `ffi: Ffi {}` strictly for Blood's `tui` terminal backend while keeping `translate_terminal_event` pure (`needs {}`).
 - Runnable targets under `examples/*` declare only the explicit host capabilities they require (`examples/tetris_tui`: `caps: [.Env, .Stdio]`; `examples/tetris_web`: `caps: []` with zero WASM imports), while keeping shared simulation systems pure (`examples/tetris_core`, `caps: []`, `needs {}`).
 - Test-only verification dependencies (such as `verify` from `.Blood`) belong strictly in `test_deps`, never in `deps`.

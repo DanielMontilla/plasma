@@ -1,6 +1,0 @@
-/// `plasma.tui_session`: scoped terminal raw-mode, signal-watcher, and pull-based event polling session.
-Package {
-    name: "plasma.tui_session"
-    caps: []
-    deps: []
-}
