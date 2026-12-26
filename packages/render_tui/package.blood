@@ -1,11 +1,11 @@
-/// `ecs.render.tui`: terminal TUI presenter and input adapter over `ecs.render.grid`, `ecs.kbm`, and Blood's `tui`.
+/// `plasma.render.tui`: terminal TUI presenter and input adapter over `plasma.render.grid`, `plasma.kbm`, and Blood's `tui`.
 Package {
-    name: "ecs.render.tui"
+    name: "plasma.render.tui"
     caps: [.Env]
     ffi: Ffi {}
     deps: [
-        Dep { name: "ecs.render.grid" }
-        Dep { name: "ecs.kbm" }
+        Dep { name: "plasma.render.grid" }
+        Dep { name: "plasma.kbm" }
         Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
     ]
 }

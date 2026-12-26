@@ -7,24 +7,24 @@ priv fn new_empty_world(gravity_interval_ticks: u32) -> TetrisWorld needs {}
     game.pending_spawn = false
     game.has_active = false
     TetrisWorld {
-        entities: ecs.entity.EntityAllocator.new(),
-        positions: ecs.storage.SparseSet.with_capacity(256),
-        glyphs: ecs.storage.SparseSet.with_capacity(256),
-        active_pieces: ecs.storage.SparseSet.with_capacity(8),
-        locked_blocks: ecs.storage.SparseSet.with_capacity(256),
-        commands: ecs.command.CommandBuffer.with_capacity(64),
+        entities: plasma.entity.EntityAllocator.new(),
+        positions: plasma.storage.SparseSet.with_capacity(256),
+        glyphs: plasma.storage.SparseSet.with_capacity(256),
+        active_pieces: plasma.storage.SparseSet.with_capacity(8),
+        locked_blocks: plasma.storage.SparseSet.with_capacity(256),
+        commands: plasma.command.CommandBuffer.with_capacity(64),
         game,
     }
 }
 
 priv fn run_tetris_tick(
     mut world: TetrisWorld,
-    mut tick_state: ecs.schedule.TickState,
+    mut tick_state: plasma.schedule.TickState,
     actions: [TetrisAction],
 ) needs {}
     requires tick_state.fixed_delta_seconds > 0.0
 {
-    ecs.schedule.run_tick(mut tick_state) { phase, _snapshot =>
+    plasma.schedule.run_tick(mut tick_state) { phase, _snapshot =>
         if phase is .Input {
             step_tetris_phase(mut world, phase, actions)
         } else {
@@ -63,9 +63,9 @@ test "piece movement respects playfield left, right, and locked-block collision 
     sys_apply_input(mut world.game, mut world.positions, world.active_pieces, world.locked_blocks, lefts)
     assert world.game.active_x == -1
 
-    let active_ents: [ecs.entity.EntityId] = world.active_pieces.entities()
+    let active_ents: [plasma.entity.EntityId] = world.active_pieces.entities()
     for i in 0..active_ents.len() {
-        let pos: Option<view ecs.render.grid.GridPos> = world.positions.get_view(active_ents[i])
+        let pos: Option<view plasma.render.grid.GridPos> = world.positions.get_view(active_ents[i])
         assert pos.is_some()
         if pos is .Some(p) {
             assert p.x == 0 || p.x == 1
@@ -137,7 +137,7 @@ test "piece rotation cycles through 4 orientations with wall kicks" {
 
 test "gravity drops piece, locks on floor, and spawns all 7 standard pieces across one bag" {
     let world: TetrisWorld = TetrisWorld.new(12345, 2)
-    let tick_state: ecs.schedule.TickState = ecs.schedule.TickState.new(FIXED_DELTA_SECONDS)
+    let tick_state: plasma.schedule.TickState = plasma.schedule.TickState.new(FIXED_DELTA_SECONDS)
 
     let seen_i: bool = false
     let seen_o: bool = false
@@ -180,7 +180,7 @@ test "gravity drops piece, locks on floor, and spawns all 7 standard pieces acro
         mut gworld.active_pieces,
         gworld.locked_blocks,
     )
-    let gtick: ecs.schedule.TickState = ecs.schedule.TickState.new(FIXED_DELTA_SECONDS)
+    let gtick: plasma.schedule.TickState = plasma.schedule.TickState.new(FIXED_DELTA_SECONDS)
     run_tetris_tick(mut gworld, mut gtick, [])
     assert gworld.game.active_y == 17
     run_tetris_tick(mut gworld, mut gtick, [])
@@ -199,7 +199,7 @@ test "gravity drops piece, locks on floor, and spawns all 7 standard pieces acro
 
 test "full-row line clear despawns cleared row entities via CommandBuffer and shifts rows above down" {
     let world: TetrisWorld = new_empty_world(100)
-    let tick_state: ecs.schedule.TickState = ecs.schedule.TickState.new(FIXED_DELTA_SECONDS)
+    let tick_state: plasma.schedule.TickState = plasma.schedule.TickState.new(FIXED_DELTA_SECONDS)
 
     for x in 0..10 {
         add_locked_block(mut world, x.to_i32(), 19, .I)
@@ -226,13 +226,13 @@ test "full-row line clear despawns cleared row entities via CommandBuffer and sh
     assert is_cell_occupied(2, 19, world.locked_blocks)
     assert is_cell_occupied(7, 19, world.locked_blocks)
     assert is_cell_occupied(5, 18, world.locked_blocks)
-    ecs.storage.query_2(world.locked_blocks, world.positions) { _entity, blk, pos =>
+    plasma.storage.query_2(world.locked_blocks, world.positions) { _entity, blk, pos =>
         assert pos == board_to_grid_pos(blk.board_x, blk.board_y)
     }
 }
 
 test "kbm event mapping, centered padded layout, small-terminal auto-pause, and minimal rendering" {
-    let no_mods: ecs.kbm.Modifiers = ecs.kbm.Modifiers.none()
+    let no_mods: plasma.kbm.Modifiers = plasma.kbm.Modifiers.none()
     assert map_kbm_event_to_action(.Key { key: .ArrowLeft, phase: .Press, mods: no_mods }) == .Some(.MoveLeft)
     assert map_kbm_event_to_action(.Key { key: .ArrowRight, phase: .Repeat, mods: no_mods }) == .Some(.MoveRight)
     assert map_kbm_event_to_action(.Key { key: .ArrowRight, phase: .Release, mods: no_mods }) == .None
@@ -250,7 +250,7 @@ test "kbm event mapping, centered padded layout, small-terminal auto-pause, and 
     assert map_kbm_event_to_action(.Key { key: .CtrlC, phase: .Press, mods: no_mods }) == .Some(.Quit)
 
     let world: TetrisWorld = new_empty_world(2)
-    let tick_state: ecs.schedule.TickState = ecs.schedule.TickState.new(FIXED_DELTA_SECONDS)
+    let tick_state: plasma.schedule.TickState = plasma.schedule.TickState.new(FIXED_DELTA_SECONDS)
     assert spawn_piece_explicit(
         mut world.game,
         .O,
@@ -273,7 +273,7 @@ test "kbm event mapping, centered padded layout, small-terminal auto-pause, and 
     }
     assert world.game.active_y == y_before
 
-    let small_fb: ecs.render.grid.FrameBuffer = ecs.render.grid.FrameBuffer.new(30, 18)
+    let small_fb: plasma.render.grid.FrameBuffer = plasma.render.grid.FrameBuffer.new(30, 18)
     render_tetris_frame(mut small_fb, world.game, world.positions, world.glyphs)
     let saw_paused: bool = false
     for r in 0..small_fb.height() {
@@ -300,11 +300,11 @@ test "kbm event mapping, centered padded layout, small-terminal auto-pause, and 
     assert layout.divider_x == layout.board_x + layout.board_px_w
     assert layout.hud_x == layout.divider_x + 1
 
-    let fb: ecs.render.grid.FrameBuffer = ecs.render.grid.FrameBuffer.new(80, 24)
+    let fb: plasma.render.grid.FrameBuffer = plasma.render.grid.FrameBuffer.new(80, 24)
     render_tetris_frame(mut fb, world.game, world.positions, world.glyphs)
-    assert fb.get(layout.outer_x, layout.outer_y) == .Some(ecs.render.grid.Glyph.new(std.text.Char('┌'), .BrightWhite, .Default))
-    assert fb.get(layout.divider_x, layout.outer_y) == .Some(ecs.render.grid.Glyph.new(std.text.Char('┬'), .BrightWhite, .Default))
-    assert fb.get(layout.divider_x, layout.outer_y + layout.total_h - 1) == .Some(ecs.render.grid.Glyph.new(std.text.Char('┴'), .BrightWhite, .Default))
+    assert fb.get(layout.outer_x, layout.outer_y) == .Some(plasma.render.grid.Glyph.new(std.text.Char('┌'), .BrightWhite, .Default))
+    assert fb.get(layout.divider_x, layout.outer_y) == .Some(plasma.render.grid.Glyph.new(std.text.Char('┬'), .BrightWhite, .Default))
+    assert fb.get(layout.divider_x, layout.outer_y + layout.total_h - 1) == .Some(plasma.render.grid.Glyph.new(std.text.Char('┴'), .BrightWhite, .Default))
     for r in 0..fb.height() {
         let line: str = fb.row_text(r)
         assert !line.contains("BLOOD ECS TETRIS")

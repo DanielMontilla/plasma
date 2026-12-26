@@ -104,22 +104,22 @@ pub struct DustParticle {
     pub base_size: f32
 }
 
-/// Explicit 2D ECS endless-runner simulation world built on `ecs.render_2d` and `ecs.kbm`.
+/// Explicit 2D ECS endless-runner simulation world built on `plasma.render_2d` and `plasma.kbm`.
 pub struct DinoSession {
-    pub entities: ecs.entity.EntityAllocator
-    pub transforms: ecs.storage.SparseSet<ecs.render_2d.Transform2D>
-    pub quads: ecs.storage.SparseSet<ecs.render_2d.Quad>
-    pub sprites: ecs.storage.SparseSet<ecs.render_2d.Sprite>
-    pub scenery: ecs.storage.SparseSet<Scenery>
-    pub obstacles: ecs.storage.SparseSet<Obstacle>
-    pub particles: ecs.storage.SparseSet<DustParticle>
-    pub dino_entity: ecs.entity.EntityId
-    pub shadow_entity: ecs.entity.EntityId
-    pub camera: ecs.render_2d.Camera2D
-    pub draw_list: ecs.render_2d.DrawList2D
-    pub tick_state: ecs.schedule.TickState
-    pub accumulator: ecs.schedule.FixedStepAccumulator
-    pub kbm: ecs.kbm.KbmState
+    pub entities: plasma.entity.EntityAllocator
+    pub transforms: plasma.storage.SparseSet<plasma.render_2d.Transform2D>
+    pub quads: plasma.storage.SparseSet<plasma.render_2d.Quad>
+    pub sprites: plasma.storage.SparseSet<plasma.render_2d.Sprite>
+    pub scenery: plasma.storage.SparseSet<Scenery>
+    pub obstacles: plasma.storage.SparseSet<Obstacle>
+    pub particles: plasma.storage.SparseSet<DustParticle>
+    pub dino_entity: plasma.entity.EntityId
+    pub shadow_entity: plasma.entity.EntityId
+    pub camera: plasma.render_2d.Camera2D
+    pub draw_list: plasma.render_2d.DrawList2D
+    pub tick_state: plasma.schedule.TickState
+    pub accumulator: plasma.schedule.FixedStepAccumulator
+    pub kbm: plasma.kbm.KbmState
     pub state: u32
     pub score: u32
     pub high_score: u32
@@ -182,7 +182,7 @@ priv fn lerp_rgba(a: u32, b: u32, t: f32) -> u32 needs {} {
     let bb: u8 = ((b >> 8) & 0xFFu32).to_u8()
     let ba: u8 = (b & 0xFFu32).to_u8()
 
-    ecs.render_2d.pack_rgba(
+    plasma.render_2d.pack_rgba(
         lerp_u8(ar, br, t),
         lerp_u8(ag, bg, t),
         lerp_u8(ab, bb, t),
@@ -196,11 +196,11 @@ priv fn fit_camera_zoom(width_px: u32, height_px: u32) -> f32 needs {} {
     if zx < zy { zx } else { zy }
 }
 
-priv fn spawn_entity(mut s: DinoSession) -> Option<ecs.entity.EntityId> needs {} {
+priv fn spawn_entity(mut s: DinoSession) -> Option<plasma.entity.EntityId> needs {} {
     (try s.entities.spawn()).ok()
 }
 
-priv fn despawn_entity(mut s: DinoSession, id: ecs.entity.EntityId) -> bool needs {} {
+priv fn despawn_entity(mut s: DinoSession, id: plasma.entity.EntityId) -> bool needs {} {
     let _ = s.transforms.delete(id)
     let _ = s.quads.delete(id)
     let _ = s.sprites.delete(id)
@@ -214,7 +214,7 @@ priv fn despawn_entity(mut s: DinoSession, id: ecs.entity.EntityId) -> bool need
 }
 
 priv fn white_rgba() -> u32 needs {} {
-    ecs.render_2d.pack_rgba(255u8, 255u8, 255u8, 255u8)
+    plasma.render_2d.pack_rgba(255u8, 255u8, 255u8, 255u8)
 }
 
 // --- Sprite & Palette Builders (`needs {}`) ---
@@ -225,14 +225,14 @@ priv fn dino_sprite_for_state(
     ducking: bool,
     run_frame: u32,
     night_blend: f32,
-) -> ecs.render_2d.Sprite needs {} {
+) -> plasma.render_2d.Sprite needs {} {
     let tint: u32 = lerp_rgba(
-        ecs.render_2d.pack_rgba(36u8, 72u8, 68u8, 255u8),
-        ecs.render_2d.pack_rgba(116u8, 244u8, 212u8, 255u8),
+        plasma.render_2d.pack_rgba(36u8, 72u8, 68u8, 255u8),
+        plasma.render_2d.pack_rgba(116u8, 244u8, 212u8, 255u8),
         night_blend,
     )
     if state == STATE_GAME_OVER {
-        return ecs.render_2d.Sprite.atlas_tile(
+        return plasma.render_2d.Sprite.atlas_tile(
             DINO_STAND_W,
             DINO_STAND_H,
             1u32,
@@ -243,7 +243,7 @@ priv fn dino_sprite_for_state(
         ).with_layer(10)
     }
     if state == STATE_READY || dino_y < GROUND_Y - 0.5f32 {
-        return ecs.render_2d.Sprite.atlas_tile(
+        return plasma.render_2d.Sprite.atlas_tile(
             DINO_STAND_W,
             DINO_STAND_H,
             2u32,
@@ -255,7 +255,7 @@ priv fn dino_sprite_for_state(
     }
     if ducking {
         if run_frame % 2u32 == 0u32 {
-            return ecs.render_2d.Sprite.atlas_tile(
+            return plasma.render_2d.Sprite.atlas_tile(
                 DINO_DUCK_W,
                 DINO_DUCK_H,
                 3u32,
@@ -265,7 +265,7 @@ priv fn dino_sprite_for_state(
                 tint,
             ).with_layer(10)
         }
-        return ecs.render_2d.Sprite.atlas_tile(
+        return plasma.render_2d.Sprite.atlas_tile(
             DINO_DUCK_W,
             DINO_DUCK_H,
             0u32,
@@ -276,7 +276,7 @@ priv fn dino_sprite_for_state(
         ).with_layer(10)
     }
     let col: u32 = run_frame % 2u32
-    ecs.render_2d.Sprite.atlas_tile(
+    plasma.render_2d.Sprite.atlas_tile(
         DINO_STAND_W,
         DINO_STAND_H,
         col,
@@ -287,76 +287,76 @@ priv fn dino_sprite_for_state(
     ).with_layer(10)
 }
 
-priv fn obstacle_sprite(kind: ObstacleKind, anim_frame: u32, night_blend: f32) -> ecs.render_2d.Sprite needs {} {
+priv fn obstacle_sprite(kind: ObstacleKind, anim_frame: u32, night_blend: f32) -> plasma.render_2d.Sprite needs {} {
     let tint: u32 = lerp_rgba(
         white_rgba(),
-        ecs.render_2d.pack_rgba(196u8, 236u8, 255u8, 255u8),
+        plasma.render_2d.pack_rgba(196u8, 236u8, 255u8, 255u8),
         night_blend,
     )
     match kind {
-        .CactusSmall => ecs.render_2d.Sprite.atlas_tile(34.0f32, 52.0f32, 2u32, 1u32, ATLAS_COLS, ATLAS_ROWS, tint).with_layer(5),
-        .CactusTall => ecs.render_2d.Sprite.atlas_tile(40.0f32, 72.0f32, 3u32, 1u32, ATLAS_COLS, ATLAS_ROWS, tint).with_layer(5),
-        .CactusCluster => ecs.render_2d.Sprite.atlas_tile(66.0f32, 54.0f32, 0u32, 2u32, ATLAS_COLS, ATLAS_ROWS, tint).with_layer(5),
+        .CactusSmall => plasma.render_2d.Sprite.atlas_tile(34.0f32, 52.0f32, 2u32, 1u32, ATLAS_COLS, ATLAS_ROWS, tint).with_layer(5),
+        .CactusTall => plasma.render_2d.Sprite.atlas_tile(40.0f32, 72.0f32, 3u32, 1u32, ATLAS_COLS, ATLAS_ROWS, tint).with_layer(5),
+        .CactusCluster => plasma.render_2d.Sprite.atlas_tile(66.0f32, 54.0f32, 0u32, 2u32, ATLAS_COLS, ATLAS_ROWS, tint).with_layer(5),
         .Pterodactyl => {
             let col: u32 = if anim_frame % 2u32 == 0u32 { 1u32 } else { 2u32 }
-            ecs.render_2d.Sprite.atlas_tile(56.0f32, 42.0f32, col, 2u32, ATLAS_COLS, ATLAS_ROWS, tint).with_layer(5)
+            plasma.render_2d.Sprite.atlas_tile(56.0f32, 42.0f32, col, 2u32, ATLAS_COLS, ATLAS_ROWS, tint).with_layer(5)
         },
     }
 }
 
 priv fn update_day_night_palette(mut s: DinoSession) needs {} {
     let t: f32 = s.night_blend
-    let day_sky: u32 = ecs.render_2d.pack_rgba(244u8, 224u8, 192u8, 255u8)
-    let night_sky: u32 = ecs.render_2d.pack_rgba(14u8, 18u8, 38u8, 255u8)
+    let day_sky: u32 = plasma.render_2d.pack_rgba(244u8, 224u8, 192u8, 255u8)
+    let night_sky: u32 = plasma.render_2d.pack_rgba(14u8, 18u8, 38u8, 255u8)
     s.camera.clear_rgba = lerp_rgba(day_sky, night_sky, t)
 
     let sun_col: u32 = lerp_rgba(
-        ecs.render_2d.pack_rgba(255u8, 198u8, 94u8, 255u8),
-        ecs.render_2d.pack_rgba(222u8, 238u8, 255u8, 255u8),
+        plasma.render_2d.pack_rgba(255u8, 198u8, 94u8, 255u8),
+        plasma.render_2d.pack_rgba(222u8, 238u8, 255u8, 255u8),
         t,
     )
     let halo_col: u32 = lerp_rgba(
-        ecs.render_2d.pack_rgba(255u8, 214u8, 128u8, 108u8),
-        ecs.render_2d.pack_rgba(92u8, 194u8, 255u8, 118u8),
+        plasma.render_2d.pack_rgba(255u8, 214u8, 128u8, 108u8),
+        plasma.render_2d.pack_rgba(92u8, 194u8, 255u8, 118u8),
         t,
     )
     let mesa_col: u32 = lerp_rgba(
-        ecs.render_2d.pack_rgba(216u8, 168u8, 122u8, 255u8),
-        ecs.render_2d.pack_rgba(32u8, 36u8, 72u8, 255u8),
+        plasma.render_2d.pack_rgba(216u8, 168u8, 122u8, 255u8),
+        plasma.render_2d.pack_rgba(32u8, 36u8, 72u8, 255u8),
         t,
     )
     let cloud_col: u32 = lerp_rgba(
-        ecs.render_2d.pack_rgba(255u8, 248u8, 236u8, 232u8),
-        ecs.render_2d.pack_rgba(74u8, 92u8, 148u8, 175u8),
+        plasma.render_2d.pack_rgba(255u8, 248u8, 236u8, 232u8),
+        plasma.render_2d.pack_rgba(74u8, 92u8, 148u8, 175u8),
         t,
     )
     let ground_fill_col: u32 = lerp_rgba(
-        ecs.render_2d.pack_rgba(228u8, 194u8, 148u8, 255u8),
-        ecs.render_2d.pack_rgba(22u8, 28u8, 52u8, 255u8),
+        plasma.render_2d.pack_rgba(228u8, 194u8, 148u8, 255u8),
+        plasma.render_2d.pack_rgba(22u8, 28u8, 52u8, 255u8),
         t,
     )
     let horizon_col: u32 = lerp_rgba(
-        ecs.render_2d.pack_rgba(142u8, 96u8, 62u8, 255u8),
-        ecs.render_2d.pack_rgba(88u8, 216u8, 248u8, 235u8),
+        plasma.render_2d.pack_rgba(142u8, 96u8, 62u8, 255u8),
+        plasma.render_2d.pack_rgba(88u8, 216u8, 248u8, 235u8),
         t,
     )
     let pebble_col: u32 = lerp_rgba(
-        ecs.render_2d.pack_rgba(168u8, 120u8, 80u8, 215u8),
-        ecs.render_2d.pack_rgba(72u8, 126u8, 176u8, 190u8),
+        plasma.render_2d.pack_rgba(168u8, 120u8, 80u8, 215u8),
+        plasma.render_2d.pack_rgba(72u8, 126u8, 176u8, 190u8),
         t,
     )
     let rock_col: u32 = lerp_rgba(
-        ecs.render_2d.pack_rgba(244u8, 232u8, 212u8, 255u8),
-        ecs.render_2d.pack_rgba(128u8, 168u8, 212u8, 255u8),
+        plasma.render_2d.pack_rgba(244u8, 232u8, 212u8, 255u8),
+        plasma.render_2d.pack_rgba(128u8, 168u8, 212u8, 255u8),
         t,
     )
     let shadow_col: u32 = lerp_rgba(
-        ecs.render_2d.pack_rgba(92u8, 62u8, 42u8, 108u8),
-        ecs.render_2d.pack_rgba(6u8, 10u8, 24u8, 150u8),
+        plasma.render_2d.pack_rgba(92u8, 62u8, 42u8, 108u8),
+        plasma.render_2d.pack_rgba(6u8, 10u8, 24u8, 150u8),
         t,
     )
 
-    ecs.storage.query_2_mut(mut s.scenery, mut s.quads) { _ent, mut sc, mut q =>
+    plasma.storage.query_2_mut(mut s.scenery, mut s.quads) { _ent, mut sc, mut q =>
         match sc.role {
             .CelestialBody => { q.rgba = sun_col },
             .CelestialHalo => { q.rgba = halo_col },
@@ -370,12 +370,12 @@ priv fn update_day_night_palette(mut s: DinoSession) needs {} {
     }
 
     let sim_t: f32 = s.sim_time_sec
-    ecs.storage.query_2_mut(mut s.scenery, mut s.sprites) { _ent, mut sc, mut sp =>
+    plasma.storage.query_2_mut(mut s.scenery, mut s.sprites) { _ent, mut sc, mut sp =>
         match sc.role {
             .Star => {
                 let twinkle: f32 = 0.65f32 + 0.35f32 * std.f32.sin(sim_t * 3.2f32 + sc.phase)
                 let alpha: u8 = clamp_f32(t * twinkle * 255.0f32, 0.0f32, 255.0f32).to_u32().to_u8()
-                sp.tint_rgba = ecs.render_2d.pack_rgba(210u8, 242u8, 255u8, alpha)
+                sp.tint_rgba = plasma.render_2d.pack_rgba(210u8, 242u8, 255u8, alpha)
             },
             .Cloud => { sp.tint_rgba = cloud_col },
             .DesertRock => { sp.tint_rgba = rock_col },
@@ -383,8 +383,8 @@ priv fn update_day_night_palette(mut s: DinoSession) needs {} {
         }
     }
 
-    ecs.storage.query_2_mut(mut s.obstacles, mut s.sprites) { _ent, mut obs, mut sp =>
-        let updated: ecs.render_2d.Sprite = obstacle_sprite(obs.kind, obs.anim_frame, t)
+    plasma.storage.query_2_mut(mut s.obstacles, mut s.sprites) { _ent, mut obs, mut sp =>
+        let updated: plasma.render_2d.Sprite = obstacle_sprite(obs.kind, obs.anim_frame, t)
         sp.tint_rgba = updated.tint_rgba
     }
 }
@@ -395,7 +395,7 @@ priv fn sync_dino_visuals(mut s: DinoSession) needs {} {
     } else {
         s.dino_y - DINO_STAND_H * 0.5f32
     }
-    s.transforms.insert(s.dino_entity, ecs.render_2d.Transform2D.new(DINO_X, center_y))
+    s.transforms.insert(s.dino_entity, plasma.render_2d.Transform2D.new(DINO_X, center_y))
     s.sprites.insert(
         s.dino_entity,
         dino_sprite_for_state(s.state, s.dino_y, s.dino_ducking, s.run_anim_frame, s.night_blend),
@@ -407,23 +407,23 @@ priv fn sync_dino_visuals(mut s: DinoSession) needs {} {
     let base_w: f32 = if s.dino_ducking && s.state != STATE_GAME_OVER { 62.0f32 } else { 44.0f32 }
     s.transforms.insert(
         s.shadow_entity,
-        ecs.render_2d.Transform2D.from_xy_rot_scale(DINO_X, GROUND_Y + 2.0f32, 0.0f32, scale, 1.0f32),
+        plasma.render_2d.Transform2D.from_xy_rot_scale(DINO_X, GROUND_Y + 2.0f32, 0.0f32, scale, 1.0f32),
     )
     let shadow_col: u32 = lerp_rgba(
-        ecs.render_2d.pack_rgba(92u8, 62u8, 42u8, 108u8),
-        ecs.render_2d.pack_rgba(6u8, 10u8, 24u8, 150u8),
+        plasma.render_2d.pack_rgba(92u8, 62u8, 42u8, 108u8),
+        plasma.render_2d.pack_rgba(6u8, 10u8, 24u8, 150u8),
         s.night_blend,
     )
     s.quads.insert(
         s.shadow_entity,
-        ecs.render_2d.Quad.rounded_rect(base_w, 8.0f32, 4.0f32, shadow_col).with_layer(0),
+        plasma.render_2d.Quad.rounded_rect(base_w, 8.0f32, 4.0f32, shadow_col).with_layer(0),
     )
 }
 
 priv fn spawn_dust_burst(mut s: DinoSession, count: u32, origin_x: f32, origin_y: f32, spread_vy: f32) needs {} {
     let dust_col: u32 = lerp_rgba(
-        ecs.render_2d.pack_rgba(176u8, 134u8, 92u8, 190u8),
-        ecs.render_2d.pack_rgba(98u8, 186u8, 226u8, 175u8),
+        plasma.render_2d.pack_rgba(176u8, 134u8, 92u8, 190u8),
+        plasma.render_2d.pack_rgba(98u8, 186u8, 226u8, 175u8),
         s.night_blend,
     )
     for i in 0..count {
@@ -435,11 +435,11 @@ priv fn spawn_dust_burst(mut s: DinoSession, count: u32, origin_x: f32, origin_y
             let size: f32 = 4.0f32 + rand_unit_f32(mut s.rng_state) * 5.0f32
             let max_life: f32 = 0.24f32 + rand_unit_f32(mut s.rng_state) * 0.22f32
 
-            s.transforms.insert(ent, ecs.render_2d.Transform2D.new(origin_x + rx, origin_y - ry))
-            let q: ecs.render_2d.Quad = if i % 2u32 == 0u32 {
-                ecs.render_2d.Quad.circle(size * 0.5f32, dust_col).with_layer(0)
+            s.transforms.insert(ent, plasma.render_2d.Transform2D.new(origin_x + rx, origin_y - ry))
+            let q: plasma.render_2d.Quad = if i % 2u32 == 0u32 {
+                plasma.render_2d.Quad.circle(size * 0.5f32, dust_col).with_layer(0)
             } else {
-                ecs.render_2d.Quad.rect(size, size, dust_col).with_layer(0)
+                plasma.render_2d.Quad.rect(size, size, dust_col).with_layer(0)
             }
             s.quads.insert(ent, q)
             s.particles.insert(
@@ -451,7 +451,7 @@ priv fn spawn_dust_burst(mut s: DinoSession, count: u32, origin_x: f32, origin_y
 }
 
 priv fn populate_world(mut s: DinoSession) needs {} {
-    s.entities = ecs.entity.EntityAllocator.new()
+    s.entities = plasma.entity.EntityAllocator.new()
     s.transforms.clear()
     s.quads.clear()
     s.sprites.clear()
@@ -480,10 +480,10 @@ priv fn populate_world(mut s: DinoSession) needs {} {
 
     // --- Layer -30: Sun/Moon + Halo + 10 Stars ---
     if spawn_entity(mut s) is .Some(sun_ent) {
-        s.transforms.insert(sun_ent, ecs.render_2d.Transform2D.new(330.0f32, -132.0f32))
+        s.transforms.insert(sun_ent, plasma.render_2d.Transform2D.new(330.0f32, -132.0f32))
         s.quads.insert(
             sun_ent,
-            ecs.render_2d.Quad.circle(26.0f32, white_rgba()).with_layer(-30),
+            plasma.render_2d.Quad.circle(26.0f32, white_rgba()).with_layer(-30),
         )
         s.scenery.insert(
             sun_ent,
@@ -491,10 +491,10 @@ priv fn populate_world(mut s: DinoSession) needs {} {
         )
     }
     if spawn_entity(mut s) is .Some(halo_ent) {
-        s.transforms.insert(halo_ent, ecs.render_2d.Transform2D.new(330.0f32, -132.0f32))
+        s.transforms.insert(halo_ent, plasma.render_2d.Transform2D.new(330.0f32, -132.0f32))
         s.quads.insert(
             halo_ent,
-            ecs.render_2d.Quad.ring(40.0f32, 3.5f32, white_rgba()).with_layer(-30),
+            plasma.render_2d.Quad.ring(40.0f32, 3.5f32, white_rgba()).with_layer(-30),
         )
         s.scenery.insert(
             halo_ent,
@@ -512,10 +512,10 @@ priv fn populate_world(mut s: DinoSession) needs {} {
     ]
     for si in 0..10 {
         if spawn_entity(mut s) is .Some(ent) {
-            s.transforms.insert(ent, ecs.render_2d.Transform2D.new(star_xs[si], star_ys[si]))
+            s.transforms.insert(ent, plasma.render_2d.Transform2D.new(star_xs[si], star_ys[si]))
             s.sprites.insert(
                 ent,
-                ecs.render_2d.Sprite.atlas_tile(18.0f32, 18.0f32, 0u32, 3u32, ATLAS_COLS, ATLAS_ROWS, 0u32).with_layer(-30),
+                plasma.render_2d.Sprite.atlas_tile(18.0f32, 18.0f32, 0u32, 3u32, ATLAS_COLS, ATLAS_ROWS, 0u32).with_layer(-30),
             )
             s.scenery.insert(
                 ent,
@@ -537,10 +537,10 @@ priv fn populate_world(mut s: DinoSession) needs {} {
     for mi in 0..6 {
         if spawn_entity(mut s) is .Some(ent) {
             let h: f32 = mesa_hs[mi]
-            s.transforms.insert(ent, ecs.render_2d.Transform2D.new(mesa_xs[mi], GROUND_Y - h * 0.5f32 + 10.0f32))
+            s.transforms.insert(ent, plasma.render_2d.Transform2D.new(mesa_xs[mi], GROUND_Y - h * 0.5f32 + 10.0f32))
             s.quads.insert(
                 ent,
-                ecs.render_2d.Quad.rounded_rect(mesa_ws[mi], h, 20.0f32, white_rgba()).with_layer(-25),
+                plasma.render_2d.Quad.rounded_rect(mesa_ws[mi], h, 20.0f32, white_rgba()).with_layer(-25),
             )
             s.scenery.insert(
                 ent,
@@ -560,10 +560,10 @@ priv fn populate_world(mut s: DinoSession) needs {} {
     let cloud_ys: [f32; 5] = [-136.0f32, -96.0f32, -148.0f32, -104.0f32, -128.0f32]
     for ci in 0..5 {
         if spawn_entity(mut s) is .Some(ent) {
-            s.transforms.insert(ent, ecs.render_2d.Transform2D.new(cloud_xs[ci], cloud_ys[ci]))
+            s.transforms.insert(ent, plasma.render_2d.Transform2D.new(cloud_xs[ci], cloud_ys[ci]))
             s.sprites.insert(
                 ent,
-                ecs.render_2d.Sprite.atlas_tile(84.0f32, 42.0f32, 3u32, 2u32, ATLAS_COLS, ATLAS_ROWS, white_rgba()).with_layer(-20),
+                plasma.render_2d.Sprite.atlas_tile(84.0f32, 42.0f32, 3u32, 2u32, ATLAS_COLS, ATLAS_ROWS, white_rgba()).with_layer(-20),
             )
             s.scenery.insert(
                 ent,
@@ -580,10 +580,10 @@ priv fn populate_world(mut s: DinoSession) needs {} {
 
     // --- Layer -15: Ground Fill Slab + Horizon Line + 18 Pebbles + 4 Desert Rocks ---
     if spawn_entity(mut s) is .Some(fill_ent) {
-        s.transforms.insert(fill_ent, ecs.render_2d.Transform2D.new(0.0f32, GROUND_Y + 75.0f32))
+        s.transforms.insert(fill_ent, plasma.render_2d.Transform2D.new(0.0f32, GROUND_Y + 75.0f32))
         s.quads.insert(
             fill_ent,
-            ecs.render_2d.Quad.rect(1280.0f32, 150.0f32, white_rgba()).with_layer(-15),
+            plasma.render_2d.Quad.rect(1280.0f32, 150.0f32, white_rgba()).with_layer(-15),
         )
         s.scenery.insert(
             fill_ent,
@@ -591,10 +591,10 @@ priv fn populate_world(mut s: DinoSession) needs {} {
         )
     }
     if spawn_entity(mut s) is .Some(line_ent) {
-        s.transforms.insert(line_ent, ecs.render_2d.Transform2D.new(0.0f32, GROUND_Y))
+        s.transforms.insert(line_ent, plasma.render_2d.Transform2D.new(0.0f32, GROUND_Y))
         s.quads.insert(
             line_ent,
-            ecs.render_2d.Quad.rect(1280.0f32, 3.0f32, white_rgba()).with_layer(-15),
+            plasma.render_2d.Quad.rect(1280.0f32, 3.0f32, white_rgba()).with_layer(-15),
         )
         s.scenery.insert(
             line_ent,
@@ -608,8 +608,8 @@ priv fn populate_world(mut s: DinoSession) needs {} {
             let py: f32 = GROUND_Y + 12.0f32 + (pi % 4).to_f32() * 14.0f32
             let pw: f32 = 8.0f32 + (pi % 3).to_f32() * 7.0f32
             let ph: f32 = 2.0f32 + (pi % 2).to_f32() * 1.5f32
-            s.transforms.insert(ent, ecs.render_2d.Transform2D.new(px, py))
-            s.quads.insert(ent, ecs.render_2d.Quad.rect(pw, ph, white_rgba()).with_layer(-15))
+            s.transforms.insert(ent, plasma.render_2d.Transform2D.new(px, py))
+            s.quads.insert(ent, plasma.render_2d.Quad.rect(pw, ph, white_rgba()).with_layer(-15))
             s.scenery.insert(
                 ent,
                 Scenery {
@@ -626,10 +626,10 @@ priv fn populate_world(mut s: DinoSession) needs {} {
     let rock_xs: [f32; 4] = [-410.0f32, -130.0f32, 160.0f32, 430.0f32]
     for ri in 0..4 {
         if spawn_entity(mut s) is .Some(ent) {
-            s.transforms.insert(ent, ecs.render_2d.Transform2D.new(rock_xs[ri], GROUND_Y + 26.0f32))
+            s.transforms.insert(ent, plasma.render_2d.Transform2D.new(rock_xs[ri], GROUND_Y + 26.0f32))
             s.sprites.insert(
                 ent,
-                ecs.render_2d.Sprite.atlas_tile(36.0f32, 24.0f32, 1u32, 3u32, ATLAS_COLS, ATLAS_ROWS, white_rgba()).with_layer(-15),
+                plasma.render_2d.Sprite.atlas_tile(36.0f32, 24.0f32, 1u32, 3u32, ATLAS_COLS, ATLAS_ROWS, white_rgba()).with_layer(-15),
             )
             s.scenery.insert(
                 ent,
@@ -647,10 +647,10 @@ priv fn populate_world(mut s: DinoSession) needs {} {
     // --- Layer 0: Dino Ground Shadow ---
     if spawn_entity(mut s) is .Some(shadow_ent) {
         s.shadow_entity = shadow_ent
-        s.transforms.insert(shadow_ent, ecs.render_2d.Transform2D.new(DINO_X, GROUND_Y + 2.0f32))
+        s.transforms.insert(shadow_ent, plasma.render_2d.Transform2D.new(DINO_X, GROUND_Y + 2.0f32))
         s.quads.insert(
             shadow_ent,
-            ecs.render_2d.Quad.rounded_rect(44.0f32, 8.0f32, 4.0f32, white_rgba()).with_layer(0),
+            plasma.render_2d.Quad.rounded_rect(44.0f32, 8.0f32, 4.0f32, white_rgba()).with_layer(0),
         )
         s.scenery.insert(
             shadow_ent,
@@ -661,7 +661,7 @@ priv fn populate_world(mut s: DinoSession) needs {} {
     // --- Layer 10: Player Dino ---
     if spawn_entity(mut s) is .Some(dino_ent) {
         s.dino_entity = dino_ent
-        s.transforms.insert(dino_ent, ecs.render_2d.Transform2D.new(DINO_X, GROUND_Y - DINO_STAND_H * 0.5f32))
+        s.transforms.insert(dino_ent, plasma.render_2d.Transform2D.new(DINO_X, GROUND_Y - DINO_STAND_H * 0.5f32))
         s.sprites.insert(
             dino_ent,
             dino_sprite_for_state(s.state, s.dino_y, false, 0u32, 0.0f32),
@@ -678,7 +678,7 @@ pub fn DinoSession.spawn_obstacle_at(
     kind: ObstacleKind,
     x: f32,
     center_y: f32,
-) -> Option<ecs.entity.EntityId> needs {} {
+) -> Option<plasma.entity.EntityId> needs {} {
     let .Some(ent) = spawn_entity(mut s) else {
         return .None
     }
@@ -688,7 +688,7 @@ pub fn DinoSession.spawn_obstacle_at(
         .CactusCluster => (26.0f32, 22.0f32),
         .Pterodactyl => (20.0f32, 12.0f32),
     }
-    s.transforms.insert(ent, ecs.render_2d.Transform2D.new(x, center_y))
+    s.transforms.insert(ent, plasma.render_2d.Transform2D.new(x, center_y))
     s.sprites.insert(ent, obstacle_sprite(kind, 0u32, s.night_blend))
     s.obstacles.insert(
         ent,
@@ -727,7 +727,7 @@ priv fn spawn_random_obstacle(mut s: DinoSession) needs {} {
 }
 
 priv fn rebuild_draw_list(mut s: DinoSession) needs {} {
-    ecs.render_2d.sys_build_draw_list(
+    plasma.render_2d.sys_build_draw_list(
         s.transforms,
         s.quads,
         s.sprites,
@@ -743,24 +743,24 @@ priv fn rebuild_draw_list(mut s: DinoSession) needs {} {
 pub fn DinoSession.new(width_px: u32, height_px: u32, seed: u64) -> DinoSession needs {} {
     let w: u32 = if width_px > 0u32 { width_px } else { 960u32 }
     let h: u32 = if height_px > 0u32 { height_px } else { 420u32 }
-    let cam: ecs.render_2d.Camera2D = ecs.render_2d.Camera2D.new(w, h)
+    let cam: plasma.render_2d.Camera2D = plasma.render_2d.Camera2D.new(w, h)
     cam.zoom = fit_camera_zoom(w, h)
 
     let session: DinoSession = DinoSession {
-        entities: ecs.entity.EntityAllocator.new(),
-        transforms: ecs.storage.SparseSet.with_capacity(128),
-        quads: ecs.storage.SparseSet.with_capacity(128),
-        sprites: ecs.storage.SparseSet.with_capacity(64),
-        scenery: ecs.storage.SparseSet.with_capacity(64),
-        obstacles: ecs.storage.SparseSet.with_capacity(16),
-        particles: ecs.storage.SparseSet.with_capacity(64),
-        dino_entity: ecs.entity.EntityId.new(0u32, 0u32),
-        shadow_entity: ecs.entity.EntityId.new(0u32, 0u32),
+        entities: plasma.entity.EntityAllocator.new(),
+        transforms: plasma.storage.SparseSet.with_capacity(128),
+        quads: plasma.storage.SparseSet.with_capacity(128),
+        sprites: plasma.storage.SparseSet.with_capacity(64),
+        scenery: plasma.storage.SparseSet.with_capacity(64),
+        obstacles: plasma.storage.SparseSet.with_capacity(16),
+        particles: plasma.storage.SparseSet.with_capacity(64),
+        dino_entity: plasma.entity.EntityId.new(0u32, 0u32),
+        shadow_entity: plasma.entity.EntityId.new(0u32, 0u32),
         camera: cam,
-        draw_list: ecs.render_2d.DrawList2D.with_capacity(128),
-        tick_state: ecs.schedule.TickState.new(FIXED_DELTA_SECONDS),
-        accumulator: ecs.schedule.FixedStepAccumulator.new(0u64, 4),
-        kbm: ecs.kbm.KbmState.new(true),
+        draw_list: plasma.render_2d.DrawList2D.with_capacity(128),
+        tick_state: plasma.schedule.TickState.new(FIXED_DELTA_SECONDS),
+        accumulator: plasma.schedule.FixedStepAccumulator.new(0u64, 4),
+        kbm: plasma.kbm.KbmState.new(true),
         state: STATE_READY,
         score: 0u32,
         high_score: 0u32,
@@ -801,7 +801,7 @@ pub fn DinoSession.resize(mut s: DinoSession, width_px: u32, height_px: u32) nee
 
 /// Translates and ingests a numeric browser keyboard event into `DinoSession`.
 pub fn DinoSession.push_key(mut s: DinoSession, key_code: u32, phase: u32, mods: u32) -> bool needs {} {
-    if ecs.render.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
+    if plasma.render.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
         s.kbm.ingest(ev)
         s.dirty = true
         true
@@ -819,7 +819,7 @@ pub fn DinoSession.push_mouse(
     mouse_y: i32,
     mods: u32,
 ) -> bool needs {} {
-    if ecs.render.web.translate_mouse_event(kind, button, mouse_x, mouse_y, mods) is .Some(ev) {
+    if plasma.render.web.translate_mouse_event(kind, button, mouse_x, mouse_y, mods) is .Some(ev) {
         s.kbm.ingest(ev)
         s.dirty = true
         true
@@ -830,25 +830,25 @@ pub fn DinoSession.push_mouse(
 
 /// Handles browser focus transitions, releasing held keys on blur.
 pub fn DinoSession.push_focus(mut s: DinoSession, gained: bool) needs {} {
-    s.kbm.ingest(ecs.render.web.translate_focus_event(gained))
+    s.kbm.ingest(plasma.render.web.translate_focus_event(gained))
     s.dirty = true
 }
 
-priv fn jump_just_pressed(kbm: ecs.kbm.KbmState) -> bool needs {} {
+priv fn jump_just_pressed(kbm: plasma.kbm.KbmState) -> bool needs {} {
     kbm.key_just_pressed(.Space)
         || kbm.key_just_pressed(.ArrowUp)
         || kbm.key_just_pressed(.Char(std.text.Char('w')))
         || kbm.mouse_just_pressed(.Left)
 }
 
-priv fn jump_held(kbm: ecs.kbm.KbmState) -> bool needs {} {
+priv fn jump_held(kbm: plasma.kbm.KbmState) -> bool needs {} {
     kbm.is_key_held(.Space)
         || kbm.is_key_held(.ArrowUp)
         || kbm.is_key_held(.Char(std.text.Char('w')))
         || kbm.is_mouse_held(.Left)
 }
 
-priv fn duck_held(kbm: ecs.kbm.KbmState) -> bool needs {} {
+priv fn duck_held(kbm: plasma.kbm.KbmState) -> bool needs {} {
     kbm.is_key_held(.ArrowDown) || kbm.is_key_held(.Char(std.text.Char('s')))
 }
 
@@ -952,8 +952,8 @@ priv fn step_camera_shake(mut s: DinoSession) needs {} {
 }
 
 priv fn step_particles(mut s: DinoSession) needs {} {
-    let expired: Vec<ecs.entity.EntityId> = Vec.with_capacity(16)
-    ecs.storage.query_2_mut(mut s.transforms, mut s.particles) { ent, mut t, mut p =>
+    let expired: Vec<plasma.entity.EntityId> = Vec.with_capacity(16)
+    plasma.storage.query_2_mut(mut s.transforms, mut s.particles) { ent, mut t, mut p =>
         p.life -= FIXED_DT
         if p.life <= 0.0f32 {
             expired.push(ent)
@@ -966,7 +966,7 @@ priv fn step_particles(mut s: DinoSession) needs {} {
             t.scale_y = ratio
         }
     }
-    ecs.storage.query_2_mut(mut s.particles, mut s.quads) { _ent, mut p, mut q =>
+    plasma.storage.query_2_mut(mut s.particles, mut s.quads) { _ent, mut p, mut q =>
         let ratio: f32 = clamp_f32(p.life / p.max_life, 0.0f32, 1.0f32)
         let alpha: u8 = clamp_f32(ratio * 185.0f32, 0.0f32, 255.0f32).to_u32().to_u8()
         q.rgba = (q.rgba & 0xFFFF_FF00u32) | alpha.to_u32()
@@ -987,7 +987,7 @@ priv fn check_collisions(mut s: DinoSession) needs {} {
     let dino_hh: f32 = if s.dino_ducking { DINO_DUCK_HALF_H } else { DINO_STAND_HALF_H }
 
     let hit: bool = false
-    ecs.storage.query_2(s.transforms, s.obstacles) { _ent, t, obs =>
+    plasma.storage.query_2(s.transforms, s.obstacles) { _ent, t, obs =>
         let dx: f32 = std.f32.abs(dino_cx - t.x)
         let dy: f32 = std.f32.abs(dino_cy - t.y)
         if dx < dino_hw + obs.half_w && dy < dino_hh + obs.half_h {
@@ -1079,7 +1079,7 @@ priv fn step_update_phase(mut s: DinoSession) needs {} {
 
     // Scroll parallax scenery entities.
     let world_dx: f32 = step_dx
-    ecs.storage.query_2_mut(mut s.transforms, mut s.scenery) { _ent, mut t, mut sc =>
+    plasma.storage.query_2_mut(mut s.transforms, mut s.scenery) { _ent, mut t, mut sc =>
         if sc.speed_mult > 0.0f32 && sc.wrap_span > 0.0f32 {
             t.x -= world_dx * sc.speed_mult
             if t.x < sc.wrap_min_x {
@@ -1094,8 +1094,8 @@ priv fn step_update_phase(mut s: DinoSession) needs {} {
         spawn_random_obstacle(mut s)
     }
 
-    let offscreen_obs: Vec<ecs.entity.EntityId> = Vec.with_capacity(8)
-    ecs.storage.query_2_mut(mut s.transforms, mut s.obstacles) { ent, mut t, mut obs =>
+    let offscreen_obs: Vec<plasma.entity.EntityId> = Vec.with_capacity(8)
+    plasma.storage.query_2_mut(mut s.transforms, mut s.obstacles) { ent, mut t, mut obs =>
         let obs_speed: f32 = match obs.kind {
             .Pterodactyl => world_dx * 1.12f32,
             .CactusSmall | .CactusTall | .CactusCluster => world_dx,
@@ -1113,9 +1113,9 @@ priv fn step_update_phase(mut s: DinoSession) needs {} {
     }
 
     let night: f32 = s.night_blend
-    ecs.storage.query_2_mut(mut s.obstacles, mut s.sprites) { _ent, mut obs, mut sp =>
+    plasma.storage.query_2_mut(mut s.obstacles, mut s.sprites) { _ent, mut obs, mut sp =>
         if obs.kind == .Pterodactyl {
-            let updated: ecs.render_2d.Sprite = obstacle_sprite(.Pterodactyl, obs.anim_frame, night)
+            let updated: plasma.render_2d.Sprite = obstacle_sprite(.Pterodactyl, obs.anim_frame, night)
             sp.uv_x = updated.uv_x
             sp.uv_y = updated.uv_y
             sp.uv_w = updated.uv_w
@@ -1136,13 +1136,13 @@ priv fn step_update_phase(mut s: DinoSession) needs {} {
 /// Advances fixed 60 Hz simulation ticks up to monotonic `now_ns` and rebuilds `s.draw_list`.
 pub fn DinoSession.step(mut s: DinoSession, now_ns: u64) -> bool needs {} {
     if !s.started {
-        s.accumulator = ecs.schedule.FixedStepAccumulator.new(now_ns, 4)
+        s.accumulator = plasma.schedule.FixedStepAccumulator.new(now_ns, 4)
         s.started = true
     }
 
-    let acc: ecs.schedule.FixedStepAccumulator = s.accumulator
-    let tick_state: ecs.schedule.TickState = s.tick_state
-    let ticks: u64 = ecs.schedule.step_fixed_updates(
+    let acc: plasma.schedule.FixedStepAccumulator = s.accumulator
+    let tick_state: plasma.schedule.TickState = s.tick_state
+    let ticks: u64 = plasma.schedule.step_fixed_updates(
         mut acc,
         mut tick_state,
         now_ns,
@@ -1187,7 +1187,7 @@ priv struct WasmDinoHost {
 
 priv fn sync_draw_list_buffer(mut host: WasmDinoHost) needs { WasmAlloc, std.Unsafe } {
     let needed: u64 = host.session.draw_list.total_bytes()
-    let align: u64 = ecs.render_2d.WEBGPU_ROW_ALIGN.to_u64()
+    let align: u64 = plasma.render_2d.WEBGPU_ROW_ALIGN.to_u64()
     if host.export_ptr.is_null() || host.export_bytes < needed {
         if !host.export_ptr.is_null() {
             WasmAlloc.free(host.export_ptr, std.ffi.CSize.from_u64(host.export_bytes))
@@ -1206,17 +1206,17 @@ priv fn sync_draw_list_buffer(mut host: WasmDinoHost) needs { WasmAlloc, std.Uns
     }
 
     let base_addr: u64 = host.export_ptr.raw()
-    let header: ecs.render_2d.DrawListHeader = host.session.draw_list.header()
-    let hdr_ptr: std.ffi.MutPtr<ecs.render_2d.DrawListHeader> = std.ffi.MutPtr.from_raw<ecs.render_2d.DrawListHeader>(base_addr)
+    let header: plasma.render_2d.DrawListHeader = host.session.draw_list.header()
+    let hdr_ptr: std.ffi.MutPtr<plasma.render_2d.DrawListHeader> = std.ffi.MutPtr.from_raw<plasma.render_2d.DrawListHeader>(base_addr)
     hdr_ptr.write(header)
 
     let uniforms_addr: u64 = base_addr + header.uniform_offset_bytes.to_u64()
-    let uniforms_ptr: std.ffi.MutPtr<ecs.render_2d.SceneUniforms> = std.ffi.MutPtr.from_raw<ecs.render_2d.SceneUniforms>(uniforms_addr)
+    let uniforms_ptr: std.ffi.MutPtr<plasma.render_2d.SceneUniforms> = std.ffi.MutPtr.from_raw<plasma.render_2d.SceneUniforms>(uniforms_addr)
     uniforms_ptr.write(host.session.draw_list.uniforms())
 
     let inst_addr: u64 = base_addr + header.instance_offset_bytes.to_u64()
-    let inst_ptr: std.ffi.MutPtr<ecs.render_2d.Instance2D> = std.ffi.MutPtr.from_raw<ecs.render_2d.Instance2D>(inst_addr)
-    let instances: [ecs.render_2d.Instance2D] = host.session.draw_list.instances_view()
+    let inst_ptr: std.ffi.MutPtr<plasma.render_2d.Instance2D> = std.ffi.MutPtr.from_raw<plasma.render_2d.Instance2D>(inst_addr)
+    let instances: [plasma.render_2d.Instance2D] = host.session.draw_list.instances_view()
     for i in 0..instances.len() {
         inst_ptr.write_at(i, instances[i])
     }

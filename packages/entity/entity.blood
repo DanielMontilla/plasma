@@ -1,4 +1,4 @@
-namespace ecs.entity
+namespace plasma.entity
 
 /// Generational handle identifying a live or historical entity slot.
 @derive(Copy, Eq, Ord, Hash, Show)

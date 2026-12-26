@@ -1,9 +1,9 @@
-/// `ecs.render.grid`: pure, target-agnostic 2D grid rendering data structures and frame-building systems.
+/// `plasma.render.grid`: pure, target-agnostic 2D grid rendering data structures and frame-building systems.
 Package {
-    name: "ecs.render.grid"
+    name: "plasma.render.grid"
     caps: []
     deps: [
-        Dep { name: "ecs.entity" }
-        Dep { name: "ecs.storage" }
+        Dep { name: "plasma.entity" }
+        Dep { name: "plasma.storage" }
     ]
 }

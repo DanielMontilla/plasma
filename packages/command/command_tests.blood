@@ -1,12 +1,12 @@
-namespace ecs.command
+namespace plasma.command
 
 test "push, len, as_slice, and clear maintain deterministic buffer state" {
     let buf: CommandBuffer = CommandBuffer.new()
     assert buf.len() == 0
     assert buf.is_empty()
 
-    let e0: ecs.entity.EntityId = ecs.entity.EntityId.new(0, 0)
-    let e1: ecs.entity.EntityId = ecs.entity.EntityId.new(1, 2)
+    let e0: plasma.entity.EntityId = plasma.entity.EntityId.new(0, 0)
+    let e1: plasma.entity.EntityId = plasma.entity.EntityId.new(1, 2)
     let pos_id: ComponentId = ComponentId.new(1)
     let vel_id: ComponentId = ComponentId.new(2)
 
@@ -33,9 +33,9 @@ test "push, len, as_slice, and clear maintain deterministic buffer state" {
 
 test "drain executes commands in strict FIFO order and clears on flush" {
     let buf: CommandBuffer = CommandBuffer.with_capacity(8)
-    let e0: ecs.entity.EntityId = ecs.entity.EntityId.new(0, 0)
-    let e1: ecs.entity.EntityId = ecs.entity.EntityId.new(1, 0)
-    let e2: ecs.entity.EntityId = ecs.entity.EntityId.new(2, 0)
+    let e0: plasma.entity.EntityId = plasma.entity.EntityId.new(0, 0)
+    let e1: plasma.entity.EntityId = plasma.entity.EntityId.new(1, 0)
+    let e2: plasma.entity.EntityId = plasma.entity.EntityId.new(2, 0)
 
     buf.push(.Despawn(e2))
     buf.push(.Spawn)
@@ -69,8 +69,8 @@ priv struct FlushAbort {}
 
 test "drain clears buffer even when handler fails partway" {
     let buf: CommandBuffer = CommandBuffer.new()
-    let e0: ecs.entity.EntityId = ecs.entity.EntityId.new(0, 0)
-    let e1: ecs.entity.EntityId = ecs.entity.EntityId.new(1, 0)
+    let e0: plasma.entity.EntityId = plasma.entity.EntityId.new(0, 0)
+    let e1: plasma.entity.EntityId = plasma.entity.EntityId.new(1, 0)
     buf.push(.Despawn(e0))
     buf.push(.Despawn(e1))
 
@@ -86,8 +86,8 @@ test "drain clears buffer even when handler fails partway" {
 
 test "take_all returns commands in FIFO order and empties buffer" {
     let buf: CommandBuffer = CommandBuffer.new()
-    let e0: ecs.entity.EntityId = ecs.entity.EntityId.new(3, 1)
-    let e1: ecs.entity.EntityId = ecs.entity.EntityId.new(7, 0)
+    let e0: plasma.entity.EntityId = plasma.entity.EntityId.new(3, 1)
+    let e1: plasma.entity.EntityId = plasma.entity.EntityId.new(7, 0)
     buf.defer_despawn(e0)
     buf.defer_despawn(e1)
 
@@ -100,14 +100,14 @@ test "take_all returns commands in FIFO order and empties buffer" {
 
 @derive(Copy, Eq, Show)
 priv enum DamageCmd {
-    Apply { entity: ecs.entity.EntityId, amount: i32 }
-    Heal { entity: ecs.entity.EntityId, amount: i32 }
+    Apply { entity: plasma.entity.EntityId, amount: i32 }
+    Heal { entity: plasma.entity.EntityId, amount: i32 }
 }
 
 test "TypedCommandBuffer preserves FIFO order for payload commands" {
     let buf: TypedCommandBuffer<DamageCmd> = TypedCommandBuffer.new()
-    let e0: ecs.entity.EntityId = ecs.entity.EntityId.new(0, 0)
-    let e1: ecs.entity.EntityId = ecs.entity.EntityId.new(1, 0)
+    let e0: plasma.entity.EntityId = plasma.entity.EntityId.new(0, 0)
+    let e1: plasma.entity.EntityId = plasma.entity.EntityId.new(1, 0)
 
     buf.push(.Apply { entity: e0, amount: 15 })
     buf.push(.Heal { entity: e1, amount: 5 })

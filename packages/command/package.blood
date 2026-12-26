@@ -1,8 +1,8 @@
-/// `ecs.command`: deterministic deferred command buffers.
+/// `plasma.command`: deterministic deferred command buffers.
 Package {
-    name: "ecs.command"
+    name: "plasma.command"
     caps: []
     deps: [
-        Dep { name: "ecs.entity" }
+        Dep { name: "plasma.entity" }
     ]
 }

@@ -1,4 +1,4 @@
-namespace ecs.storage
+namespace plasma.storage
 
 /// Errors raised by `SparseSet` lookups and removals.
 @derive(Copy, Eq, Hash, Show)
@@ -30,7 +30,7 @@ priv fn empty_slot() -> SparseSlot {
 @derive(Eq, Hash)
 pub struct SparseSet<T> {
     priv sparse: Vec<SparseSlot>
-    priv dense_entities: Vec<ecs.entity.EntityId>
+    priv dense_entities: Vec<plasma.entity.EntityId>
     priv dense_values: Vec<T>
 }
 
@@ -72,7 +72,7 @@ pub fn SparseSet.is_empty<T>(set: SparseSet<T>) -> bool
 }
 
 /// Resolves `id` to its dense index, failing with `EntityNotFound` or `StaleGeneration`.
-priv fn resolve_dense_index<T>(set: SparseSet<T>, id: ecs.entity.EntityId) -> u32 fails { StorageError }
+priv fn resolve_dense_index<T>(set: SparseSet<T>, id: plasma.entity.EntityId) -> u32 fails { StorageError }
     requires set.dense_entities.len() == set.dense_values.len()
     ensures { idx => idx.to_u64() < set.dense_entities.len() }
 {
@@ -90,7 +90,7 @@ priv fn resolve_dense_index<T>(set: SparseSet<T>, id: ecs.entity.EntityId) -> u3
 }
 
 /// Returns the dense index of `id` in O(1), or `.None` if absent or stale.
-pub fn SparseSet.index_of<T>(set: SparseSet<T>, id: ecs.entity.EntityId) -> Option<u32>
+pub fn SparseSet.index_of<T>(set: SparseSet<T>, id: plasma.entity.EntityId) -> Option<u32>
     requires set.dense_entities.len() == set.dense_values.len()
 {
     if id.index >= set.sparse.len() {
@@ -104,7 +104,7 @@ pub fn SparseSet.index_of<T>(set: SparseSet<T>, id: ecs.entity.EntityId) -> Opti
 }
 
 /// Returns `true` if `id` currently owns a component in this column.
-pub fn SparseSet.contains<T>(set: SparseSet<T>, id: ecs.entity.EntityId) -> bool
+pub fn SparseSet.contains<T>(set: SparseSet<T>, id: plasma.entity.EntityId) -> bool
     requires set.dense_entities.len() == set.dense_values.len()
 {
     set.index_of(id).is_some()
@@ -119,7 +119,7 @@ pub fn SparseSet.contains<T>(set: SparseSet<T>, id: ecs.entity.EntityId) -> bool
 ///   entry in place and updates both `dense_entities` and `sparse[id.index]`.
 /// - Stale generation (`id.generation < slot.generation`): ignored so a stale handle cannot
 ///   overwrite a newer entity's component.
-pub fn SparseSet.insert<T>(mut set: SparseSet<T>, id: ecs.entity.EntityId, move value: T)
+pub fn SparseSet.insert<T>(mut set: SparseSet<T>, id: plasma.entity.EntityId, move value: T)
     requires set.dense_entities.len() == set.dense_values.len()
     ensures { _ => set.dense_entities.len() == set.dense_values.len() }
 {
@@ -157,7 +157,7 @@ pub fn SparseSet.insert<T>(mut set: SparseSet<T>, id: ecs.entity.EntityId, move 
 ///
 /// Fails with `StorageError.EntityNotFound` when the slot is absent/empty, or
 /// `StorageError.StaleGeneration` when the slot belongs to a different generation.
-pub fn SparseSet.remove<T>(mut set: SparseSet<T>, id: ecs.entity.EntityId) -> T fails { StorageError }
+pub fn SparseSet.remove<T>(mut set: SparseSet<T>, id: plasma.entity.EntityId) -> T fails { StorageError }
     requires set.dense_entities.len() == set.dense_values.len()
     ensures { _ => set.dense_entities.len() == set.dense_values.len() }
 {
@@ -169,7 +169,7 @@ pub fn SparseSet.remove<T>(mut set: SparseSet<T>, id: ecs.entity.EntityId) -> T 
     if dense_idx < last_idx {
         set.dense_entities.swap(dense_idx, last_idx)
         set.dense_values.swap(dense_idx, last_idx)
-        let moved: ecs.entity.EntityId = set.dense_entities[dense_idx]
+        let moved: plasma.entity.EntityId = set.dense_entities[dense_idx]
         set.sparse[moved.index] = SparseSlot {
             dense_index: dense_idx.to_u32(),
             generation: moved.generation,
@@ -184,7 +184,7 @@ pub fn SparseSet.remove<T>(mut set: SparseSet<T>, id: ecs.entity.EntityId) -> T 
 }
 
 /// Removes `id`'s component if present, returning `true` if removed and `false` if absent or stale.
-pub fn SparseSet.delete<T>(mut set: SparseSet<T>, id: ecs.entity.EntityId) -> bool
+pub fn SparseSet.delete<T>(mut set: SparseSet<T>, id: plasma.entity.EntityId) -> bool
     requires set.dense_entities.len() == set.dense_values.len()
     ensures { _ => set.dense_entities.len() == set.dense_values.len() }
 {
@@ -195,7 +195,7 @@ pub fn SparseSet.delete<T>(mut set: SparseSet<T>, id: ecs.entity.EntityId) -> bo
 }
 
 /// Borrows `id`'s component in place without cloning, or fails with `StorageError`.
-pub fn SparseSet.get<T>(set: SparseSet<T>, id: ecs.entity.EntityId) -> view T from { set } fails { StorageError }
+pub fn SparseSet.get<T>(set: SparseSet<T>, id: plasma.entity.EntityId) -> view T from { set } fails { StorageError }
     requires set.dense_entities.len() == set.dense_values.len()
 {
     let dense_idx: u64 = resolve_dense_index(set, id)?.to_u64()
@@ -203,7 +203,7 @@ pub fn SparseSet.get<T>(set: SparseSet<T>, id: ecs.entity.EntityId) -> view T fr
 }
 
 /// Non-failing read borrow of `id`'s component as `Option<view T>`.
-pub fn SparseSet.get_view<T>(set: SparseSet<T>, id: ecs.entity.EntityId) -> Option<view T>
+pub fn SparseSet.get_view<T>(set: SparseSet<T>, id: plasma.entity.EntityId) -> Option<view T>
     requires set.dense_entities.len() == set.dense_values.len()
 {
     if set.index_of(id) is .Some(dense_idx) {
@@ -216,7 +216,7 @@ pub fn SparseSet.get_view<T>(set: SparseSet<T>, id: ecs.entity.EntityId) -> Opti
 /// Lends `id`'s component mutably in place to `f` without cloning, or fails with `StorageError`.
 pub fn SparseSet.get_mut<T: Storable, R>(
     mut set: SparseSet<T>,
-    id: ecs.entity.EntityId,
+    id: plasma.entity.EntityId,
     f: (mut T) -> R fails E,
 ) -> R fails { StorageError, E }
     requires set.dense_entities.len() == set.dense_values.len()
@@ -232,7 +232,7 @@ pub fn SparseSet.clear<T>(mut set: SparseSet<T>)
     ensures { _ => set.dense_entities.len() == 0 && set.dense_values.len() == 0 }
 {
     for i in 0..set.dense_entities.len() {
-        let id: ecs.entity.EntityId = set.dense_entities[i]
+        let id: plasma.entity.EntityId = set.dense_entities[i]
         set.sparse[id.index] = empty_slot()
     }
     set.dense_entities.clear()
@@ -240,7 +240,7 @@ pub fn SparseSet.clear<T>(mut set: SparseSet<T>)
 }
 
 /// Borrows the dense entity slice aligned 1:1 with `as_slice()`.
-pub fn SparseSet.entities<T>(set: SparseSet<T>) -> [ecs.entity.EntityId]
+pub fn SparseSet.entities<T>(set: SparseSet<T>) -> [plasma.entity.EntityId]
     requires set.dense_entities.len() == set.dense_values.len()
 {
     set.dense_entities.view_of()
@@ -266,7 +266,7 @@ pub fn SparseSet.check_invariants<T>(set: SparseSet<T>) -> bool {
         return false
     }
     for d in 0..set.dense_entities.len() {
-        let id: ecs.entity.EntityId = set.dense_entities[d]
+        let id: plasma.entity.EntityId = set.dense_entities[d]
         if id.index >= set.sparse.len() {
             return false
         }
@@ -282,7 +282,7 @@ pub fn SparseSet.check_invariants<T>(set: SparseSet<T>) -> bool {
             if slot.dense_index.to_u64() >= set.dense_entities.len() {
                 return false
             }
-            let id: ecs.entity.EntityId = set.dense_entities[slot.dense_index]
+            let id: plasma.entity.EntityId = set.dense_entities[slot.dense_index]
             if id.index.to_u64() != s || id.generation != slot.generation {
                 return false
             }
@@ -298,8 +298,8 @@ pub fn SparseSet.check_invariants<T>(set: SparseSet<T>) -> bool {
 // multi-component queries always iterate the shortest dense column (the captain)
 // and probe the remaining columns in O(1) via their sparse arrays (the sailors).
 
-/// Reads every `(ecs.entity.EntityId, A)` pair in dense order.
-pub fn query_1<A>(a: SparseSet<A>, f: (ecs.entity.EntityId, A) -> () fails E) fails E
+/// Reads every `(plasma.entity.EntityId, A)` pair in dense order.
+pub fn query_1<A>(a: SparseSet<A>, f: (plasma.entity.EntityId, A) -> () fails E) fails E
     requires a.dense_entities.len() == a.dense_values.len()
 {
     for i in 0..a.dense_entities.len() {
@@ -307,11 +307,11 @@ pub fn query_1<A>(a: SparseSet<A>, f: (ecs.entity.EntityId, A) -> () fails E) fa
     }
 }
 
-/// Mutates every `(ecs.entity.EntityId, mut A)` pair in dense order.
+/// Mutates every `(plasma.entity.EntityId, mut A)` pair in dense order.
 priv fn query_1_mut_parts<A: Storable>(
-    entities: Vec<ecs.entity.EntityId>,
+    entities: Vec<plasma.entity.EntityId>,
     mut values: Vec<A>,
-    f: (ecs.entity.EntityId, mut A) -> () fails E,
+    f: (plasma.entity.EntityId, mut A) -> () fails E,
 ) fails E
     requires entities.len() == values.len()
 {
@@ -321,7 +321,7 @@ priv fn query_1_mut_parts<A: Storable>(
     }
 }
 
-pub fn query_1_mut<A: Storable>(mut a: SparseSet<A>, f: (ecs.entity.EntityId, mut A) -> () fails E) fails E
+pub fn query_1_mut<A: Storable>(mut a: SparseSet<A>, f: (plasma.entity.EntityId, mut A) -> () fails E) fails E
     requires a.dense_entities.len() == a.dense_values.len()
     ensures { _ => a.dense_entities.len() == a.dense_values.len() }
 {
@@ -332,7 +332,7 @@ pub fn query_1_mut<A: Storable>(mut a: SparseSet<A>, f: (ecs.entity.EntityId, mu
 pub fn query_2<A, B>(
     a: SparseSet<A>,
     b: SparseSet<B>,
-    f: (ecs.entity.EntityId, A, B) -> () fails E,
+    f: (plasma.entity.EntityId, A, B) -> () fails E,
 ) fails E
     requires a.dense_entities.len() == a.dense_values.len()
         && b.dense_entities.len() == b.dense_values.len()
@@ -353,11 +353,11 @@ pub fn query_2<A, B>(
 }
 
 priv fn query_2_mut_a_parts<A: Storable, B>(
-    a_entities: Vec<ecs.entity.EntityId>,
+    a_entities: Vec<plasma.entity.EntityId>,
     a_sparse: Vec<SparseSlot>,
     mut a_values: Vec<A>,
     b: SparseSet<B>,
-    f: (ecs.entity.EntityId, mut A, B) -> () fails E,
+    f: (plasma.entity.EntityId, mut A, B) -> () fails E,
 ) fails E
     requires a_entities.len() == a_values.len()
         && b.dense_entities.len() == b.dense_values.len()
@@ -372,7 +372,7 @@ priv fn query_2_mut_a_parts<A: Storable, B>(
     } else {
         let n: u64 = b.dense_entities.len()
         for j in 0..n {
-            let id: ecs.entity.EntityId = b.dense_entities[j]
+            let id: plasma.entity.EntityId = b.dense_entities[j]
             if id.index < a_sparse.len() {
                 let slot: SparseSlot = a_sparse[id.index]
                 if slot.occupied && slot.generation == id.generation {
@@ -387,7 +387,7 @@ priv fn query_2_mut_a_parts<A: Storable, B>(
 pub fn query_2_mut_a<A: Storable, B>(
     mut a: SparseSet<A>,
     b: SparseSet<B>,
-    f: (ecs.entity.EntityId, mut A, B) -> () fails E,
+    f: (plasma.entity.EntityId, mut A, B) -> () fails E,
 ) fails E
     requires a.dense_entities.len() == a.dense_values.len()
         && b.dense_entities.len() == b.dense_values.len()
@@ -397,13 +397,13 @@ pub fn query_2_mut_a<A: Storable, B>(
 }
 
 priv fn query_2_mut_parts<A: Storable, B: Storable>(
-    a_entities: Vec<ecs.entity.EntityId>,
+    a_entities: Vec<plasma.entity.EntityId>,
     a_sparse: Vec<SparseSlot>,
     mut a_values: Vec<A>,
-    b_entities: Vec<ecs.entity.EntityId>,
+    b_entities: Vec<plasma.entity.EntityId>,
     b_sparse: Vec<SparseSlot>,
     mut b_values: Vec<B>,
-    f: (ecs.entity.EntityId, mut A, mut B) -> () fails E,
+    f: (plasma.entity.EntityId, mut A, mut B) -> () fails E,
 ) fails E
     requires a_entities.len() == a_values.len()
         && b_entities.len() == b_values.len()
@@ -411,7 +411,7 @@ priv fn query_2_mut_parts<A: Storable, B: Storable>(
     if a_entities.len() <= b_entities.len() {
         let n: u64 = a_entities.len()
         for i in 0..n {
-            let id: ecs.entity.EntityId = a_entities[i]
+            let id: plasma.entity.EntityId = a_entities[i]
             if id.index < b_sparse.len() {
                 let slot: SparseSlot = b_sparse[id.index]
                 if slot.occupied && slot.generation == id.generation {
@@ -422,7 +422,7 @@ priv fn query_2_mut_parts<A: Storable, B: Storable>(
     } else {
         let n: u64 = b_entities.len()
         for j in 0..n {
-            let id: ecs.entity.EntityId = b_entities[j]
+            let id: plasma.entity.EntityId = b_entities[j]
             if id.index < a_sparse.len() {
                 let slot: SparseSlot = a_sparse[id.index]
                 if slot.occupied && slot.generation == id.generation {
@@ -437,7 +437,7 @@ priv fn query_2_mut_parts<A: Storable, B: Storable>(
 pub fn query_2_mut<A: Storable, B: Storable>(
     mut a: SparseSet<A>,
     mut b: SparseSet<B>,
-    f: (ecs.entity.EntityId, mut A, mut B) -> () fails E,
+    f: (plasma.entity.EntityId, mut A, mut B) -> () fails E,
 ) fails E
     requires a.dense_entities.len() == a.dense_values.len()
         && b.dense_entities.len() == b.dense_values.len()
@@ -460,7 +460,7 @@ pub fn query_3<A, B, C>(
     a: SparseSet<A>,
     b: SparseSet<B>,
     c: SparseSet<C>,
-    f: (ecs.entity.EntityId, A, B, C) -> () fails E,
+    f: (plasma.entity.EntityId, A, B, C) -> () fails E,
 ) fails E
     requires a.dense_entities.len() == a.dense_values.len()
         && b.dense_entities.len() == b.dense_values.len()
@@ -491,12 +491,12 @@ pub fn query_3<A, B, C>(
 }
 
 priv fn query_3_mut_a_parts<A: Storable, B, C>(
-    a_entities: Vec<ecs.entity.EntityId>,
+    a_entities: Vec<plasma.entity.EntityId>,
     a_sparse: Vec<SparseSlot>,
     mut a_values: Vec<A>,
     b: SparseSet<B>,
     c: SparseSet<C>,
-    f: (ecs.entity.EntityId, mut A, B, C) -> () fails E,
+    f: (plasma.entity.EntityId, mut A, B, C) -> () fails E,
 ) fails E
     requires a_entities.len() == a_values.len()
         && b.dense_entities.len() == b.dense_values.len()
@@ -513,7 +513,7 @@ priv fn query_3_mut_a_parts<A: Storable, B, C>(
         }
     } else if lb <= lc {
         for j in 0..lb {
-            let id: ecs.entity.EntityId = b.dense_entities[j]
+            let id: plasma.entity.EntityId = b.dense_entities[j]
             if id.index < a_sparse.len() {
                 let slot: SparseSlot = a_sparse[id.index]
                 if slot.occupied && slot.generation == id.generation && c.index_of(id) is .Some(k) {
@@ -523,7 +523,7 @@ priv fn query_3_mut_a_parts<A: Storable, B, C>(
         }
     } else {
         for k in 0..lc {
-            let id: ecs.entity.EntityId = c.dense_entities[k]
+            let id: plasma.entity.EntityId = c.dense_entities[k]
             if id.index < a_sparse.len() {
                 let slot: SparseSlot = a_sparse[id.index]
                 if slot.occupied && slot.generation == id.generation && b.index_of(id) is .Some(j) {
@@ -539,7 +539,7 @@ pub fn query_3_mut_a<A: Storable, B, C>(
     mut a: SparseSet<A>,
     b: SparseSet<B>,
     c: SparseSet<C>,
-    f: (ecs.entity.EntityId, mut A, B, C) -> () fails E,
+    f: (plasma.entity.EntityId, mut A, B, C) -> () fails E,
 ) fails E
     requires a.dense_entities.len() == a.dense_values.len()
         && b.dense_entities.len() == b.dense_values.len()
@@ -550,16 +550,16 @@ pub fn query_3_mut_a<A: Storable, B, C>(
 }
 
 priv fn query_3_mut_parts<A: Storable, B: Storable, C: Storable>(
-    a_entities: Vec<ecs.entity.EntityId>,
+    a_entities: Vec<plasma.entity.EntityId>,
     a_sparse: Vec<SparseSlot>,
     mut a_values: Vec<A>,
-    b_entities: Vec<ecs.entity.EntityId>,
+    b_entities: Vec<plasma.entity.EntityId>,
     b_sparse: Vec<SparseSlot>,
     mut b_values: Vec<B>,
-    c_entities: Vec<ecs.entity.EntityId>,
+    c_entities: Vec<plasma.entity.EntityId>,
     c_sparse: Vec<SparseSlot>,
     mut c_values: Vec<C>,
-    f: (ecs.entity.EntityId, mut A, mut B, mut C) -> () fails E,
+    f: (plasma.entity.EntityId, mut A, mut B, mut C) -> () fails E,
 ) fails E
     requires a_entities.len() == a_values.len()
         && b_entities.len() == b_values.len()
@@ -570,7 +570,7 @@ priv fn query_3_mut_parts<A: Storable, B: Storable, C: Storable>(
     let lc: u64 = c_entities.len()
     if la <= lb && la <= lc {
         for i in 0..la {
-            let id: ecs.entity.EntityId = a_entities[i]
+            let id: plasma.entity.EntityId = a_entities[i]
             if id.index < b_sparse.len() && id.index < c_sparse.len() {
                 let sb: SparseSlot = b_sparse[id.index]
                 let sc: SparseSlot = c_sparse[id.index]
@@ -581,7 +581,7 @@ priv fn query_3_mut_parts<A: Storable, B: Storable, C: Storable>(
         }
     } else if lb <= lc {
         for j in 0..lb {
-            let id: ecs.entity.EntityId = b_entities[j]
+            let id: plasma.entity.EntityId = b_entities[j]
             if id.index < a_sparse.len() && id.index < c_sparse.len() {
                 let sa: SparseSlot = a_sparse[id.index]
                 let sc: SparseSlot = c_sparse[id.index]
@@ -592,7 +592,7 @@ priv fn query_3_mut_parts<A: Storable, B: Storable, C: Storable>(
         }
     } else {
         for k in 0..lc {
-            let id: ecs.entity.EntityId = c_entities[k]
+            let id: plasma.entity.EntityId = c_entities[k]
             if id.index < a_sparse.len() && id.index < b_sparse.len() {
                 let sa: SparseSlot = a_sparse[id.index]
                 let sb: SparseSlot = b_sparse[id.index]
@@ -609,7 +609,7 @@ pub fn query_3_mut<A: Storable, B: Storable, C: Storable>(
     mut a: SparseSet<A>,
     mut b: SparseSet<B>,
     mut c: SparseSet<C>,
-    f: (ecs.entity.EntityId, mut A, mut B, mut C) -> () fails E,
+    f: (plasma.entity.EntityId, mut A, mut B, mut C) -> () fails E,
 ) fails E
     requires a.dense_entities.len() == a.dense_values.len()
         && b.dense_entities.len() == b.dense_values.len()
@@ -635,7 +635,7 @@ pub fn query_3_mut<A: Storable, B: Storable, C: Storable>(
 /// Matched dense indices yielded by `Join2Cursor.next`.
 @derive(Copy, Eq, Hash, Show)
 pub struct Join2Hit {
-    pub entity: ecs.entity.EntityId
+    pub entity: plasma.entity.EntityId
     pub index_a: u32
     pub index_b: u32
 }
@@ -675,7 +675,7 @@ pub fn Join2Cursor.next<A, B>(
         while cursor.cursor.to_u64() < count {
             let index_a: u32 = cursor.cursor
             cursor.cursor += 1
-            let entity: ecs.entity.EntityId = a.dense_entities[index_a]
+            let entity: plasma.entity.EntityId = a.dense_entities[index_a]
             if b.index_of(entity) is .Some(index_b) {
                 return .Some(Join2Hit { entity, index_a, index_b })
             }
@@ -685,7 +685,7 @@ pub fn Join2Cursor.next<A, B>(
         while cursor.cursor.to_u64() < count {
             let index_b: u32 = cursor.cursor
             cursor.cursor += 1
-            let entity: ecs.entity.EntityId = b.dense_entities[index_b]
+            let entity: plasma.entity.EntityId = b.dense_entities[index_b]
             if a.index_of(entity) is .Some(index_a) {
                 return .Some(Join2Hit { entity, index_a, index_b })
             }

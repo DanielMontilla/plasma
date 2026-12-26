@@ -2,14 +2,14 @@ namespace examples.tetris_web
 
 // --- Pure Web Session State (`needs {}`) ---
 
-/// Pure headless Tetris web session driving `examples.tetris_core` into `ecs.render.web.WebFrameSurface`.
+/// Pure headless Tetris web session driving `examples.tetris_core` into `plasma.render.web.WebFrameSurface`.
 pub struct WebSession {
     pub world: examples.tetris_core.TetrisWorld
-    pub tick_state: ecs.schedule.TickState
-    pub accumulator: ecs.schedule.FixedStepAccumulator
-    pub fb: ecs.render.grid.FrameBuffer
-    pub surface: ecs.render.web.WebFrameSurface
-    pub kbm: ecs.kbm.KbmState
+    pub tick_state: plasma.schedule.TickState
+    pub accumulator: plasma.schedule.FixedStepAccumulator
+    pub fb: plasma.render.grid.FrameBuffer
+    pub surface: plasma.render.web.WebFrameSurface
+    pub kbm: plasma.kbm.KbmState
     priv actions: Vec<examples.tetris_core.TetrisAction>
     priv started: bool
     priv dirty: bool
@@ -27,20 +27,20 @@ pub fn WebSession.new(cols: u32, rows: u32, seed: u64) -> WebSession needs {} {
         seed,
         examples.tetris_core.BASE_GRAVITY_TICKS,
     )
-    let fb: ecs.render.grid.FrameBuffer = ecs.render.grid.FrameBuffer.new(w, h)
+    let fb: plasma.render.grid.FrameBuffer = plasma.render.grid.FrameBuffer.new(w, h)
     examples.tetris_core.sync_terminal_pause(mut world, fb.width(), fb.height())
     examples.tetris_core.render_tetris_frame(mut fb, world.game, world.positions, world.glyphs)
 
-    let surface: ecs.render.web.WebFrameSurface = ecs.render.web.WebFrameSurface.new(w, h)
+    let surface: plasma.render.web.WebFrameSurface = plasma.render.web.WebFrameSurface.new(w, h)
     surface.sync_from_framebuffer(fb)
 
     WebSession {
         world,
-        tick_state: ecs.schedule.TickState.new(examples.tetris_core.FIXED_DELTA_SECONDS),
-        accumulator: ecs.schedule.FixedStepAccumulator.new(0u64, 4),
+        tick_state: plasma.schedule.TickState.new(examples.tetris_core.FIXED_DELTA_SECONDS),
+        accumulator: plasma.schedule.FixedStepAccumulator.new(0u64, 4),
         fb,
         surface,
-        kbm: ecs.kbm.KbmState.new(true),
+        kbm: plasma.kbm.KbmState.new(true),
         actions: Vec.with_capacity(32),
         started: false,
         dirty: false,
@@ -64,7 +64,7 @@ pub fn WebSession.resize(mut s: WebSession, cols: u32, rows: u32) -> bool needs 
 
 /// Translates and queues a numeric browser keyboard event. Returns `true` if recognized.
 pub fn WebSession.push_key(mut s: WebSession, key_code: u32, phase: u32, mods: u32) -> bool needs {} {
-    if ecs.render.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
+    if plasma.render.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
         s.kbm.ingest(ev)
         if examples.tetris_core.map_kbm_event_to_action(ev) is .Some(act) {
             s.actions.push(act)
@@ -85,7 +85,7 @@ pub fn WebSession.push_mouse(
     mouse_y: i32,
     mods: u32,
 ) -> bool needs {} {
-    if ecs.render.web.translate_mouse_event(kind, button, mouse_x, mouse_y, mods) is .Some(ev) {
+    if plasma.render.web.translate_mouse_event(kind, button, mouse_x, mouse_y, mods) is .Some(ev) {
         s.kbm.ingest(ev)
         true
     } else {
@@ -95,22 +95,22 @@ pub fn WebSession.push_mouse(
 
 /// Ingests a browser window focus transition.
 pub fn WebSession.push_focus(mut s: WebSession, gained: bool) needs {} {
-    s.kbm.ingest(ecs.render.web.translate_focus_event(gained))
+    s.kbm.ingest(plasma.render.web.translate_focus_event(gained))
 }
 
 /// Advances fixed simulation ticks up to monotonic `now_ns` and refreshes `s.surface` when changed.
 /// Returns `true` when `s.surface` received a new frame revision.
 pub fn WebSession.step(mut s: WebSession, now_ns: u64) -> bool needs {} {
     if !s.started {
-        s.accumulator = ecs.schedule.FixedStepAccumulator.new(now_ns, 4)
+        s.accumulator = plasma.schedule.FixedStepAccumulator.new(now_ns, 4)
         s.started = true
     }
 
-    let acc: ecs.schedule.FixedStepAccumulator = s.accumulator
-    let tick_state: ecs.schedule.TickState = s.tick_state
+    let acc: plasma.schedule.FixedStepAccumulator = s.accumulator
+    let tick_state: plasma.schedule.TickState = s.tick_state
     let had_actions: bool = !s.actions.is_empty()
     let consumed_actions: bool = false
-    let ticks: u64 = ecs.schedule.step_fixed_updates(
+    let ticks: u64 = plasma.schedule.step_fixed_updates(
         mut acc,
         mut tick_state,
         now_ns,
@@ -181,7 +181,7 @@ priv fn sync_export_buffer(mut host: WasmHostState) needs { WasmAlloc, std.Unsaf
         return
     }
 
-    let hdr: ecs.render.web.FrameHeader = host.session.surface.header()
+    let hdr: plasma.render.web.FrameHeader = host.session.surface.header()
     host.export_ptr.write_at(0u64, hdr.magic)
     host.export_ptr.write_at(1u64, hdr.version)
     host.export_ptr.write_at(2u64, hdr.width)
@@ -191,11 +191,11 @@ priv fn sync_export_buffer(mut host: WasmHostState) needs { WasmAlloc, std.Unsaf
     host.export_ptr.write_at(6u64, hdr.cells_offset_bytes)
     host.export_ptr.write_at(7u64, hdr.revision)
 
-    let cells: [ecs.render.web.WebCell] = host.session.surface.cells_view()
-    let base: u64 = ecs.render.web.FRAME_HEADER_WORDS.to_u64()
+    let cells: [plasma.render.web.WebCell] = host.session.surface.cells_view()
+    let base: u64 = plasma.render.web.FRAME_HEADER_WORDS.to_u64()
     for i in 0..cells.len() {
-        let cell: ecs.render.web.WebCell = cells[i]
-        let off: u64 = base + i * ecs.render.web.WEB_CELL_WORDS.to_u64()
+        let cell: plasma.render.web.WebCell = cells[i]
+        let off: u64 = base + i * plasma.render.web.WEB_CELL_WORDS.to_u64()
         host.export_ptr.write_at(off, cell.codepoint)
         host.export_ptr.write_at(off + 1u64, cell.fg_rgba)
         host.export_ptr.write_at(off + 2u64, cell.bg_rgba)

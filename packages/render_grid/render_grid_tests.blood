@@ -1,4 +1,4 @@
-namespace ecs.render.grid
+namespace plasma.render.grid
 
 test "FrameBuffer composition, borders, HUD lines, and clear" {
     let fb: FrameBuffer = FrameBuffer.new(12, 5)
@@ -54,15 +54,15 @@ test "FrameBuffer clips out-of-bounds writes, borders, and text cleanly" {
 }
 
 test "sys_build_frame clears buffer, renders (GridPos, Glyph) join, and clips out-of-bounds" {
-    let allocator: ecs.entity.EntityAllocator = ecs.entity.EntityAllocator.new()
-    let positions: ecs.storage.SparseSet<GridPos> = ecs.storage.SparseSet.new()
-    let glyphs: ecs.storage.SparseSet<Glyph> = ecs.storage.SparseSet.new()
+    let allocator: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let positions: plasma.storage.SparseSet<GridPos> = plasma.storage.SparseSet.new()
+    let glyphs: plasma.storage.SparseSet<Glyph> = plasma.storage.SparseSet.new()
 
-    let visible_a: ecs.entity.EntityId = allocator.spawn()?
-    let visible_b: ecs.entity.EntityId = allocator.spawn()?
-    let clipped: ecs.entity.EntityId = allocator.spawn()?
-    let pos_only: ecs.entity.EntityId = allocator.spawn()?
-    let glyph_only: ecs.entity.EntityId = allocator.spawn()?
+    let visible_a: plasma.entity.EntityId = allocator.spawn()?
+    let visible_b: plasma.entity.EntityId = allocator.spawn()?
+    let clipped: plasma.entity.EntityId = allocator.spawn()?
+    let pos_only: plasma.entity.EntityId = allocator.spawn()?
+    let glyph_only: plasma.entity.EntityId = allocator.spawn()?
 
     positions.insert(visible_a, GridPos.new(1, 0))
     glyphs.insert(visible_a, Glyph.new(std.text.Char('#'), .Cyan, .Default))
@@ -95,11 +95,11 @@ test "sys_build_frame clears buffer, renders (GridPos, Glyph) join, and clips ou
 }
 
 test "FrameBuffer resize, fill_rect, lines, and sys_build_frame_scaled render scaled cells" {
-    let allocator: ecs.entity.EntityAllocator = ecs.entity.EntityAllocator.new()
-    let positions: ecs.storage.SparseSet<GridPos> = ecs.storage.SparseSet.new()
-    let glyphs: ecs.storage.SparseSet<Glyph> = ecs.storage.SparseSet.new()
+    let allocator: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let positions: plasma.storage.SparseSet<GridPos> = plasma.storage.SparseSet.new()
+    let glyphs: plasma.storage.SparseSet<Glyph> = plasma.storage.SparseSet.new()
 
-    let block: ecs.entity.EntityId = allocator.spawn()?
+    let block: plasma.entity.EntityId = allocator.spawn()?
     positions.insert(block, GridPos.new(1, 0))
     glyphs.insert(block, Glyph.new(std.text.Char('#'), .BrightCyan, .Default))
 

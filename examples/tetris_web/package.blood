@@ -1,4 +1,4 @@
-/// `examples.tetris_web`: browser WASM32 cdylib Tetris target over `examples.tetris_core` and `ecs.render.web`.
+/// `examples.tetris_web`: browser WASM32 cdylib Tetris target over `examples.tetris_core` and `plasma.render.web`.
 Package {
     name: "examples.tetris_web"
     caps: []
@@ -6,10 +6,10 @@ Package {
         symbols: ["tetris_*", "blood_alloc", "blood_free"]
     }
     deps: [
-        Dep { name: "ecs.schedule" }
-        Dep { name: "ecs.kbm" }
-        Dep { name: "ecs.render.grid" }
-        Dep { name: "ecs.render.web" }
+        Dep { name: "plasma.schedule" }
+        Dep { name: "plasma.kbm" }
+        Dep { name: "plasma.render.grid" }
+        Dep { name: "plasma.render.web" }
         Dep { name: "examples.tetris_core" }
     ]
 }

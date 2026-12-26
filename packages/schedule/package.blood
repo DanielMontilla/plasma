@@ -1,9 +1,9 @@
-/// `ecs.schedule`: explicit pipeline phases and deterministic game loop scheduling.
+/// `plasma.schedule`: explicit pipeline phases and deterministic game loop scheduling.
 Package {
-    name: "ecs.schedule"
+    name: "plasma.schedule"
     caps: []
     deps: [
-        Dep { name: "ecs.entity" }
-        Dep { name: "ecs.command" }
+        Dep { name: "plasma.entity" }
+        Dep { name: "plasma.command" }
     ]
 }

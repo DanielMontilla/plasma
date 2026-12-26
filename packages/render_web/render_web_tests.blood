@@ -1,4 +1,4 @@
-namespace ecs.render.web
+namespace plasma.render.web
 
 test "FrameHeader and WebCell C-ABI layout sizes and alignments match JS contract" {
     assert std.mem.size_of<FrameHeader>() == FRAME_HEADER_BYTES.to_u64()
@@ -41,14 +41,14 @@ test "color_to_rgba_u32 and glyph_to_web_cell pack colors and default flags dete
     assert color_to_rgba_u32(.BrightCyan) == pack_rgba(82u8, 228u8, 248u8, 255u8)
     assert color_to_rgba_u32(.BrightWhite) == pack_rgba(245u8, 248u8, 255u8, 255u8)
 
-    let blank: WebCell = glyph_to_web_cell(ecs.render.grid.Glyph.blank())
+    let blank: WebCell = glyph_to_web_cell(plasma.render.grid.Glyph.blank())
     assert blank.codepoint == ' '
     assert blank.fg_rgba == 0u32
     assert blank.bg_rgba == 0u32
     assert blank.flags == (CELL_FLAG_FG_DEFAULT | CELL_FLAG_BG_DEFAULT)
 
     let block: WebCell = glyph_to_web_cell(
-        ecs.render.grid.Glyph.new(std.text.Char('█'), .BrightYellow, .Black),
+        plasma.render.grid.Glyph.new(std.text.Char('█'), .BrightYellow, .Black),
     )
     assert block.codepoint == '█'
     assert block.fg_rgba == color_to_rgba_u32(.BrightYellow)
@@ -57,9 +57,9 @@ test "color_to_rgba_u32 and glyph_to_web_cell pack colors and default flags dete
 }
 
 test "WebFrameSurface.sync_from_framebuffer packs row-major cells, resizes cleanly, and bumps revision" {
-    let fb: ecs.render.grid.FrameBuffer = ecs.render.grid.FrameBuffer.new(4, 2)
-    fb.set(0, 0, ecs.render.grid.Glyph.new(std.text.Char('A'), .BrightRed, .Default))
-    fb.set(3, 1, ecs.render.grid.Glyph.new(std.text.Char('█'), .Rgb { r: 10u8, g: 20u8, b: 30u8 }, .Blue))
+    let fb: plasma.render.grid.FrameBuffer = plasma.render.grid.FrameBuffer.new(4, 2)
+    fb.set(0, 0, plasma.render.grid.Glyph.new(std.text.Char('A'), .BrightRed, .Default))
+    fb.set(3, 1, plasma.render.grid.Glyph.new(std.text.Char('█'), .Rgb { r: 10u8, g: 20u8, b: 30u8 }, .Blue))
 
     let surface: WebFrameSurface = WebFrameSurface.new(4, 2)
     assert surface.header().revision == 0u32
@@ -97,32 +97,32 @@ test "WebFrameSurface.sync_from_framebuffer packs row-major cells, resizes clean
 }
 
 test "translate_key_event decodes special keys, normalized chars, Ctrl+C, and rejects invalid inputs" {
-    let up: Option<ecs.kbm.KbmEvent> = translate_key_event(KEY_ARROW_UP, KEY_PHASE_PRESS, 0u32)
-    assert up == .Some(.Key { key: .ArrowUp, phase: .Press, mods: ecs.kbm.Modifiers.none() })
+    let up: Option<plasma.kbm.KbmEvent> = translate_key_event(KEY_ARROW_UP, KEY_PHASE_PRESS, 0u32)
+    assert up == .Some(.Key { key: .ArrowUp, phase: .Press, mods: plasma.kbm.Modifiers.none() })
 
-    let space_rel: Option<ecs.kbm.KbmEvent> = translate_key_event(' ', KEY_PHASE_RELEASE, MOD_SHIFT)
+    let space_rel: Option<plasma.kbm.KbmEvent> = translate_key_event(' ', KEY_PHASE_RELEASE, MOD_SHIFT)
     assert space_rel == .Some(.Key {
         key: .Space,
         phase: .Release,
-        mods: ecs.kbm.Modifiers { shift: true, ctrl: false, alt: false, super_key: false },
+        mods: plasma.kbm.Modifiers { shift: true, ctrl: false, alt: false, super_key: false },
     })
 
-    let upper_a: Option<ecs.kbm.KbmEvent> = translate_key_event('A', KEY_PHASE_REPEAT, MOD_SHIFT)
+    let upper_a: Option<plasma.kbm.KbmEvent> = translate_key_event('A', KEY_PHASE_REPEAT, MOD_SHIFT)
     assert upper_a == .Some(.Key {
         key: .Char(std.text.Char('a')),
         phase: .Repeat,
-        mods: ecs.kbm.Modifiers { shift: true, ctrl: false, alt: false, super_key: false },
+        mods: plasma.kbm.Modifiers { shift: true, ctrl: false, alt: false, super_key: false },
     })
 
-    let ctrl_c: Option<ecs.kbm.KbmEvent> = translate_key_event('c', KEY_PHASE_PRESS, MOD_CTRL)
+    let ctrl_c: Option<plasma.kbm.KbmEvent> = translate_key_event('c', KEY_PHASE_PRESS, MOD_CTRL)
     assert ctrl_c == .Some(.Key {
         key: .CtrlC,
         phase: .Press,
-        mods: ecs.kbm.Modifiers { shift: false, ctrl: true, alt: false, super_key: false },
+        mods: plasma.kbm.Modifiers { shift: false, ctrl: true, alt: false, super_key: false },
     })
 
-    let f5: Option<ecs.kbm.KbmEvent> = translate_key_event(KEY_F1 + 4u32, KEY_PHASE_PRESS, 0u32)
-    assert f5 == .Some(.Key { key: .Function(5u8), phase: .Press, mods: ecs.kbm.Modifiers.none() })
+    let f5: Option<plasma.kbm.KbmEvent> = translate_key_event(KEY_F1 + 4u32, KEY_PHASE_PRESS, 0u32)
+    assert f5 == .Some(.Key { key: .Function(5u8), phase: .Press, mods: plasma.kbm.Modifiers.none() })
 
     assert translate_key_event(KEY_ARROW_LEFT, 99u32, 0u32).is_none()
     assert translate_key_event(0u32, KEY_PHASE_PRESS, 0u32).is_none()
@@ -130,7 +130,7 @@ test "translate_key_event decodes special keys, normalized chars, Ctrl+C, and re
 }
 
 test "translate_mouse_event and translate_focus_event produce matching KbmEvent values" {
-    let press: Option<ecs.kbm.KbmEvent> = translate_mouse_event(
+    let press: Option<plasma.kbm.KbmEvent> = translate_mouse_event(
         MOUSE_KIND_PRESS,
         MOUSE_BUTTON_LEFT,
         12,
@@ -141,10 +141,10 @@ test "translate_mouse_event and translate_focus_event produce matching KbmEvent 
         kind: .Press(.Left),
         x: 12,
         y: 7,
-        mods: ecs.kbm.Modifiers { shift: false, ctrl: false, alt: true, super_key: false },
+        mods: plasma.kbm.Modifiers { shift: false, ctrl: false, alt: true, super_key: false },
     })
 
-    let scroll: Option<ecs.kbm.KbmEvent> = translate_mouse_event(
+    let scroll: Option<plasma.kbm.KbmEvent> = translate_mouse_event(
         MOUSE_KIND_SCROLL_DOWN,
         0u32,
         4,
@@ -155,7 +155,7 @@ test "translate_mouse_event and translate_focus_event produce matching KbmEvent 
         kind: .ScrollDown,
         x: 4,
         y: 9,
-        mods: ecs.kbm.Modifiers.none(),
+        mods: plasma.kbm.Modifiers.none(),
     })
 
     assert translate_mouse_event(42u32, 0u32, 0, 0, 0u32).is_none()

@@ -1,4 +1,4 @@
-namespace ecs.command
+namespace plasma.command
 
 /// Explicit identifier for a component column in structural commands (no type-erased pointers).
 @derive(Copy, Eq, Ord, Hash, Show)
@@ -17,13 +17,13 @@ pub enum Command {
     /// Request spawning a new entity at the next flush boundary.
     Spawn
     /// Request despawning `entity` and stripping all of its components.
-    Despawn(ecs.entity.EntityId)
+    Despawn(plasma.entity.EntityId)
     /// Request attaching a marker/component identified by `component` to `entity`.
-    AddComponent { entity: ecs.entity.EntityId, component: ComponentId }
+    AddComponent { entity: plasma.entity.EntityId, component: ComponentId }
     /// Request removing `component` from `entity`.
-    RemoveComponent { entity: ecs.entity.EntityId, component: ComponentId }
+    RemoveComponent { entity: plasma.entity.EntityId, component: ComponentId }
     /// Request stripping all components from `entity` while keeping the entity alive.
-    ClearEntity(ecs.entity.EntityId)
+    ClearEntity(plasma.entity.EntityId)
 }
 
 /// Contiguous FIFO deferred command buffer drained at explicit flush boundaries.
@@ -59,14 +59,14 @@ pub fn CommandBuffer.defer_spawn(mut buffer: CommandBuffer) {
 }
 
 /// Enqueues a `Command.Despawn(entity)` operation.
-pub fn CommandBuffer.defer_despawn(mut buffer: CommandBuffer, entity: ecs.entity.EntityId) {
+pub fn CommandBuffer.defer_despawn(mut buffer: CommandBuffer, entity: plasma.entity.EntityId) {
     buffer.push(.Despawn(entity))
 }
 
 /// Enqueues a `Command.AddComponent` operation.
 pub fn CommandBuffer.defer_add_component(
     mut buffer: CommandBuffer,
-    entity: ecs.entity.EntityId,
+    entity: plasma.entity.EntityId,
     component: ComponentId,
 ) {
     buffer.push(.AddComponent { entity, component })
@@ -75,14 +75,14 @@ pub fn CommandBuffer.defer_add_component(
 /// Enqueues a `Command.RemoveComponent` operation.
 pub fn CommandBuffer.defer_remove_component(
     mut buffer: CommandBuffer,
-    entity: ecs.entity.EntityId,
+    entity: plasma.entity.EntityId,
     component: ComponentId,
 ) {
     buffer.push(.RemoveComponent { entity, component })
 }
 
 /// Enqueues a `Command.ClearEntity(entity)` operation.
-pub fn CommandBuffer.defer_clear_entity(mut buffer: CommandBuffer, entity: ecs.entity.EntityId) {
+pub fn CommandBuffer.defer_clear_entity(mut buffer: CommandBuffer, entity: plasma.entity.EntityId) {
     buffer.push(.ClearEntity(entity))
 }
 

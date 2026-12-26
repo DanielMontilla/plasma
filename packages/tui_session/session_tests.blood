@@ -1,4 +1,4 @@
-namespace ecs.tui_session
+namespace plasma.tui_session
 
 @derive(Copy, Eq, Show)
 priv enum TestSessionError {

@@ -1,4 +1,4 @@
-namespace ecs.render.grid
+namespace plasma.render.grid
 
 // --- Render Components & Pure Color ---
 
@@ -349,8 +349,8 @@ pub fn FrameBuffer.row_text(fb: FrameBuffer, y: u32) -> str needs {}
 pub fn sys_build_frame_scaled(
     mut fb: FrameBuffer,
     viewport: GridViewport,
-    pos: ecs.storage.SparseSet<GridPos>,
-    glyph: ecs.storage.SparseSet<Glyph>,
+    pos: plasma.storage.SparseSet<GridPos>,
+    glyph: plasma.storage.SparseSet<Glyph>,
 ) needs {}
     requires fb.cells.len() == fb.width.to_u64() * fb.height.to_u64()
     ensures { _ => fb.cells.len() == fb.width.to_u64() * fb.height.to_u64() }
@@ -358,7 +358,7 @@ pub fn sys_build_frame_scaled(
     let cw: i32 = if viewport.cell_width > 0 { viewport.cell_width } else { 1 }
     let ch: i32 = if viewport.cell_height > 0 { viewport.cell_height } else { 1 }
     fb.clear()
-    ecs.storage.query_2(pos, glyph) { _entity, grid_pos, cell_glyph =>
+    plasma.storage.query_2(pos, glyph) { _entity, grid_pos, cell_glyph =>
         let px: i32 = viewport.origin_x + grid_pos.x * cw
         let py: i32 = viewport.origin_y + grid_pos.y * ch
         fb.fill_rect(px, py, cw, ch, cell_glyph)
@@ -369,8 +369,8 @@ pub fn sys_build_frame_scaled(
 /// entities 1:1 into `fb`, clipping out-of-bounds entities.
 pub fn sys_build_frame(
     mut fb: FrameBuffer,
-    pos: ecs.storage.SparseSet<GridPos>,
-    glyph: ecs.storage.SparseSet<Glyph>,
+    pos: plasma.storage.SparseSet<GridPos>,
+    glyph: plasma.storage.SparseSet<Glyph>,
 ) needs {}
     requires fb.cells.len() == fb.width.to_u64() * fb.height.to_u64()
     ensures { _ => fb.cells.len() == fb.width.to_u64() * fb.height.to_u64() }

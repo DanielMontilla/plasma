@@ -1,4 +1,4 @@
-namespace ecs.render.web
+namespace plasma.render.web
 
 // --- Linear-Memory Frame Export ABI Constants (`needs {}`) ---
 
@@ -106,7 +106,7 @@ pub struct WebCell {
     pub flags: u32
 }
 
-/// Pure retained web-frame export buffer synchronizing `ecs.render.grid.FrameBuffer` into flat `WebCell` storage.
+/// Pure retained web-frame export buffer synchronizing `plasma.render.grid.FrameBuffer` into flat `WebCell` storage.
 @derive(Eq)
 pub struct WebFrameSurface {
     priv header: FrameHeader
@@ -278,9 +278,9 @@ pub fn pack_rgba(r: u8, g: u8, b: u8, a: u8) -> u32 needs {} {
     (r.to_u32() << 24) | (g.to_u32() << 16) | (b.to_u32() << 8) | a.to_u32()
 }
 
-/// Maps a target-agnostic `ecs.render.grid.Color` to packed `0xRRGGBBAA`.
+/// Maps a target-agnostic `plasma.render.grid.Color` to packed `0xRRGGBBAA`.
 /// `.Default` packs as `0x0000_0000` (alpha `0`) so the browser host applies its default theme color.
-pub fn color_to_rgba_u32(color: ecs.render.grid.Color) -> u32 needs {} {
+pub fn color_to_rgba_u32(color: plasma.render.grid.Color) -> u32 needs {} {
     match color {
         .Default => 0u32,
         .Black => pack_rgba(24u8, 24u8, 32u8, 255u8),
@@ -303,8 +303,8 @@ pub fn color_to_rgba_u32(color: ecs.render.grid.Color) -> u32 needs {} {
     }
 }
 
-/// Converts a `ecs.render.grid.Glyph` into a flat `@repr(C)` `WebCell`.
-pub fn glyph_to_web_cell(glyph: ecs.render.grid.Glyph) -> WebCell needs {} {
+/// Converts a `plasma.render.grid.Glyph` into a flat `@repr(C)` `WebCell`.
+pub fn glyph_to_web_cell(glyph: plasma.render.grid.Glyph) -> WebCell needs {} {
     let fg_default: u32 = if glyph.fg is .Default { CELL_FLAG_FG_DEFAULT } else { 0u32 }
     let bg_default: u32 = if glyph.bg is .Default { CELL_FLAG_BG_DEFAULT } else { 0u32 }
     WebCell {
@@ -318,7 +318,7 @@ pub fn glyph_to_web_cell(glyph: ecs.render.grid.Glyph) -> WebCell needs {} {
 /// Constructs a `WebFrameSurface` sized for `width x height` cells initialized to blank glyphs.
 pub fn WebFrameSurface.new(width: u32, height: u32) -> WebFrameSurface needs {} {
     let count: u64 = width.to_u64() * height.to_u64()
-    let blank: WebCell = glyph_to_web_cell(ecs.render.grid.Glyph.blank())
+    let blank: WebCell = glyph_to_web_cell(plasma.render.grid.Glyph.blank())
     WebFrameSurface {
         header: FrameHeader {
             magic: WEB_FRAME_MAGIC,
@@ -357,20 +357,20 @@ pub fn WebFrameSurface.total_bytes(surface: WebFrameSurface) -> u64 needs {} {
 /// Packs `fb` into `surface` in row-major order and increments `header.revision`.
 pub fn WebFrameSurface.sync_from_framebuffer(
     mut surface: WebFrameSurface,
-    fb: ecs.render.grid.FrameBuffer,
+    fb: plasma.render.grid.FrameBuffer,
 ) needs {} {
     let w: u32 = fb.width()
     let h: u32 = fb.height()
     let count: u64 = w.to_u64() * h.to_u64()
     if surface.cells.len() != count {
-        let blank: WebCell = glyph_to_web_cell(ecs.render.grid.Glyph.blank())
+        let blank: WebCell = glyph_to_web_cell(plasma.render.grid.Glyph.blank())
         surface.cells = Vec.filled(count, blank)
     }
 
     let idx: u64 = 0
     for row in 0..h.to_u64() {
         for col in 0..w.to_u64() {
-            let cell: ecs.render.grid.Glyph = fb.get(col.to_i32(), row.to_i32()) ?? ecs.render.grid.Glyph.blank()
+            let cell: plasma.render.grid.Glyph = fb.get(col.to_i32(), row.to_i32()) ?? plasma.render.grid.Glyph.blank()
             surface.cells[idx] = glyph_to_web_cell(cell)
             idx += 1
         }
@@ -388,9 +388,9 @@ pub fn WebFrameSurface.sync_from_framebuffer(
 
 // --- Pure Numeric Browser Input Translation (`needs {}`) ---
 
-/// Decodes a browser modifier bitmask (`MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_SUPER`) into `ecs.kbm.Modifiers`.
-pub fn translate_modifiers(mods: u32) -> ecs.kbm.Modifiers needs {} {
-    ecs.kbm.Modifiers {
+/// Decodes a browser modifier bitmask (`MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_SUPER`) into `plasma.kbm.Modifiers`.
+pub fn translate_modifiers(mods: u32) -> plasma.kbm.Modifiers needs {} {
+    plasma.kbm.Modifiers {
         shift: (mods & MOD_SHIFT) != 0,
         ctrl: (mods & MOD_CTRL) != 0,
         alt: (mods & MOD_ALT) != 0,
@@ -398,7 +398,7 @@ pub fn translate_modifiers(mods: u32) -> ecs.kbm.Modifiers needs {} {
     }
 }
 
-priv fn translate_key_phase(phase: u32) -> Option<ecs.kbm.KeyPhase> needs {} {
+priv fn translate_key_phase(phase: u32) -> Option<plasma.kbm.KeyPhase> needs {} {
     if phase == KEY_PHASE_RELEASE {
         .Some(.Release)
     } else if phase == KEY_PHASE_PRESS {
@@ -410,7 +410,7 @@ priv fn translate_key_phase(phase: u32) -> Option<ecs.kbm.KeyPhase> needs {} {
     }
 }
 
-priv fn translate_mouse_button(button: u32) -> ecs.kbm.MouseButton needs {} {
+priv fn translate_mouse_button(button: u32) -> plasma.kbm.MouseButton needs {} {
     if button == MOUSE_BUTTON_LEFT {
         .Left
     } else if button == MOUSE_BUTTON_MIDDLE {
@@ -422,20 +422,20 @@ priv fn translate_mouse_button(button: u32) -> ecs.kbm.MouseButton needs {} {
     }
 }
 
-/// Translates numeric browser keyboard input `(key_code, phase, mods)` into `ecs.kbm.KbmEvent`.
+/// Translates numeric browser keyboard input `(key_code, phase, mods)` into `plasma.kbm.KbmEvent`.
 /// Accepts special key constants (`KEY_*`), ASCII control codes (`0x08`, `0x09`, `0x0D`, `0x1B`, `0x7F`),
 /// and printable Unicode scalar values (`>= 0x20`). Returns `.None` for unknown codes or phases.
-pub fn translate_key_event(key_code: u32, phase: u32, mods: u32) -> Option<ecs.kbm.KbmEvent> needs {} {
+pub fn translate_key_event(key_code: u32, phase: u32, mods: u32) -> Option<plasma.kbm.KbmEvent> needs {} {
     let .Some(mapped_phase) = translate_key_phase(phase) else {
         return .None
     }
-    let mapped_mods: ecs.kbm.Modifiers = translate_modifiers(mods)
+    let mapped_mods: plasma.kbm.Modifiers = translate_modifiers(mods)
 
     if mapped_mods.ctrl && (key_code == 'c' || key_code == 'C') {
         return .Some(.Key { key: .CtrlC, phase: mapped_phase, mods: mapped_mods })
     }
 
-    let mapped_key: Option<ecs.kbm.KeyCode> = if key_code == KEY_ARROW_UP {
+    let mapped_key: Option<plasma.kbm.KeyCode> = if key_code == KEY_ARROW_UP {
         .Some(.ArrowUp)
     } else if key_code == KEY_ARROW_DOWN {
         .Some(.ArrowDown)
@@ -468,7 +468,7 @@ pub fn translate_key_event(key_code: u32, phase: u32, mods: u32) -> Option<ecs.k
     } else if key_code == ' ' {
         .Some(.Space)
     } else if key_code >= 0x20 && key_code <= 0x10_FFFF {
-        match ecs.kbm.normalize_key_scalar(key_code) {
+        match plasma.kbm.normalize_key_scalar(key_code) {
             .Some(ch) => .Some(.Char(ch)),
             .None => .None,
         }
@@ -483,16 +483,16 @@ pub fn translate_key_event(key_code: u32, phase: u32, mods: u32) -> Option<ecs.k
     }
 }
 
-/// Translates numeric browser pointer/wheel input `(kind, button, mouse_x, mouse_y, mods)` into `ecs.kbm.KbmEvent`.
+/// Translates numeric browser pointer/wheel input `(kind, button, mouse_x, mouse_y, mods)` into `plasma.kbm.KbmEvent`.
 pub fn translate_mouse_event(
     kind: u32,
     button: u32,
     mouse_x: i32,
     mouse_y: i32,
     mods: u32,
-) -> Option<ecs.kbm.KbmEvent> needs {} {
-    let mapped_mods: ecs.kbm.Modifiers = translate_modifiers(mods)
-    let mapped_kind: Option<ecs.kbm.MouseEventKind> = if kind == MOUSE_KIND_MOVE {
+) -> Option<plasma.kbm.KbmEvent> needs {} {
+    let mapped_mods: plasma.kbm.Modifiers = translate_modifiers(mods)
+    let mapped_kind: Option<plasma.kbm.MouseEventKind> = if kind == MOUSE_KIND_MOVE {
         .Some(.Move)
     } else if kind == MOUSE_KIND_PRESS {
         .Some(.Press(translate_mouse_button(button)))
@@ -519,7 +519,7 @@ pub fn translate_mouse_event(
     }
 }
 
-/// Translates browser focus gain/loss into `ecs.kbm.KbmEvent`.
-pub fn translate_focus_event(gained: bool) -> ecs.kbm.KbmEvent needs {} {
+/// Translates browser focus gain/loss into `plasma.kbm.KbmEvent`.
+pub fn translate_focus_event(gained: bool) -> plasma.kbm.KbmEvent needs {} {
     if gained { .FocusGained } else { .FocusLost }
 }

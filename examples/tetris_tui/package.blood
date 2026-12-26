@@ -1,13 +1,13 @@
-/// `examples.tetris_tui`: playable Tetris clone built on `examples.tetris_core` and `ecs.render.tui`.
+/// `examples.tetris_tui`: playable Tetris clone built on `examples.tetris_core` and `plasma.render.tui`.
 Package {
     name: "examples.tetris_tui"
     entry: "examples.tetris_tui.main"
     caps: [.Env, .Stdio]
     ffi: Ffi {}
     deps: [
-        Dep { name: "ecs.schedule" }
-        Dep { name: "ecs.render.grid" }
-        Dep { name: "ecs.render.tui", caps: [.Env], allow_ffi: true }
+        Dep { name: "plasma.schedule" }
+        Dep { name: "plasma.render.grid" }
+        Dep { name: "plasma.render.tui", caps: [.Env], allow_ffi: true }
         Dep { name: "examples.tetris_core" }
     ]
 }

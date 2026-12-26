@@ -1,9 +1,9 @@
-/// `ecs.storage`: typed sparse-set component columns and multi-component queries.
+/// `plasma.storage`: typed sparse-set component columns and multi-component queries.
 Package {
-    name: "ecs.storage"
+    name: "plasma.storage"
     caps: []
     deps: [
-        Dep { name: "ecs.entity" }
+        Dep { name: "plasma.entity" }
     ]
     test_deps: [
         Dep { name: "verify", source: .Blood }

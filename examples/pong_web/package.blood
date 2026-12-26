@@ -1,4 +1,4 @@
-/// `examples.pong_web`: standalone browser WASM32 Pong game built on Plasma ECS and `ecs.render.web.WebCanvasSurface`.
+/// `examples.pong_web`: standalone browser WASM32 Pong game built on Plasma ECS and `plasma.render.web.WebCanvasSurface`.
 Package {
     name: "examples.pong_web"
     caps: []
@@ -6,10 +6,10 @@ Package {
         symbols: ["pong_*", "blood_alloc", "blood_free"]
     }
     deps: [
-        Dep { name: "ecs.entity" }
-        Dep { name: "ecs.storage" }
-        Dep { name: "ecs.schedule" }
-        Dep { name: "ecs.kbm" }
-        Dep { name: "ecs.render.web" }
+        Dep { name: "plasma.entity" }
+        Dep { name: "plasma.storage" }
+        Dep { name: "plasma.schedule" }
+        Dep { name: "plasma.kbm" }
+        Dep { name: "plasma.render.web" }
     ]
 }

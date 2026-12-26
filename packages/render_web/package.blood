@@ -1,9 +1,9 @@
-/// `ecs.render.web`: pure browser render export layout and numeric input translation over `ecs.render.grid` and `ecs.kbm`.
+/// `plasma.render.web`: pure browser render export layout and numeric input translation over `plasma.render.grid` and `plasma.kbm`.
 Package {
-    name: "ecs.render.web"
+    name: "plasma.render.web"
     caps: []
     deps: [
-        Dep { name: "ecs.render.grid" }
-        Dep { name: "ecs.kbm" }
+        Dep { name: "plasma.render.grid" }
+        Dep { name: "plasma.kbm" }
     ]
 }

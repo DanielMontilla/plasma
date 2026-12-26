@@ -2,8 +2,8 @@ namespace examples.tetris_web
 
 test "WebSession initializes, steps gravity, handles browser key events, and resizes cleanly" {
     let s: WebSession = WebSession.new(80u32, 24u32, 1337u64)
-    let hdr0: ecs.render.web.FrameHeader = s.surface.header()
-    assert hdr0.magic == ecs.render.web.WEB_FRAME_MAGIC
+    let hdr0: plasma.render.web.FrameHeader = s.surface.header()
+    assert hdr0.magic == plasma.render.web.WEB_FRAME_MAGIC
     assert hdr0.width == 80u32
     assert hdr0.height == 24u32
     assert hdr0.cell_count == 1920u32
@@ -15,15 +15,15 @@ test "WebSession initializes, steps gravity, handles browser key events, and res
 
     // Pushing a browser HardDrop (Space) key updates score, locks piece, and bumps revision.
     let score_before: u64 = s.world.game.score
-    assert s.push_key(' ', ecs.render.web.KEY_PHASE_PRESS, 0u32)
+    assert s.push_key(' ', plasma.render.web.KEY_PHASE_PRESS, 0u32)
     assert s.step(1_000_000_000u64 + examples.tetris_core.TICK_INTERVAL_NS)
     assert s.world.game.score > score_before
     assert s.world.locked_blocks.len() == 4
     assert s.surface.header().revision == 2u32
 
-    // Arrow key movement translates through ecs.render.web into TetrisWorld.
+    // Arrow key movement translates through plasma.render.web into TetrisWorld.
     let x_before: i32 = s.world.game.active_x
-    assert s.push_key(ecs.render.web.KEY_ARROW_LEFT, ecs.render.web.KEY_PHASE_PRESS, 0u32)
+    assert s.push_key(plasma.render.web.KEY_ARROW_LEFT, plasma.render.web.KEY_PHASE_PRESS, 0u32)
     assert s.step(1_000_000_000u64 + examples.tetris_core.TICK_INTERVAL_NS * 2u64)
     assert s.world.game.active_x == x_before - 1
 

@@ -1,4 +1,4 @@
-namespace ecs.sim
+namespace plasma.sim
 
 /// 2D world-space position component.
 @derive(Copy, Eq, Show)
@@ -24,31 +24,31 @@ pub struct Health {
 /// Explicit simulation world holding disjoint entity, component, and command storages.
 @derive(Eq)
 pub struct SimWorld {
-    pub entities: ecs.entity.EntityAllocator
-    pub positions: ecs.storage.SparseSet<Position>
-    pub velocities: ecs.storage.SparseSet<Velocity>
-    pub healths: ecs.storage.SparseSet<Health>
-    pub commands: ecs.command.CommandBuffer
+    pub entities: plasma.entity.EntityAllocator
+    pub positions: plasma.storage.SparseSet<Position>
+    pub velocities: plasma.storage.SparseSet<Velocity>
+    pub healths: plasma.storage.SparseSet<Health>
+    pub commands: plasma.command.CommandBuffer
 }
 
 /// Constructs an empty `SimWorld`.
 pub fn SimWorld.new() -> SimWorld needs {} {
     SimWorld {
-        entities: ecs.entity.EntityAllocator.new(),
-        positions: ecs.storage.SparseSet.new(),
-        velocities: ecs.storage.SparseSet.new(),
-        healths: ecs.storage.SparseSet.new(),
-        commands: ecs.command.CommandBuffer.new(),
+        entities: plasma.entity.EntityAllocator.new(),
+        positions: plasma.storage.SparseSet.new(),
+        velocities: plasma.storage.SparseSet.new(),
+        healths: plasma.storage.SparseSet.new(),
+        commands: plasma.command.CommandBuffer.new(),
     }
 }
 
 /// Pure movement integration system operating only on `(mut Position, Velocity)`.
 pub fn sys_integrate_movement(
-    mut positions: ecs.storage.SparseSet<Position>,
-    velocities: ecs.storage.SparseSet<Velocity>,
+    mut positions: plasma.storage.SparseSet<Position>,
+    velocities: plasma.storage.SparseSet<Velocity>,
     delta_seconds: f64,
 ) needs {} {
-    ecs.storage.query_2_mut_a(mut positions, velocities) { _entity, mut position, velocity =>
+    plasma.storage.query_2_mut_a(mut positions, velocities) { _entity, mut position, velocity =>
         position.x += velocity.dx * delta_seconds
         position.y += velocity.dy * delta_seconds
     }
@@ -59,11 +59,11 @@ pub fn sys_integrate_movement(
 /// Subtracts `damage` from each entity's `Health.current` and enqueues a deferred
 /// `Command.Despawn(entity)` whenever `current <= 0`.
 pub fn sys_apply_damage_and_mark_dead(
-    mut healths: ecs.storage.SparseSet<Health>,
-    mut commands: ecs.command.CommandBuffer,
+    mut healths: plasma.storage.SparseSet<Health>,
+    mut commands: plasma.command.CommandBuffer,
     damage: i32,
 ) needs {} {
-    ecs.storage.query_1_mut(mut healths) { entity, mut health =>
+    plasma.storage.query_1_mut(mut healths) { entity, mut health =>
         health.current -= damage
         if health.current <= 0 {
             commands.defer_despawn(entity)
@@ -74,11 +74,11 @@ pub fn sys_apply_damage_and_mark_dead(
 /// Flush-phase system applying deferred structural commands across all disjoint storages
 /// in strict FIFO order.
 pub fn sys_flush_despawns(
-    mut entities: ecs.entity.EntityAllocator,
-    mut positions: ecs.storage.SparseSet<Position>,
-    mut velocities: ecs.storage.SparseSet<Velocity>,
-    mut healths: ecs.storage.SparseSet<Health>,
-    mut commands: ecs.command.CommandBuffer,
+    mut entities: plasma.entity.EntityAllocator,
+    mut positions: plasma.storage.SparseSet<Position>,
+    mut velocities: plasma.storage.SparseSet<Velocity>,
+    mut healths: plasma.storage.SparseSet<Health>,
+    mut commands: plasma.command.CommandBuffer,
 ) needs {} {
     commands.drain { command =>
         match command {
@@ -109,16 +109,16 @@ pub fn sys_flush_despawns(
     }
 }
 
-/// Executes `ticks` fixed-timestep ticks of the headless simulation through `ecs.schedule`.
+/// Executes `ticks` fixed-timestep ticks of the headless simulation through `plasma.schedule`.
 pub fn run_sim_ticks(
     mut world: SimWorld,
-    mut tick_state: ecs.schedule.TickState,
+    mut tick_state: plasma.schedule.TickState,
     ticks: u64,
     damage_per_tick: i32,
 ) needs {}
     requires tick_state.fixed_delta_seconds > 0.0
 {
-    ecs.schedule.run_ticks(mut tick_state, ticks) { phase, current_tick =>
+    plasma.schedule.run_ticks(mut tick_state, ticks) { phase, current_tick =>
         match phase {
             .Input => {},
             .Update => {
@@ -144,14 +144,14 @@ pub fn run_sim_ticks(
 /// Returns the exact number of ticks executed.
 pub fn run_sim_until_no_mortal_entities(
     mut world: SimWorld,
-    mut tick_state: ecs.schedule.TickState,
+    mut tick_state: plasma.schedule.TickState,
     max_ticks: u64,
     damage_per_tick: i32,
 ) -> u64 needs {}
     requires tick_state.fixed_delta_seconds > 0.0
     ensures { executed_ticks => executed_ticks <= max_ticks }
 {
-    ecs.schedule.run_controlled(mut tick_state, max_ticks) { phase, current_tick =>
+    plasma.schedule.run_controlled(mut tick_state, max_ticks) { phase, current_tick =>
         match phase {
             .Input => .Continue,
             .Update => {

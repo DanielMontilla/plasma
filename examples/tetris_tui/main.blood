@@ -12,12 +12,12 @@ pub fn main() -> u8 {
         terminal.HostSys,
         terminal.TermWakeCtlSys,
     } {
-        let presenter: ecs.render.tui.TuiPresenter = ecs.render.tui.TuiPresenter.open(
+        let presenter: plasma.render.tui.TuiPresenter = plasma.render.tui.TuiPresenter.open(
             80u16,
             24u16,
             "",
         )
-        defer { let _ = ecs.render.tui.TuiPresenter.close(move presenter) }
+        defer { let _ = plasma.render.tui.TuiPresenter.close(move presenter) }
 
         if !presenter.is_tty() {
             std.sys.Stdio.eprintln("examples.tetris_tui requires an interactive terminal (TTY).")
@@ -30,17 +30,17 @@ pub fn main() -> u8 {
             start_ns,
             examples.tetris_core.BASE_GRAVITY_TICKS,
         )
-        let tick_state: ecs.schedule.TickState = ecs.schedule.TickState.new(
+        let tick_state: plasma.schedule.TickState = plasma.schedule.TickState.new(
             examples.tetris_core.FIXED_DELTA_SECONDS,
         )
-        let accumulator: ecs.schedule.FixedStepAccumulator = ecs.schedule.FixedStepAccumulator.new(start_ns, 4)
-        let fb: ecs.render.grid.FrameBuffer = ecs.render.grid.FrameBuffer.new(
+        let accumulator: plasma.schedule.FixedStepAccumulator = plasma.schedule.FixedStepAccumulator.new(start_ns, 4)
+        let fb: plasma.render.grid.FrameBuffer = plasma.render.grid.FrameBuffer.new(
             init_cols.to_u32(),
             init_rows.to_u32(),
         )
         examples.tetris_core.sync_terminal_pause(mut world, fb.width(), fb.height())
 
-        let raw_inputs: Vec<ecs.render.tui.InputEvent> = Vec.with_capacity(32)
+        let raw_inputs: Vec<plasma.render.tui.InputEvent> = Vec.with_capacity(32)
         let actions: Vec<examples.tetris_core.TetrisAction> = Vec.with_capacity(32)
 
         // Present initial full-screen frame before waiting for input.
@@ -77,7 +77,7 @@ pub fn main() -> u8 {
 
             let now_ns: u64 = presenter.now_ns()
             let consumed_actions: bool = false
-            let ticks: u64 = ecs.schedule.step_fixed_updates(
+            let ticks: u64 = plasma.schedule.step_fixed_updates(
                 mut accumulator,
                 mut tick_state,
                 now_ns,

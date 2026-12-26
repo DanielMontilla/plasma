@@ -1,4 +1,4 @@
-/// `examples.render_2d_web`: standalone browser WASM32 2D ECS scene built on `ecs.render_2d` and `ecs.kbm`.
+/// `examples.render_2d_web`: standalone browser WASM32 2D ECS scene built on `plasma.render_2d` and `plasma.kbm`.
 Package {
     name: "examples.render_2d_web"
     caps: []
@@ -6,11 +6,11 @@ Package {
         symbols: ["render2d_*", "blood_alloc", "blood_free"]
     }
     deps: [
-        Dep { name: "ecs.entity" }
-        Dep { name: "ecs.storage" }
-        Dep { name: "ecs.schedule" }
-        Dep { name: "ecs.kbm" }
-        Dep { name: "ecs.render_2d" }
-        Dep { name: "ecs.render.web" }
+        Dep { name: "plasma.entity" }
+        Dep { name: "plasma.storage" }
+        Dep { name: "plasma.schedule" }
+        Dep { name: "plasma.kbm" }
+        Dep { name: "plasma.render_2d" }
+        Dep { name: "plasma.render.web" }
     ]
 }

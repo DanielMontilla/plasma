@@ -1,4 +1,4 @@
-namespace ecs.kbm
+namespace plasma.kbm
 
 test "KbmState tracks held, just_pressed, just_released, and clears edges per tick" {
     let kbm: KbmState = KbmState.new(true)

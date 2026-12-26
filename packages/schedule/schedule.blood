@@ -1,4 +1,4 @@
-namespace ecs.schedule
+namespace plasma.schedule
 
 /// Explicit ordered pipeline phases modeled after Flecs's built-in phase pipeline,
 /// kept flat and static with no hidden dependency graph.

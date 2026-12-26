@@ -57,7 +57,7 @@ pub struct LockedBlock {
     pub board_y: i32
 }
 
-/// High-level player input intent mapped directly from discrete `ecs.kbm.KbmEvent` presses.
+/// High-level player input intent mapped directly from discrete `plasma.kbm.KbmEvent` presses.
 @derive(Copy, Eq, Hash, Show)
 pub enum TetrisAction {
     MoveLeft
@@ -95,19 +95,19 @@ pub struct GameState {
 /// Explicit Tetris ECS world holding disjoint entity, component, command, and game state.
 @derive(Eq)
 pub struct TetrisWorld {
-    pub entities: ecs.entity.EntityAllocator
-    pub positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>
-    pub glyphs: ecs.storage.SparseSet<ecs.render.grid.Glyph>
-    pub active_pieces: ecs.storage.SparseSet<ActivePiece>
-    pub locked_blocks: ecs.storage.SparseSet<LockedBlock>
-    pub commands: ecs.command.CommandBuffer
+    pub entities: plasma.entity.EntityAllocator
+    pub positions: plasma.storage.SparseSet<plasma.render.grid.GridPos>
+    pub glyphs: plasma.storage.SparseSet<plasma.render.grid.Glyph>
+    pub active_pieces: plasma.storage.SparseSet<ActivePiece>
+    pub locked_blocks: plasma.storage.SparseSet<LockedBlock>
+    pub commands: plasma.command.CommandBuffer
     pub game: GameState
 }
 
 // --- Pure Tetromino Geometry & Color Tables (`needs {}`) ---
 
 /// Returns the color for tetromino `kind`.
-pub fn tetromino_color(kind: TetrominoKind) -> ecs.render.grid.Color needs {} {
+pub fn tetromino_color(kind: TetrominoKind) -> plasma.render.grid.Color needs {} {
     match kind {
         .I => .BrightCyan,
         .O => .BrightYellow,
@@ -120,8 +120,8 @@ pub fn tetromino_color(kind: TetrominoKind) -> ecs.render.grid.Color needs {} {
 }
 
 /// Returns the glyph used to render a block of tetromino `kind`.
-pub fn tetromino_glyph(kind: TetrominoKind) -> ecs.render.grid.Glyph needs {} {
-    ecs.render.grid.Glyph.new(std.text.Char('█'), tetromino_color(kind), .Default)
+pub fn tetromino_glyph(kind: TetrominoKind) -> plasma.render.grid.Glyph needs {} {
+    plasma.render.grid.Glyph.new(std.text.Char('█'), tetromino_color(kind), .Default)
 }
 
 /// Returns the 4 local cell offsets for `(kind, rotation % 4)` in standard SRS orientations.
@@ -174,8 +174,8 @@ pub fn tetromino_cells(kind: TetrominoKind, rotation: u8) -> [CellOffset; 4] nee
 }
 
 /// Converts board-local `(bx, by)` into logical `GridPos` coordinates.
-pub fn board_to_grid_pos(bx: i32, by: i32) -> ecs.render.grid.GridPos needs {} {
-    ecs.render.grid.GridPos.new(bx, by)
+pub fn board_to_grid_pos(bx: i32, by: i32) -> plasma.render.grid.GridPos needs {} {
+    plasma.render.grid.GridPos.new(bx, by)
 }
 
 // --- Centered Full-Screen Layout Geometry (`needs {}`) ---
@@ -361,7 +361,7 @@ pub fn line_clear_points(cleared: u64, level: u32) -> u64 needs {} {
 pub fn is_cell_occupied(
     bx: i32,
     by: i32,
-    locked_blocks: ecs.storage.SparseSet<LockedBlock>,
+    locked_blocks: plasma.storage.SparseSet<LockedBlock>,
 ) -> bool needs {} {
     let slice: [LockedBlock] = locked_blocks.as_slice()
     let count: u64 = slice.len()
@@ -381,7 +381,7 @@ pub fn can_place_piece(
     origin_x: i32,
     origin_y: i32,
     rotation: u8,
-    locked_blocks: ecs.storage.SparseSet<LockedBlock>,
+    locked_blocks: plasma.storage.SparseSet<LockedBlock>,
 ) -> bool needs {} {
     let offsets: [CellOffset; 4] = tetromino_cells(kind, rotation)
     for i in 0..4 {
@@ -400,11 +400,11 @@ pub fn can_place_piece(
 /// Synchronizes the `GridPos` of all active piece entities from `game`'s active piece coordinates.
 pub fn sync_active_piece_positions(
     game: GameState,
-    mut positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>,
-    active_pieces: ecs.storage.SparseSet<ActivePiece>,
+    mut positions: plasma.storage.SparseSet<plasma.render.grid.GridPos>,
+    active_pieces: plasma.storage.SparseSet<ActivePiece>,
 ) needs {} {
     let offsets: [CellOffset; 4] = tetromino_cells(game.active_kind, game.active_rotation)
-    ecs.storage.query_2_mut_a(mut positions, active_pieces) { _entity, mut pos, active =>
+    plasma.storage.query_2_mut_a(mut positions, active_pieces) { _entity, mut pos, active =>
         let idx: u64 = (active.cell_index % 4).to_u64()
         let bx: i32 = game.active_x + offsets[idx].dx
         let by: i32 = game.active_y + offsets[idx].dy
@@ -420,11 +420,11 @@ pub fn spawn_piece_explicit(
     origin_x: i32,
     origin_y: i32,
     rotation: u8,
-    mut entities: ecs.entity.EntityAllocator,
-    mut positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>,
-    mut glyphs: ecs.storage.SparseSet<ecs.render.grid.Glyph>,
-    mut active_pieces: ecs.storage.SparseSet<ActivePiece>,
-    locked_blocks: ecs.storage.SparseSet<LockedBlock>,
+    mut entities: plasma.entity.EntityAllocator,
+    mut positions: plasma.storage.SparseSet<plasma.render.grid.GridPos>,
+    mut glyphs: plasma.storage.SparseSet<plasma.render.grid.Glyph>,
+    mut active_pieces: plasma.storage.SparseSet<ActivePiece>,
+    locked_blocks: plasma.storage.SparseSet<LockedBlock>,
 ) -> bool needs {} {
     if !can_place_piece(kind, origin_x, origin_y, rotation, locked_blocks) {
         game.game_over = true
@@ -434,7 +434,7 @@ pub fn spawn_piece_explicit(
     }
 
     let offsets: [CellOffset; 4] = tetromino_cells(kind, rotation)
-    let glyph: ecs.render.grid.Glyph = tetromino_glyph(kind)
+    let glyph: plasma.render.grid.Glyph = tetromino_glyph(kind)
     for i in 0..4 {
         let bx: i32 = origin_x + offsets[i].dx
         let by: i32 = origin_y + offsets[i].dy
@@ -466,13 +466,13 @@ pub fn spawn_piece_explicit(
 
 // --- Pure Input Translation & Simulation Systems (`needs {}`) ---
 
-/// Maps a discrete `ecs.kbm.KbmEvent` to a `TetrisAction`, ignoring releases.
+/// Maps a discrete `plasma.kbm.KbmEvent` to a `TetrisAction`, ignoring releases.
 /// - Move Left/Right: `a`/`d` or `Left`/`Right` (`Press` or `Repeat`)
 /// - Soft Drop: `s` or `Down` (`Press` or `Repeat`)
 /// - Rotate: `r` or `Up` (`Press` only)
 /// - Hard Drop (slam): `Space` (`Press` only)
 /// - Quit: `q`, `Esc`, or `Ctrl+C` (`Press` only)
-pub fn map_kbm_event_to_action(event: ecs.kbm.KbmEvent) -> Option<TetrisAction> needs {} {
+pub fn map_kbm_event_to_action(event: plasma.kbm.KbmEvent) -> Option<TetrisAction> needs {} {
     match event {
         .Key { key, phase, .. } => {
             if phase is .Release {
@@ -513,9 +513,9 @@ pub fn map_kbm_event_to_action(event: ecs.kbm.KbmEvent) -> Option<TetrisAction> 
 /// Input-phase system: applies queued player actions directly against `(GameState, GridPos, ActivePiece, LockedBlock)`.
 pub fn sys_apply_input(
     mut game: GameState,
-    mut positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>,
-    active_pieces: ecs.storage.SparseSet<ActivePiece>,
-    locked_blocks: ecs.storage.SparseSet<LockedBlock>,
+    mut positions: plasma.storage.SparseSet<plasma.render.grid.GridPos>,
+    active_pieces: plasma.storage.SparseSet<ActivePiece>,
+    locked_blocks: plasma.storage.SparseSet<LockedBlock>,
     actions: [TetrisAction],
 ) needs {} {
     let changed: bool = false
@@ -589,9 +589,9 @@ pub fn sys_apply_input(
 /// Update-phase system: advances the fixed gravity timer and drops the active piece or marks it for locking.
 pub fn sys_gravity_tick(
     mut game: GameState,
-    mut positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>,
-    active_pieces: ecs.storage.SparseSet<ActivePiece>,
-    locked_blocks: ecs.storage.SparseSet<LockedBlock>,
+    mut positions: plasma.storage.SparseSet<plasma.render.grid.GridPos>,
+    active_pieces: plasma.storage.SparseSet<ActivePiece>,
+    locked_blocks: plasma.storage.SparseSet<LockedBlock>,
 ) needs {} {
     if game.paused_too_small || game.game_over || !game.has_active || game.pending_lock {
         return
@@ -613,20 +613,20 @@ pub fn sys_gravity_tick(
 /// PostUpdate-phase system: locks active piece entities into `LockedBlock` components upon landing.
 pub fn sys_lock_active_piece(
     mut game: GameState,
-    positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>,
-    mut active_pieces: ecs.storage.SparseSet<ActivePiece>,
-    mut locked_blocks: ecs.storage.SparseSet<LockedBlock>,
+    positions: plasma.storage.SparseSet<plasma.render.grid.GridPos>,
+    mut active_pieces: plasma.storage.SparseSet<ActivePiece>,
+    mut locked_blocks: plasma.storage.SparseSet<LockedBlock>,
 ) needs {} {
     if game.paused_too_small || !game.pending_lock || !game.has_active {
         return
     }
-    let to_lock: Vec<ecs.entity.EntityId> = Vec.with_capacity(4)
-    let active_entities: [ecs.entity.EntityId] = active_pieces.entities()
+    let to_lock: Vec<plasma.entity.EntityId> = Vec.with_capacity(4)
+    let active_entities: [plasma.entity.EntityId] = active_pieces.entities()
     for i in 0..active_entities.len() {
         to_lock.push(active_entities[i])
     }
     for i in 0..to_lock.len() {
-        let entity: ecs.entity.EntityId = to_lock[i]
+        let entity: plasma.entity.EntityId = to_lock[i]
         let _ = active_pieces.delete(entity)
         if positions.get_view(entity) is .Some(pos) {
             locked_blocks.insert(entity, LockedBlock { board_x: pos.x, board_y: pos.y })
@@ -641,9 +641,9 @@ pub fn sys_lock_active_piece(
 /// entities, shifts surviving blocks above down, and updates score, lines, and level.
 pub fn sys_clear_full_lines(
     mut game: GameState,
-    mut positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>,
-    mut locked_blocks: ecs.storage.SparseSet<LockedBlock>,
-    mut commands: ecs.command.CommandBuffer,
+    mut positions: plasma.storage.SparseSet<plasma.render.grid.GridPos>,
+    mut locked_blocks: plasma.storage.SparseSet<LockedBlock>,
+    mut commands: plasma.command.CommandBuffer,
 ) needs {} {
     if game.paused_too_small {
         return
@@ -670,7 +670,7 @@ pub fn sys_clear_full_lines(
         return
     }
 
-    ecs.storage.query_2_mut(mut locked_blocks, mut positions) { entity, mut blk, mut pos =>
+    plasma.storage.query_2_mut(mut locked_blocks, mut positions) { entity, mut blk, mut pos =>
         if blk.board_y >= 0 && blk.board_y < BOARD_HEIGHT && full_rows[blk.board_y.to_u64()] {
             commands.defer_despawn(entity)
         } else if blk.board_y >= 0 && blk.board_y < BOARD_HEIGHT {
@@ -698,12 +698,12 @@ pub fn sys_clear_full_lines(
 /// the next tetromino from the 7-bag when `game.pending_spawn` is set.
 pub fn sys_flush_and_spawn(
     mut game: GameState,
-    mut entities: ecs.entity.EntityAllocator,
-    mut positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>,
-    mut glyphs: ecs.storage.SparseSet<ecs.render.grid.Glyph>,
-    mut active_pieces: ecs.storage.SparseSet<ActivePiece>,
-    mut locked_blocks: ecs.storage.SparseSet<LockedBlock>,
-    mut commands: ecs.command.CommandBuffer,
+    mut entities: plasma.entity.EntityAllocator,
+    mut positions: plasma.storage.SparseSet<plasma.render.grid.GridPos>,
+    mut glyphs: plasma.storage.SparseSet<plasma.render.grid.Glyph>,
+    mut active_pieces: plasma.storage.SparseSet<ActivePiece>,
+    mut locked_blocks: plasma.storage.SparseSet<LockedBlock>,
+    mut commands: plasma.command.CommandBuffer,
 ) needs {} {
     if game.paused_too_small {
         return
@@ -758,12 +758,12 @@ pub fn TetrisWorld.new(seed: u64, gravity_interval_ticks: u32) -> TetrisWorld ne
     requires gravity_interval_ticks > 0
 {
     let world: TetrisWorld = TetrisWorld {
-        entities: ecs.entity.EntityAllocator.new(),
-        positions: ecs.storage.SparseSet.with_capacity(256),
-        glyphs: ecs.storage.SparseSet.with_capacity(256),
-        active_pieces: ecs.storage.SparseSet.with_capacity(8),
-        locked_blocks: ecs.storage.SparseSet.with_capacity(256),
-        commands: ecs.command.CommandBuffer.with_capacity(64),
+        entities: plasma.entity.EntityAllocator.new(),
+        positions: plasma.storage.SparseSet.with_capacity(256),
+        glyphs: plasma.storage.SparseSet.with_capacity(256),
+        active_pieces: plasma.storage.SparseSet.with_capacity(8),
+        locked_blocks: plasma.storage.SparseSet.with_capacity(256),
+        commands: plasma.command.CommandBuffer.with_capacity(64),
         game: GameState.new(seed, gravity_interval_ticks),
     }
     sys_flush_and_spawn(
@@ -783,10 +783,10 @@ pub fn sync_terminal_pause(mut world: TetrisWorld, frame_width: u32, frame_heigh
     world.game.paused_too_small = !is_terminal_large_enough(frame_width, frame_height)
 }
 
-/// Runs one deterministic ECS phase of a Tetris tick (used with `ecs.schedule`).
+/// Runs one deterministic ECS phase of a Tetris tick (used with `plasma.schedule`).
 pub fn step_tetris_phase(
     mut world: TetrisWorld,
-    phase: ecs.schedule.Phase,
+    phase: plasma.schedule.Phase,
     actions: [TetrisAction],
 ) needs {} {
     match phase {
@@ -838,10 +838,10 @@ pub fn step_tetris_phase(
 // --- Pure Minimalist Centered Frame Composition (`needs {}`) ---
 
 priv fn draw_centered_text(
-    mut fb: ecs.render.grid.FrameBuffer,
+    mut fb: plasma.render.grid.FrameBuffer,
     y: i32,
     text: str,
-    fg: ecs.render.grid.Color,
+    fg: plasma.render.grid.Color,
 ) needs {} {
     let fw: i32 = fb.width().to_i32()
     let len: i32 = text.len().to_i32()
@@ -852,10 +852,10 @@ priv fn draw_centered_text(
 /// Composes the centered, uncluttered Tetris playfield and touching side HUD into `fb`,
 /// or a minimal centered pause notice when the terminal is too small.
 pub fn render_tetris_frame(
-    mut fb: ecs.render.grid.FrameBuffer,
+    mut fb: plasma.render.grid.FrameBuffer,
     game: GameState,
-    positions: ecs.storage.SparseSet<ecs.render.grid.GridPos>,
-    glyphs: ecs.storage.SparseSet<ecs.render.grid.Glyph>,
+    positions: plasma.storage.SparseSet<plasma.render.grid.GridPos>,
+    glyphs: plasma.storage.SparseSet<plasma.render.grid.Glyph>,
 ) needs {} {
     let layout: BoardLayout = compute_board_layout(fb.width(), fb.height())
 
@@ -867,43 +867,43 @@ pub fn render_tetris_frame(
         return
     }
 
-    let viewport: ecs.render.grid.GridViewport = ecs.render.grid.GridViewport.new(
+    let viewport: plasma.render.grid.GridViewport = plasma.render.grid.GridViewport.new(
         layout.board_x,
         layout.board_y,
         layout.cell_w,
         layout.cell_h,
     )
-    ecs.render.grid.sys_build_frame_scaled(mut fb, viewport, positions, glyphs)
+    plasma.render.grid.sys_build_frame_scaled(mut fb, viewport, positions, glyphs)
 
     // Subtle grid dots on empty cells.
-    let dot: ecs.render.grid.Glyph = ecs.render.grid.Glyph.new(std.text.Char('·'), .BrightBlack, .Default)
+    let dot: plasma.render.grid.Glyph = plasma.render.grid.Glyph.new(std.text.Char('·'), .BrightBlack, .Default)
     for by in 0..BOARD_HEIGHT {
         for bx in 0..BOARD_WIDTH {
             let px: i32 = layout.board_x + bx * layout.cell_w
             let py: i32 = layout.board_y + by * layout.cell_h
-            if fb.get(px, py) == .Some(ecs.render.grid.Glyph.blank()) {
+            if fb.get(px, py) == .Some(plasma.render.grid.Glyph.blank()) {
                 fb.set(px, py, dot)
             }
         }
     }
 
-    let border_fg: ecs.render.grid.Color = .BrightWhite
-    let inner_fg: ecs.render.grid.Color = .BrightBlack
+    let border_fg: plasma.render.grid.Color = .BrightWhite
+    let inner_fg: plasma.render.grid.Color = .BrightBlack
     let right_x: i32 = layout.outer_x + layout.total_w - 1
     let bottom_y: i32 = layout.outer_y + layout.total_h - 1
 
     // Centered outer frame with touching vertical divider between playfield and HUD.
     fb.draw_border(layout.outer_x, layout.outer_y, layout.total_w, layout.total_h, border_fg, .Default)
-    fb.set(layout.divider_x, layout.outer_y, ecs.render.grid.Glyph.new(std.text.Char('┬'), border_fg, .Default))
+    fb.set(layout.divider_x, layout.outer_y, plasma.render.grid.Glyph.new(std.text.Char('┬'), border_fg, .Default))
     fb.draw_vline(layout.divider_x, layout.board_y, layout.board_px_h, std.text.Char('│'), border_fg, .Default)
-    fb.set(layout.divider_x, bottom_y, ecs.render.grid.Glyph.new(std.text.Char('┴'), border_fg, .Default))
+    fb.set(layout.divider_x, bottom_y, plasma.render.grid.Glyph.new(std.text.Char('┴'), border_fg, .Default))
 
     // Raw Next-piece preview centered inside top section of the side panel.
     let preview_top_y: i32 = layout.board_y + 1
     let preview_w: i32 = 4 * layout.cell_w
     let preview_x: i32 = layout.hud_x + (layout.hud_w - preview_w) / 2
     let preview_offsets: [CellOffset; 4] = tetromino_cells(game.next_kind, 0)
-    let preview_glyph: ecs.render.grid.Glyph = tetromino_glyph(game.next_kind)
+    let preview_glyph: plasma.render.grid.Glyph = tetromino_glyph(game.next_kind)
     for i in 0..4 {
         let px: i32 = preview_x + preview_offsets[i].dx * layout.cell_w
         let py: i32 = preview_top_y + preview_offsets[i].dy * layout.cell_h
@@ -913,9 +913,9 @@ pub fn render_tetris_frame(
     // Touching horizontal divider below Next-piece preview.
     let sep_y: i32 = preview_top_y + 2 * layout.cell_h + 1
     if sep_y < bottom_y {
-        fb.set(layout.divider_x, sep_y, ecs.render.grid.Glyph.new(std.text.Char('├'), inner_fg, .Default))
+        fb.set(layout.divider_x, sep_y, plasma.render.grid.Glyph.new(std.text.Char('├'), inner_fg, .Default))
         fb.draw_hline(layout.hud_x, sep_y, layout.hud_w, std.text.Char('─'), inner_fg, .Default)
-        fb.set(right_x, sep_y, ecs.render.grid.Glyph.new(std.text.Char('┤'), inner_fg, .Default))
+        fb.set(right_x, sep_y, plasma.render.grid.Glyph.new(std.text.Char('┤'), inner_fg, .Default))
     }
 
     // Raw counters (no titles or controls clutter).

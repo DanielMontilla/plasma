@@ -1,4 +1,4 @@
-namespace ecs.render.tui
+namespace plasma.render.tui
 
 test "Color maps cleanly to tui.Color and terminal.Color" {
     assert color_to_tui(.Default).is_default()
@@ -9,7 +9,7 @@ test "Color maps cleanly to tui.Color and terminal.Color" {
 }
 
 test "translate_terminal_event converts key phases, Kitty releases, focus, mouse, and resize" {
-    let no_mods: ecs.kbm.Modifiers = ecs.kbm.Modifiers.none()
+    let no_mods: plasma.kbm.Modifiers = plasma.kbm.Modifiers.none()
 
     assert translate_terminal_event(terminal.Event.Key {
         code: terminal.KEY_LEFT,
@@ -40,7 +40,7 @@ test "translate_terminal_event converts key phases, Kitty releases, focus, mouse
     }) == .Some(.Kbm(.Key {
         key: .Char(std.text.Char('a')),
         phase: .Press,
-        mods: ecs.kbm.Modifiers { shift: true, ctrl: false, alt: false, super_key: false },
+        mods: plasma.kbm.Modifiers { shift: true, ctrl: false, alt: false, super_key: false },
     }))
 
     assert translate_terminal_event(terminal.Event.Key {
@@ -62,7 +62,7 @@ test "translate_terminal_event converts key phases, Kitty releases, focus, mouse
     }) == .Some(.Kbm(.Key {
         key: .CtrlC,
         phase: .Press,
-        mods: ecs.kbm.Modifiers { shift: false, ctrl: true, alt: false, super_key: false },
+        mods: plasma.kbm.Modifiers { shift: false, ctrl: true, alt: false, super_key: false },
     }))
 
     assert translate_terminal_event(terminal.Event.Focus { gained: false }) == .Some(.Kbm(.FocusLost))
@@ -88,7 +88,7 @@ test "translate_terminal_event converts key phases, Kitty releases, focus, mouse
 }
 
 test "paint_framebuffer_to_grid renders headlessly into tui.Runtime canvas" {
-    let fb: ecs.render.grid.FrameBuffer = ecs.render.grid.FrameBuffer.new(8, 3)
+    let fb: plasma.render.grid.FrameBuffer = plasma.render.grid.FrameBuffer.new(8, 3)
     fb.draw_border(0, 0, 8, 3, .White, .Default)
     fb.draw_text(1, 1, "HI ECS", .BrightGreen, .Default)
 
@@ -115,7 +115,7 @@ test "paint_framebuffer_to_grid renders headlessly into tui.Runtime canvas" {
 
 test "end-to-end Kitty byte stream decoding into KbmState releases all keys cleanly" {
     let app: tui.TestApp<u8> = tui.TestApp.new<u8>(40, 10)
-    let kbm: ecs.kbm.KbmState = ecs.kbm.KbmState.new(true)
+    let kbm: plasma.kbm.KbmState = plasma.kbm.KbmState.new(true)
 
     // Press Right, repeat Right, press Up, release Up, release Right, then late repeat Right.
     let raw: Vec<terminal.Event> = app.feed_bytes(

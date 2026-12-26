@@ -1,4 +1,4 @@
-namespace ecs.schedule
+namespace plasma.schedule
 
 test "phase ordering and next transitions are deterministic" {
     assert PIPELINE_PHASES.len() == 4

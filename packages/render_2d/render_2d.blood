@@ -1,4 +1,4 @@
-namespace ecs.render_2d
+namespace plasma.render_2d
 
 // --- GPU Alignment & Draw-List ABI Constants (`needs {}`) ---
 
@@ -627,12 +627,12 @@ pub fn DrawList2D.total_bytes(list: DrawList2D) -> u64 needs {} {
 
 /// Pure ECS system (`needs {}`): collects visible `(Transform2D, Quad)` entities into `list`.
 pub fn sys_collect_quads(
-    transforms: ecs.storage.SparseSet<Transform2D>,
-    quads: ecs.storage.SparseSet<Quad>,
+    transforms: plasma.storage.SparseSet<Transform2D>,
+    quads: plasma.storage.SparseSet<Quad>,
     camera: Camera2D,
     mut list: DrawList2D,
 ) needs {} {
-    ecs.storage.query_2(transforms, quads) { _entity, t, q =>
+    plasma.storage.query_2(transforms, quads) { _entity, t, q =>
         let half_w: f32 = std.f32.abs(q.width * t.scale_x) * 0.5f32
         let half_h: f32 = std.f32.abs(q.height * t.scale_y) * 0.5f32
         if half_w > 0.0f32 && half_h > 0.0f32 {
@@ -674,12 +674,12 @@ pub fn sys_collect_quads(
 
 /// Pure ECS system (`needs {}`): collects visible `(Transform2D, Sprite)` entities into `list`.
 pub fn sys_collect_sprites(
-    transforms: ecs.storage.SparseSet<Transform2D>,
-    sprites: ecs.storage.SparseSet<Sprite>,
+    transforms: plasma.storage.SparseSet<Transform2D>,
+    sprites: plasma.storage.SparseSet<Sprite>,
     camera: Camera2D,
     mut list: DrawList2D,
 ) needs {} {
-    ecs.storage.query_2(transforms, sprites) { _entity, t, s =>
+    plasma.storage.query_2(transforms, sprites) { _entity, t, s =>
         let half_w: f32 = std.f32.abs(s.width * t.scale_x) * 0.5f32
         let half_h: f32 = std.f32.abs(s.height * t.scale_y) * 0.5f32
         if half_w > 0.0f32 && half_h > 0.0f32 {
@@ -716,9 +716,9 @@ pub fn sys_collect_sprites(
 
 /// Pure ECS system (`needs {}`): builds a complete z-sorted, frustum-culled `DrawList2D` for the frame.
 pub fn sys_build_draw_list(
-    transforms: ecs.storage.SparseSet<Transform2D>,
-    quads: ecs.storage.SparseSet<Quad>,
-    sprites: ecs.storage.SparseSet<Sprite>,
+    transforms: plasma.storage.SparseSet<Transform2D>,
+    quads: plasma.storage.SparseSet<Quad>,
+    sprites: plasma.storage.SparseSet<Sprite>,
     camera: Camera2D,
     time_sec: f32,
     mut list: DrawList2D,

@@ -1,4 +1,4 @@
-/// Root workspace for the agentic-first ECS.
+/// Root workspace for Plasma.
 Workspace {
     members: ["packages/*", "examples/*"]
     grants: [
