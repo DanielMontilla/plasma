@@ -2,3 +2,4 @@
 /node_modules/
 /.blood-home/
 .agents/@montflow/references/*/source
+*.wasm

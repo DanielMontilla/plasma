@@ -1,0 +1,13 @@
+/// `examples.tetris_core`: pure shared Tetris ECS simulation and grid frame composition (`caps: []`).
+Package {
+    name: "examples.tetris_core"
+    caps: []
+    deps: [
+        Dep { name: "ecs.entity" }
+        Dep { name: "ecs.storage" }
+        Dep { name: "ecs.command" }
+        Dep { name: "ecs.schedule" }
+        Dep { name: "ecs.kbm" }
+        Dep { name: "ecs.render.grid" }
+    ]
+}

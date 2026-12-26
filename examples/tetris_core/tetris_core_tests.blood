@@ -1,4 +1,4 @@
-namespace examples.tetris_tui
+namespace examples.tetris_core
 
 priv fn new_empty_world(gravity_interval_ticks: u32) -> TetrisWorld needs {}
     requires gravity_interval_ticks > 0

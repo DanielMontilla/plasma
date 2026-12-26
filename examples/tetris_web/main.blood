@@ -1,0 +1,300 @@
+namespace examples.tetris_web
+
+// --- Pure Web Session State (`needs {}`) ---
+
+/// Pure headless Tetris web session driving `examples.tetris_core` into `ecs.render.web.WebFrameSurface`.
+pub struct WebSession {
+    pub world: examples.tetris_core.TetrisWorld
+    pub tick_state: ecs.schedule.TickState
+    pub accumulator: ecs.schedule.FixedStepAccumulator
+    pub fb: ecs.render.grid.FrameBuffer
+    pub surface: ecs.render.web.WebFrameSurface
+    pub kbm: ecs.kbm.KbmState
+    priv actions: Vec<examples.tetris_core.TetrisAction>
+    priv started: bool
+    priv dirty: bool
+}
+
+priv fn clamp_dim(v: u32) -> u32 needs {} {
+    if v == 0u32 { 1u32 } else if v > 512u32 { 512u32 } else { v }
+}
+
+/// Constructs a new `WebSession` with initial grid dimensions `(cols, rows)` and PRNG `seed`.
+pub fn WebSession.new(cols: u32, rows: u32, seed: u64) -> WebSession needs {} {
+    let w: u32 = clamp_dim(cols)
+    let h: u32 = clamp_dim(rows)
+    let world: examples.tetris_core.TetrisWorld = examples.tetris_core.TetrisWorld.new(
+        seed,
+        examples.tetris_core.BASE_GRAVITY_TICKS,
+    )
+    let fb: ecs.render.grid.FrameBuffer = ecs.render.grid.FrameBuffer.new(w, h)
+    examples.tetris_core.sync_terminal_pause(mut world, fb.width(), fb.height())
+    examples.tetris_core.render_tetris_frame(mut fb, world.game, world.positions, world.glyphs)
+
+    let surface: ecs.render.web.WebFrameSurface = ecs.render.web.WebFrameSurface.new(w, h)
+    surface.sync_from_framebuffer(fb)
+
+    WebSession {
+        world,
+        tick_state: ecs.schedule.TickState.new(examples.tetris_core.FIXED_DELTA_SECONDS),
+        accumulator: ecs.schedule.FixedStepAccumulator.new(0u64, 4),
+        fb,
+        surface,
+        kbm: ecs.kbm.KbmState.new(true),
+        actions: Vec.with_capacity(32),
+        started: false,
+        dirty: false,
+    }
+}
+
+/// Resizes the grid framebuffer and re-renders immediately when dimensions change.
+pub fn WebSession.resize(mut s: WebSession, cols: u32, rows: u32) -> bool needs {} {
+    let w: u32 = clamp_dim(cols)
+    let h: u32 = clamp_dim(rows)
+    if w == s.fb.width() && h == s.fb.height() {
+        return false
+    }
+    s.fb.resize(w, h)
+    examples.tetris_core.sync_terminal_pause(mut s.world, s.fb.width(), s.fb.height())
+    examples.tetris_core.render_tetris_frame(mut s.fb, s.world.game, s.world.positions, s.world.glyphs)
+    s.surface.sync_from_framebuffer(s.fb)
+    s.dirty = false
+    true
+}
+
+/// Translates and queues a numeric browser keyboard event. Returns `true` if recognized.
+pub fn WebSession.push_key(mut s: WebSession, key_code: u32, phase: u32, mods: u32) -> bool needs {} {
+    if ecs.render.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
+        s.kbm.ingest(ev)
+        if examples.tetris_core.map_kbm_event_to_action(ev) is .Some(act) {
+            s.actions.push(act)
+            s.dirty = true
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// Translates and ingests a numeric browser mouse event. Returns `true` if recognized.
+pub fn WebSession.push_mouse(
+    mut s: WebSession,
+    kind: u32,
+    button: u32,
+    mouse_x: i32,
+    mouse_y: i32,
+    mods: u32,
+) -> bool needs {} {
+    if ecs.render.web.translate_mouse_event(kind, button, mouse_x, mouse_y, mods) is .Some(ev) {
+        s.kbm.ingest(ev)
+        true
+    } else {
+        false
+    }
+}
+
+/// Ingests a browser window focus transition.
+pub fn WebSession.push_focus(mut s: WebSession, gained: bool) needs {} {
+    s.kbm.ingest(ecs.render.web.translate_focus_event(gained))
+}
+
+/// Advances fixed simulation ticks up to monotonic `now_ns` and refreshes `s.surface` when changed.
+/// Returns `true` when `s.surface` received a new frame revision.
+pub fn WebSession.step(mut s: WebSession, now_ns: u64) -> bool needs {} {
+    if !s.started {
+        s.accumulator = ecs.schedule.FixedStepAccumulator.new(now_ns, 4)
+        s.started = true
+    }
+
+    let acc: ecs.schedule.FixedStepAccumulator = s.accumulator
+    let tick_state: ecs.schedule.TickState = s.tick_state
+    let had_actions: bool = !s.actions.is_empty()
+    let consumed_actions: bool = false
+    let ticks: u64 = ecs.schedule.step_fixed_updates(
+        mut acc,
+        mut tick_state,
+        now_ns,
+        examples.tetris_core.TICK_INTERVAL_NS,
+    ) { phase, _snapshot =>
+        if phase is .Input && !consumed_actions {
+            examples.tetris_core.step_tetris_phase(mut s.world, phase, s.actions.view_of())
+            consumed_actions = true
+        } else {
+            examples.tetris_core.step_tetris_phase(mut s.world, phase, [])
+        }
+    }
+    s.accumulator = acc
+    s.tick_state = tick_state
+
+    if !consumed_actions && had_actions {
+        examples.tetris_core.sys_apply_input(
+            mut s.world.game,
+            mut s.world.positions,
+            s.world.active_pieces,
+            s.world.locked_blocks,
+            s.actions.view_of(),
+        )
+    }
+
+    s.actions.clear()
+    s.kbm.clear_edges()
+
+    if ticks > 0 || had_actions || s.dirty {
+        examples.tetris_core.render_tetris_frame(mut s.fb, s.world.game, s.world.positions, s.world.glyphs)
+        s.surface.sync_from_framebuffer(s.fb)
+        s.dirty = false
+        true
+    } else {
+        false
+    }
+}
+
+// --- Zero-Import WASM32 Linear-Memory C-ABI Exports ---
+
+// Linked against Blood's own runtime symbols inside the cdylib; emits zero WASM imports.
+extern service WasmAlloc {
+    fn alloc(bytes: std.ffi.CSize, align: std.ffi.CSize) -> std.ffi.MutPtr<u32> = "blood_alloc"
+    fn free(ptr: std.ffi.MutPtr<u32>, bytes: std.ffi.CSize) = "blood_free"
+}
+
+priv struct WasmHostState {
+    session: WebSession
+    export_ptr: std.ffi.MutPtr<u32>
+    export_bytes: u64
+}
+
+priv fn sync_export_buffer(mut host: WasmHostState) needs { WasmAlloc, std.Unsafe } {
+    let needed: u64 = host.session.surface.total_bytes()
+    if host.export_ptr.is_null() || host.export_bytes < needed {
+        if !host.export_ptr.is_null() {
+            WasmAlloc.free(host.export_ptr, std.ffi.CSize.from_u64(host.export_bytes))
+        }
+        let next_ptr: std.ffi.MutPtr<u32> = WasmAlloc.alloc(
+            std.ffi.CSize.from_u64(needed),
+            std.ffi.CSize.from_u64(16u64),
+        )
+        host.export_ptr = next_ptr
+        host.export_bytes = if next_ptr.is_null() { 0u64 } else { needed }
+    }
+
+    if host.export_ptr.is_null() {
+        return
+    }
+
+    let hdr: ecs.render.web.FrameHeader = host.session.surface.header()
+    host.export_ptr.write_at(0u64, hdr.magic)
+    host.export_ptr.write_at(1u64, hdr.version)
+    host.export_ptr.write_at(2u64, hdr.width)
+    host.export_ptr.write_at(3u64, hdr.height)
+    host.export_ptr.write_at(4u64, hdr.cell_count)
+    host.export_ptr.write_at(5u64, hdr.cell_stride_bytes)
+    host.export_ptr.write_at(6u64, hdr.cells_offset_bytes)
+    host.export_ptr.write_at(7u64, hdr.revision)
+
+    let cells: [ecs.render.web.WebCell] = host.session.surface.cells_view()
+    let base: u64 = ecs.render.web.FRAME_HEADER_WORDS.to_u64()
+    for i in 0..cells.len() {
+        let cell: ecs.render.web.WebCell = cells[i]
+        let off: u64 = base + i * ecs.render.web.WEB_CELL_WORDS.to_u64()
+        host.export_ptr.write_at(off, cell.codepoint)
+        host.export_ptr.write_at(off + 1u64, cell.fg_rgba)
+        host.export_ptr.write_at(off + 2u64, cell.bg_rgba)
+        host.export_ptr.write_at(off + 3u64, cell.flags)
+    }
+}
+
+/// Allocates and initializes a browser Tetris session, returning its generational handle.
+@export("tetris_init")
+pub fn tetris_init(cols: u32, rows: u32, seed: u64) -> u64 {
+    provide { WasmAlloc, std.Unsafe } {
+        let host: WasmHostState = WasmHostState {
+            session: WebSession.new(cols, rows, seed),
+            export_ptr: std.ffi.MutPtr.null<u32>(),
+            export_bytes: 0u64,
+        }
+        sync_export_buffer(mut host)
+        std.hot.box_new(move host)
+    }
+}
+
+/// Resizes the session grid and refreshes the exported linear-memory buffer. Returns `1` on change.
+@export("tetris_resize")
+pub fn tetris_resize(handle: u64, cols: u32, rows: u32) -> u32 {
+    provide { WasmAlloc, std.Unsafe } {
+        std.hot.with_box_mut<WasmHostState, u32>(handle) { mut host =>
+            if host.session.resize(cols, rows) {
+                sync_export_buffer(mut host)
+                1u32
+            } else {
+                0u32
+            }
+        }
+    }
+}
+
+/// Pushes a numeric browser keyboard event `(key_code, phase, mods)` into the session.
+@export("tetris_push_key")
+pub fn tetris_push_key(handle: u64, key_code: u32, phase: u32, mods: u32) -> u32 {
+    std.hot.with_box_mut<WasmHostState, u32>(handle) { mut host =>
+        if host.session.push_key(key_code, phase, mods) { 1u32 } else { 0u32 }
+    }
+}
+
+/// Pushes a numeric browser mouse event `(kind, button, mouse_x, mouse_y, mods)` into the session.
+@export("tetris_push_mouse")
+pub fn tetris_push_mouse(
+    handle: u64,
+    kind: u32,
+    button: u32,
+    mouse_x: i32,
+    mouse_y: i32,
+    mods: u32,
+) -> u32 {
+    std.hot.with_box_mut<WasmHostState, u32>(handle) { mut host =>
+        if host.session.push_mouse(kind, button, mouse_x, mouse_y, mods) { 1u32 } else { 0u32 }
+    }
+}
+
+/// Pushes a browser focus event (`gained != 0` = gained, `0` = lost).
+@export("tetris_push_focus")
+pub fn tetris_push_focus(handle: u64, gained: u32) -> u32 {
+    std.hot.with_box_mut<WasmHostState, u32>(handle) { mut host =>
+        host.session.push_focus(gained != 0u32)
+        1u32
+    }
+}
+
+/// Steps fixed ticks up to monotonic `now_ns` and updates the linear-memory frame when changed.
+/// Returns `1` if the frame changed, `0` otherwise.
+@export("tetris_step")
+pub fn tetris_step(handle: u64, now_ns: u64) -> u32 {
+    provide { WasmAlloc, std.Unsafe } {
+        std.hot.with_box_mut<WasmHostState, u32>(handle) { mut host =>
+            if host.session.step(now_ns) {
+                sync_export_buffer(mut host)
+                1u32
+            } else {
+                0u32
+            }
+        }
+    }
+}
+
+/// Returns the linear-memory byte pointer to the current `FrameHeader` (`WebCell[]` follows at `+cells_offset_bytes`).
+@export("tetris_frame_header_ptr")
+pub fn tetris_frame_header_ptr(handle: u64) -> u32 {
+    std.hot.with_box<WasmHostState, u32>(handle) { host =>
+        host.export_ptr.raw().to_u32()
+    }
+}
+
+/// Frees the linear-memory frame buffer and retires the session handle.
+@export("tetris_destroy")
+pub fn tetris_destroy(handle: u64) {
+    provide { WasmAlloc } {
+        let host: WasmHostState = std.hot.box_into_inner<WasmHostState>(handle)
+        if !host.export_ptr.is_null() {
+            WasmAlloc.free(host.export_ptr, std.ffi.CSize.from_u64(host.export_bytes))
+        }
+    }
+}

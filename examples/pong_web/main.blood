@@ -1,0 +1,739 @@
+namespace examples.pong_web
+
+// --- Court & Physics Constants (`needs {}`) ---
+
+pub const COURT_WIDTH: f32 = 960.0f32
+pub const COURT_HEIGHT: f32 = 600.0f32
+pub const COURT_MARGIN: f32 = 24.0f32
+
+pub const PADDLE_WIDTH: f32 = 16.0f32
+pub const PADDLE_HEIGHT: f32 = 104.0f32
+pub const PADDLE_INSET: f32 = 44.0f32
+pub const PADDLE_SPEED: f32 = 470.0f32
+pub const AI_MAX_SPEED: f32 = 390.0f32
+
+pub const BALL_RADIUS: f32 = 10.0f32
+pub const BALL_BASE_SPEED: f32 = 460.0f32
+pub const BALL_MAX_SPEED: f32 = 860.0f32
+pub const BALL_SPEED_STEP: f32 = 28.0f32
+
+pub const WIN_SCORE: u32 = 7u32
+pub const FIXED_DELTA_SECONDS: f64 = 1.0 / 60.0
+pub const FIXED_DT: f32 = 1.0f32 / 60.0f32
+pub const TICK_INTERVAL_NS: u64 = 16_666_666u64
+
+// --- ECS Components (`needs {}`) ---
+
+@derive(Copy, Eq, Show)
+pub struct Transform2D {
+    pub x: f32
+    pub y: f32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Velocity2D {
+    pub vx: f32
+    pub vy: f32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Size2D {
+    pub w: f32
+    pub h: f32
+}
+
+/// `side == 0` is left player, `side == 1` is right player/AI.
+@derive(Copy, Eq, Hash, Show)
+pub struct Paddle {
+    pub side: u8
+    pub speed: f32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Ball {
+    pub radius: f32
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Tint {
+    pub rgba: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct TrailPoint {
+    pub x: f32
+    pub y: f32
+    pub active: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct MatchState {
+    pub score_left: u32
+    pub score_right: u32
+    pub rally_hits: u32
+    pub two_player: bool
+    pub paused: bool
+    pub game_over: bool
+    pub left_won: bool
+    pub serve_delay_ticks: u32
+    pub serve_dir: i32
+    priv rng_state: u64
+}
+
+/// Explicit Pong ECS world with typed sparse-set columns and 2D vector canvas surface.
+pub struct PongSession {
+    pub entities: ecs.entity.EntityAllocator
+    pub transforms: ecs.storage.SparseSet<Transform2D>
+    pub velocities: ecs.storage.SparseSet<Velocity2D>
+    pub sizes: ecs.storage.SparseSet<Size2D>
+    pub paddles: ecs.storage.SparseSet<Paddle>
+    pub balls: ecs.storage.SparseSet<Ball>
+    pub tints: ecs.storage.SparseSet<Tint>
+    pub left_paddle: ecs.entity.EntityId
+    pub right_paddle: ecs.entity.EntityId
+    pub ball_entity: ecs.entity.EntityId
+    pub match_state: MatchState
+    pub tick_state: ecs.schedule.TickState
+    pub accumulator: ecs.schedule.FixedStepAccumulator
+    pub kbm: ecs.kbm.KbmState
+    pub surface: ecs.render.web.WebCanvasSurface
+    priv trail: [TrailPoint; 6]
+    priv started: bool
+    priv dirty: bool
+}
+
+// --- Pure Helpers (`needs {}`) ---
+
+@overflow(wrap)
+priv fn next_prng(mut state: u64) -> u64 needs {} {
+    let x: u64 = state + 0x9E37_79B9_7F4A_7C15
+    state = x
+    let z: u64 = (x ^ (x >> 30)) * 0xBF58_476D_1CE4_E5B9
+    let z2: u64 = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB
+    z2 ^ (z2 >> 31)
+}
+
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 needs {} {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn abs_f32(v: f32) -> f32 needs {} {
+    if v < 0.0f32 { -v } else { v }
+}
+
+priv fn clear_trail(mut trail: [TrailPoint; 6]) needs {} {
+    for i in 0..6 {
+        trail[i] = TrailPoint { x: 0.0f32, y: 0.0f32, active: false }
+    }
+}
+
+priv fn reset_ball(
+    mut s: PongSession,
+    serve_dir: i32,
+    delay_ticks: u32,
+) needs {} {
+    let cx: f32 = COURT_WIDTH * 0.5f32
+    let cy: f32 = COURT_HEIGHT * 0.5f32
+    s.transforms.insert(s.ball_entity, Transform2D { x: cx, y: cy })
+
+    let rnd: u64 = next_prng(mut s.match_state.rng_state)
+    let angle_slot: i32 = (rnd % 7u64).to_i32() - 3
+    let vy: f32 = angle_slot.to_f32() * 68.0f32
+    let dir_f: f32 = if serve_dir >= 0 { 1.0f32 } else { -1.0f32 }
+    s.velocities.insert(s.ball_entity, Velocity2D { vx: dir_f * BALL_BASE_SPEED, vy })
+
+    s.match_state.rally_hits = 0u32
+    s.match_state.serve_delay_ticks = delay_ticks
+    s.match_state.serve_dir = serve_dir
+    clear_trail(mut s.trail)
+}
+
+priv fn reset_match(mut s: PongSession) needs {} {
+    let mid_y: f32 = (COURT_HEIGHT - PADDLE_HEIGHT) * 0.5f32
+    s.transforms.insert(s.left_paddle, Transform2D { x: PADDLE_INSET, y: mid_y })
+    s.transforms.insert(
+        s.right_paddle,
+        Transform2D { x: COURT_WIDTH - PADDLE_INSET - PADDLE_WIDTH, y: mid_y },
+    )
+    s.match_state.score_left = 0u32
+    s.match_state.score_right = 0u32
+    s.match_state.paused = false
+    s.match_state.game_over = false
+    s.match_state.left_won = false
+    reset_ball(mut s, 1, 24u32)
+}
+
+// --- Vector 7-Segment Score Digit Renderer (`needs {}`) ---
+
+priv fn draw_digit(
+    mut surface: ecs.render.web.WebCanvasSurface,
+    digit: u32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    thick: f32,
+    rgba: u32,
+) needs {} {
+    let d: u32 = digit % 10u32
+    let mid_y: f32 = y + (h - thick) * 0.5f32
+    let half_h: f32 = h * 0.5f32
+    let r: f32 = thick * 0.35f32
+
+    // Segment bitmask: top(1), top_left(2), top_right(4), mid(8), bot_left(16), bot_right(32), bot(64)
+    let mask: u32 = match d {
+        0 => 1u32 | 2u32 | 4u32 | 16u32 | 32u32 | 64u32,
+        1 => 4u32 | 32u32,
+        2 => 1u32 | 4u32 | 8u32 | 16u32 | 64u32,
+        3 => 1u32 | 4u32 | 8u32 | 32u32 | 64u32,
+        4 => 2u32 | 4u32 | 8u32 | 32u32,
+        5 => 1u32 | 2u32 | 8u32 | 32u32 | 64u32,
+        6 => 1u32 | 2u32 | 8u32 | 16u32 | 32u32 | 64u32,
+        7 => 1u32 | 4u32 | 32u32,
+        8 => 1u32 | 2u32 | 4u32 | 8u32 | 16u32 | 32u32 | 64u32,
+        _ => 1u32 | 2u32 | 4u32 | 8u32 | 32u32 | 64u32,
+    }
+
+    if (mask & 1u32) != 0u32 { surface.push_rect(x, y, w, thick, r, rgba) }
+    if (mask & 2u32) != 0u32 { surface.push_rect(x, y, thick, half_h, r, rgba) }
+    if (mask & 4u32) != 0u32 { surface.push_rect(x + w - thick, y, thick, half_h, r, rgba) }
+    if (mask & 8u32) != 0u32 { surface.push_rect(x, mid_y, w, thick, r, rgba) }
+    if (mask & 16u32) != 0u32 { surface.push_rect(x, y + half_h, thick, half_h, r, rgba) }
+    if (mask & 32u32) != 0u32 { surface.push_rect(x + w - thick, y + half_h, thick, half_h, r, rgba) }
+    if (mask & 64u32) != 0u32 { surface.push_rect(x, y + h - thick, w, thick, r, rgba) }
+}
+
+// --- Pure ECS Simulation & Render Systems (`needs {}`) ---
+
+/// Constructs a fresh `PongSession` with left paddle, right paddle, and ball entities spawned.
+pub fn PongSession.new(seed: u64) -> PongSession needs {} {
+    let entities: ecs.entity.EntityAllocator = ecs.entity.EntityAllocator.new()
+    let transforms: ecs.storage.SparseSet<Transform2D> = ecs.storage.SparseSet.with_capacity(16)
+    let velocities: ecs.storage.SparseSet<Velocity2D> = ecs.storage.SparseSet.with_capacity(16)
+    let sizes: ecs.storage.SparseSet<Size2D> = ecs.storage.SparseSet.with_capacity(16)
+    let paddles: ecs.storage.SparseSet<Paddle> = ecs.storage.SparseSet.with_capacity(8)
+    let balls: ecs.storage.SparseSet<Ball> = ecs.storage.SparseSet.with_capacity(4)
+    let tints: ecs.storage.SparseSet<Tint> = ecs.storage.SparseSet.with_capacity(16)
+
+    let left_paddle: ecs.entity.EntityId = (try entities.spawn()).unwrap_or(ecs.entity.EntityId.new(0, 0))
+    let right_paddle: ecs.entity.EntityId = (try entities.spawn()).unwrap_or(ecs.entity.EntityId.new(1, 0))
+    let ball_entity: ecs.entity.EntityId = (try entities.spawn()).unwrap_or(ecs.entity.EntityId.new(2, 0))
+
+    let mid_y: f32 = (COURT_HEIGHT - PADDLE_HEIGHT) * 0.5f32
+    transforms.insert(left_paddle, Transform2D { x: PADDLE_INSET, y: mid_y })
+    sizes.insert(left_paddle, Size2D { w: PADDLE_WIDTH, h: PADDLE_HEIGHT })
+    paddles.insert(left_paddle, Paddle { side: 0u8, speed: PADDLE_SPEED })
+    tints.insert(left_paddle, Tint { rgba: ecs.render.web.pack_rgba(82u8, 228u8, 248u8, 255u8) })
+
+    transforms.insert(right_paddle, Transform2D { x: COURT_WIDTH - PADDLE_INSET - PADDLE_WIDTH, y: mid_y })
+    sizes.insert(right_paddle, Size2D { w: PADDLE_WIDTH, h: PADDLE_HEIGHT })
+    paddles.insert(right_paddle, Paddle { side: 1u8, speed: PADDLE_SPEED })
+    tints.insert(right_paddle, Tint { rgba: ecs.render.web.pack_rgba(248u8, 108u8, 152u8, 255u8) })
+
+    transforms.insert(ball_entity, Transform2D { x: COURT_WIDTH * 0.5f32, y: COURT_HEIGHT * 0.5f32 })
+    velocities.insert(ball_entity, Velocity2D { vx: BALL_BASE_SPEED, vy: 120.0f32 })
+    balls.insert(ball_entity, Ball { radius: BALL_RADIUS })
+    tints.insert(ball_entity, Tint { rgba: ecs.render.web.pack_rgba(248u8, 250u8, 255u8, 255u8) })
+
+    let clear_bg: u32 = ecs.render.web.pack_rgba(12u8, 16u8, 26u8, 255u8)
+    let surface: ecs.render.web.WebCanvasSurface = ecs.render.web.WebCanvasSurface.new(
+        COURT_WIDTH.to_u32(),
+        COURT_HEIGHT.to_u32(),
+        clear_bg,
+    )
+
+    let session: PongSession = PongSession {
+        entities,
+        transforms,
+        velocities,
+        sizes,
+        paddles,
+        balls,
+        tints,
+        left_paddle,
+        right_paddle,
+        ball_entity,
+        match_state: MatchState {
+            score_left: 0u32,
+            score_right: 0u32,
+            rally_hits: 0u32,
+            two_player: false,
+            paused: false,
+            game_over: false,
+            left_won: false,
+            serve_delay_ticks: 24u32,
+            serve_dir: 1,
+            rng_state: if seed == 0u64 { 0xCAFE_BABE_9988_7766u64 } else { seed },
+        },
+        tick_state: ecs.schedule.TickState.new(FIXED_DELTA_SECONDS),
+        accumulator: ecs.schedule.FixedStepAccumulator.new(0u64, 4),
+        kbm: ecs.kbm.KbmState.new(true),
+        surface,
+        trail: [TrailPoint { x: 0.0f32, y: 0.0f32, active: false }; 6],
+        started: false,
+        dirty: true,
+    }
+    reset_ball(mut session, 1, 24u32)
+    render_pong_canvas(mut session)
+    session
+}
+
+/// Translates and ingests a numeric browser keyboard event into `PongSession`.
+pub fn PongSession.push_key(mut s: PongSession, key_code: u32, phase: u32, mods: u32) -> bool needs {} {
+    if ecs.render.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
+        s.kbm.ingest(ev)
+        s.dirty = true
+        true
+    } else {
+        false
+    }
+}
+
+/// Handles browser window focus transitions, releasing held keys on blur.
+pub fn PongSession.push_focus(mut s: PongSession, gained: bool) needs {} {
+    s.kbm.ingest(ecs.render.web.translate_focus_event(gained))
+    if !gained {
+        s.match_state.paused = true
+        s.dirty = true
+    }
+}
+
+priv fn step_input_phase(mut s: PongSession) needs {} {
+    if s.kbm.key_just_pressed(.Char(std.text.Char('1'))) {
+        s.match_state.two_player = false
+    }
+    if s.kbm.key_just_pressed(.Char(std.text.Char('2'))) {
+        s.match_state.two_player = true
+    }
+    if s.kbm.key_just_pressed(.Char(std.text.Char('r'))) {
+        reset_match(mut s)
+        return
+    }
+    if s.kbm.key_just_pressed(.Space) {
+        if s.match_state.game_over {
+            reset_match(mut s)
+        } else {
+            s.match_state.paused = !s.match_state.paused
+        }
+    }
+}
+
+priv fn step_physics_phase(mut s: PongSession) needs {} {
+    if s.match_state.paused || s.match_state.game_over {
+        return
+    }
+
+    let min_y: f32 = COURT_MARGIN + 6.0f32
+    let max_y: f32 = COURT_HEIGHT - COURT_MARGIN - PADDLE_HEIGHT - 6.0f32
+
+    // Left paddle control: W/S always; ArrowUp/ArrowDown also drive left paddle in 1P mode.
+    let left_up: bool = s.kbm.is_key_held(.Char(std.text.Char('w')))
+        || (!s.match_state.two_player && s.kbm.is_key_held(.ArrowUp))
+    let left_down: bool = s.kbm.is_key_held(.Char(std.text.Char('s')))
+        || (!s.match_state.two_player && s.kbm.is_key_held(.ArrowDown))
+
+    if s.transforms.get_view(s.left_paddle) is .Some(lp) {
+        let ny: f32 = lp.y
+        if left_up && !left_down {
+            ny -= PADDLE_SPEED * FIXED_DT
+        } else if left_down && !left_up {
+            ny += PADDLE_SPEED * FIXED_DT
+        }
+        s.transforms.insert(s.left_paddle, Transform2D { x: lp.x, y: clamp_f32(ny, min_y, max_y) })
+    }
+
+    // Right paddle: 2P ArrowUp/ArrowDown, or smooth AI tracking the ball.
+    if s.transforms.get_view(s.right_paddle) is .Some(rp) {
+        let ny: f32 = rp.y
+        if s.match_state.two_player {
+            let right_up: bool = s.kbm.is_key_held(.ArrowUp)
+            let right_down: bool = s.kbm.is_key_held(.ArrowDown)
+            if right_up && !right_down {
+                ny -= PADDLE_SPEED * FIXED_DT
+            } else if right_down && !right_up {
+                ny += PADDLE_SPEED * FIXED_DT
+            }
+        } else if s.transforms.get_view(s.ball_entity) is .Some(bp) {
+            let target_y: f32 = bp.y - PADDLE_HEIGHT * 0.5f32
+            let diff: f32 = target_y - rp.y
+            let max_step: f32 = AI_MAX_SPEED * FIXED_DT
+            if abs_f32(diff) > 8.0f32 {
+                ny += clamp_f32(diff, -max_step, max_step)
+            }
+        }
+        s.transforms.insert(s.right_paddle, Transform2D { x: rp.x, y: clamp_f32(ny, min_y, max_y) })
+    }
+
+    if s.match_state.serve_delay_ticks > 0u32 {
+        s.match_state.serve_delay_ticks -= 1u32
+        return
+    }
+
+    let .Some(bpos) = s.transforms.get_view(s.ball_entity) else { return }
+    let .Some(bvel) = s.velocities.get_view(s.ball_entity) else { return }
+
+    // Shift motion trail history.
+    let ti: u64 = 5u64
+    while ti > 0u64 {
+        s.trail[ti] = s.trail[ti - 1u64]
+        ti -= 1u64
+    }
+    s.trail[0] = TrailPoint { x: bpos.x, y: bpos.y, active: true }
+
+    let nx: f32 = bpos.x + bvel.vx * FIXED_DT
+    let ny: f32 = bpos.y + bvel.vy * FIXED_DT
+    let vx: f32 = bvel.vx
+    let vy: f32 = bvel.vy
+
+    // Top & bottom court walls.
+    let top_wall: f32 = COURT_MARGIN + BALL_RADIUS
+    let bot_wall: f32 = COURT_HEIGHT - COURT_MARGIN - BALL_RADIUS
+    if ny <= top_wall {
+        ny = top_wall
+        vy = abs_f32(vy)
+    } else if ny >= bot_wall {
+        ny = bot_wall
+        vy = -abs_f32(vy)
+    }
+
+    // Left paddle collision.
+    if vx < 0.0f32 {
+        if s.transforms.get_view(s.left_paddle) is .Some(lp) {
+            let paddle_right: f32 = lp.x + PADDLE_WIDTH
+            if nx - BALL_RADIUS <= paddle_right
+                && nx + BALL_RADIUS >= lp.x
+                && ny + BALL_RADIUS >= lp.y
+                && ny - BALL_RADIUS <= lp.y + PADDLE_HEIGHT
+            {
+                nx = paddle_right + BALL_RADIUS
+                s.match_state.rally_hits += 1u32
+                let next_speed: f32 = clamp_f32(
+                    BALL_BASE_SPEED + s.match_state.rally_hits.to_f32() * BALL_SPEED_STEP,
+                    BALL_BASE_SPEED,
+                    BALL_MAX_SPEED,
+                )
+                let rel: f32 = clamp_f32(
+                    (ny - (lp.y + PADDLE_HEIGHT * 0.5f32)) / (PADDLE_HEIGHT * 0.5f32),
+                    -1.0f32,
+                    1.0f32,
+                )
+                vx = next_speed
+                vy = rel * next_speed * 0.68f32
+            }
+        }
+    }
+
+    // Right paddle collision.
+    if vx > 0.0f32 {
+        if s.transforms.get_view(s.right_paddle) is .Some(rp) {
+            let paddle_left: f32 = rp.x
+            if nx + BALL_RADIUS >= paddle_left
+                && nx - BALL_RADIUS <= rp.x + PADDLE_WIDTH
+                && ny + BALL_RADIUS >= rp.y
+                && ny - BALL_RADIUS <= rp.y + PADDLE_HEIGHT
+            {
+                nx = paddle_left - BALL_RADIUS
+                s.match_state.rally_hits += 1u32
+                let next_speed: f32 = clamp_f32(
+                    BALL_BASE_SPEED + s.match_state.rally_hits.to_f32() * BALL_SPEED_STEP,
+                    BALL_BASE_SPEED,
+                    BALL_MAX_SPEED,
+                )
+                let rel: f32 = clamp_f32(
+                    (ny - (rp.y + PADDLE_HEIGHT * 0.5f32)) / (PADDLE_HEIGHT * 0.5f32),
+                    -1.0f32,
+                    1.0f32,
+                )
+                vx = -next_speed
+                vy = rel * next_speed * 0.68f32
+            }
+        }
+    }
+
+    // Scoring checks.
+    if nx + BALL_RADIUS < COURT_MARGIN {
+        s.match_state.score_right += 1u32
+        if s.match_state.score_right >= WIN_SCORE {
+            s.match_state.game_over = true
+            s.match_state.left_won = false
+            s.transforms.insert(s.ball_entity, Transform2D { x: COURT_WIDTH * 0.5f32, y: COURT_HEIGHT * 0.5f32 })
+            s.velocities.insert(s.ball_entity, Velocity2D { vx: 0.0f32, vy: 0.0f32 })
+            clear_trail(mut s.trail)
+        } else {
+            reset_ball(mut s, 1, 30u32)
+        }
+        return
+    }
+    if nx - BALL_RADIUS > COURT_WIDTH - COURT_MARGIN {
+        s.match_state.score_left += 1u32
+        if s.match_state.score_left >= WIN_SCORE {
+            s.match_state.game_over = true
+            s.match_state.left_won = true
+            s.transforms.insert(s.ball_entity, Transform2D { x: COURT_WIDTH * 0.5f32, y: COURT_HEIGHT * 0.5f32 })
+            s.velocities.insert(s.ball_entity, Velocity2D { vx: 0.0f32, vy: 0.0f32 })
+            clear_trail(mut s.trail)
+        } else {
+            reset_ball(mut s, -1, 30u32)
+        }
+        return
+    }
+
+    s.transforms.insert(s.ball_entity, Transform2D { x: nx, y: ny })
+    s.velocities.insert(s.ball_entity, Velocity2D { vx, vy })
+}
+
+/// Composes the crisp 2D vector Pong scene into `surface` (`CanvasQuad` primitives, zero ASCII).
+pub fn render_pong_scene(
+    mut surface: ecs.render.web.WebCanvasSurface,
+    match_state: MatchState,
+    trail: [TrailPoint; 6],
+    transforms: ecs.storage.SparseSet<Transform2D>,
+    sizes: ecs.storage.SparseSet<Size2D>,
+    balls: ecs.storage.SparseSet<Ball>,
+    tints: ecs.storage.SparseSet<Tint>,
+) needs {} {
+    let bg_rgba: u32 = ecs.render.web.pack_rgba(12u8, 16u8, 26u8, 255u8)
+    let court_fill: u32 = ecs.render.web.pack_rgba(17u8, 23u8, 36u8, 255u8)
+    let grid_line: u32 = ecs.render.web.pack_rgba(30u8, 40u8, 60u8, 255u8)
+    let border_rgba: u32 = ecs.render.web.pack_rgba(70u8, 92u8, 128u8, 255u8)
+    let center_dash: u32 = ecs.render.web.pack_rgba(58u8, 76u8, 108u8, 255u8)
+    let score_left_rgba: u32 = ecs.render.web.pack_rgba(82u8, 228u8, 248u8, 190u8)
+    let score_right_rgba: u32 = ecs.render.web.pack_rgba(248u8, 108u8, 152u8, 190u8)
+
+    surface.begin_frame(bg_rgba)
+
+    let inner_w: f32 = COURT_WIDTH - COURT_MARGIN * 2.0f32
+    let inner_h: f32 = COURT_HEIGHT - COURT_MARGIN * 2.0f32
+
+    // Court floor.
+    surface.push_rect(COURT_MARGIN, COURT_MARGIN, inner_w, inner_h, 12.0f32, court_fill)
+
+    // Subtle geometric court grid (vertical & horizontal lines every 48px).
+    let gx: f32 = COURT_MARGIN + 48.0f32
+    while gx < COURT_WIDTH - COURT_MARGIN - 1.0f32 {
+        surface.push_rect(gx, COURT_MARGIN, 1.0f32, inner_h, 0.0f32, grid_line)
+        gx += 48.0f32
+    }
+    let gy: f32 = COURT_MARGIN + 48.0f32
+    while gy < COURT_HEIGHT - COURT_MARGIN - 1.0f32 {
+        surface.push_rect(COURT_MARGIN, gy, inner_w, 1.0f32, 0.0f32, grid_line)
+        gy += 48.0f32
+    }
+
+    // Dashed center court divider.
+    let mid_x: f32 = COURT_WIDTH * 0.5f32 - 2.0f32
+    let dash_y: f32 = COURT_MARGIN + 12.0f32
+    while dash_y + 18.0f32 < COURT_HEIGHT - COURT_MARGIN {
+        surface.push_rect(mid_x, dash_y, 4.0f32, 18.0f32, 2.0f32, center_dash)
+        dash_y += 32.0f32
+    }
+
+    // Court border stroke.
+    surface.push_stroke_rect(COURT_MARGIN, COURT_MARGIN, inner_w, inner_h, 2.0f32, border_rgba)
+
+    // Vector 7-segment scoreboard digits.
+    draw_digit(mut surface, match_state.score_left, COURT_WIDTH * 0.5f32 - 110.0f32, 52.0f32, 42.0f32, 68.0f32, 7.0f32, score_left_rgba)
+    draw_digit(mut surface, match_state.score_right, COURT_WIDTH * 0.5f32 + 68.0f32, 52.0f32, 42.0f32, 68.0f32, 7.0f32, score_right_rgba)
+
+    // Motion trail behind ball.
+    for i in 0..6 {
+        let pt: TrailPoint = trail[i]
+        if pt.active {
+            let alpha: u8 = (120u32 - i.to_u32() * 18u32).to_u8()
+            let r: f32 = BALL_RADIUS * (1.0f32 - i.to_f32() * 0.11f32)
+            surface.push_circle(pt.x, pt.y, r, ecs.render.web.pack_rgba(160u8, 224u8, 255u8, alpha))
+        }
+    }
+
+    // Render all paddle entities from ECS columns.
+    ecs.storage.query_3(transforms, sizes, tints) { _ent, pos, sz, tint =>
+        surface.push_rect(pos.x, pos.y, sz.w, sz.h, 7.0f32, tint.rgba)
+    }
+
+    // Render all ball entities from ECS columns.
+    ecs.storage.query_3(transforms, balls, tints) { _ent, pos, ball, tint =>
+        surface.push_circle(pos.x, pos.y, ball.radius, tint.rgba)
+    }
+
+    surface.finish_frame()
+}
+
+pub fn render_pong_canvas(mut s: PongSession) needs {} {
+    render_pong_scene(
+        mut s.surface,
+        s.match_state,
+        s.trail,
+        s.transforms,
+        s.sizes,
+        s.balls,
+        s.tints,
+    )
+}
+
+/// Advances fixed 60 Hz simulation ticks up to monotonic `now_ns` and updates `s.surface`.
+pub fn PongSession.step(mut s: PongSession, now_ns: u64) -> bool needs {} {
+    if !s.started {
+        s.accumulator = ecs.schedule.FixedStepAccumulator.new(now_ns, 4)
+        s.started = true
+    }
+
+    let acc: ecs.schedule.FixedStepAccumulator = s.accumulator
+    let tick_state: ecs.schedule.TickState = s.tick_state
+    let ticks: u64 = ecs.schedule.step_fixed_updates(
+        mut acc,
+        mut tick_state,
+        now_ns,
+        TICK_INTERVAL_NS,
+    ) { phase, _snapshot =>
+        match phase {
+            .Input => {
+                step_input_phase(mut s)
+                s.kbm.clear_edges()
+            },
+            .Update => {
+                step_physics_phase(mut s)
+            },
+            .PostUpdate => {},
+            .Flush => {},
+        }
+    }
+    s.accumulator = acc
+    s.tick_state = tick_state
+
+    if ticks > 0 || s.dirty {
+        render_pong_canvas(mut s)
+        s.dirty = false
+        true
+    } else {
+        false
+    }
+}
+
+// --- Zero-Import WASM32 Linear-Memory C-ABI Exports ---
+
+extern service WasmAlloc {
+    fn alloc(bytes: std.ffi.CSize, align: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "blood_alloc"
+    fn free(ptr: std.ffi.MutPtr<u8>, bytes: std.ffi.CSize) = "blood_free"
+}
+
+priv struct WasmPongHost {
+    session: PongSession
+    export_ptr: std.ffi.MutPtr<u8>
+    export_bytes: u64
+}
+
+priv fn sync_canvas_buffer(mut host: WasmPongHost) needs { WasmAlloc, std.Unsafe } {
+    let needed: u64 = host.session.surface.total_bytes()
+    if host.export_ptr.is_null() || host.export_bytes < needed {
+        if !host.export_ptr.is_null() {
+            WasmAlloc.free(host.export_ptr, std.ffi.CSize.from_u64(host.export_bytes))
+        }
+        let alloc_bytes: u64 = if needed < 4096u64 { 4096u64 } else { needed }
+        let next_ptr: std.ffi.MutPtr<u8> = WasmAlloc.alloc(
+            std.ffi.CSize.from_u64(alloc_bytes),
+            std.ffi.CSize.from_u64(16u64),
+        )
+        host.export_ptr = next_ptr
+        host.export_bytes = if next_ptr.is_null() { 0u64 } else { alloc_bytes }
+    }
+
+    if host.export_ptr.is_null() {
+        return
+    }
+
+    let base_addr: u64 = host.export_ptr.raw()
+    let hdr_ptr: std.ffi.MutPtr<ecs.render.web.CanvasHeader> = std.ffi.MutPtr.from_raw<ecs.render.web.CanvasHeader>(base_addr)
+    hdr_ptr.write(host.session.surface.header())
+
+    let quads_addr: u64 = base_addr + ecs.render.web.CANVAS_HEADER_BYTES.to_u64()
+    let quads_ptr: std.ffi.MutPtr<ecs.render.web.CanvasQuad> = std.ffi.MutPtr.from_raw<ecs.render.web.CanvasQuad>(quads_addr)
+    let quads: [ecs.render.web.CanvasQuad] = host.session.surface.quads_view()
+    for i in 0..quads.len() {
+        quads_ptr.write_at(i, quads[i])
+    }
+}
+
+@export("pong_init")
+pub fn pong_init(seed: u64) -> u64 {
+    provide { WasmAlloc, std.Unsafe } {
+        let host: WasmPongHost = WasmPongHost {
+            session: PongSession.new(seed),
+            export_ptr: std.ffi.MutPtr.null<u8>(),
+            export_bytes: 0u64,
+        }
+        sync_canvas_buffer(mut host)
+        std.hot.box_new(move host)
+    }
+}
+
+@export("pong_push_key")
+pub fn pong_push_key(handle: u64, key_code: u32, phase: u32, mods: u32) -> u32 {
+    std.hot.with_box_mut<WasmPongHost, u32>(handle) { mut host =>
+        if host.session.push_key(key_code, phase, mods) { 1u32 } else { 0u32 }
+    }
+}
+
+@export("pong_push_focus")
+pub fn pong_push_focus(handle: u64, gained: u32) -> u32 {
+    std.hot.with_box_mut<WasmPongHost, u32>(handle) { mut host =>
+        host.session.push_focus(gained != 0u32)
+        1u32
+    }
+}
+
+@export("pong_step")
+pub fn pong_step(handle: u64, now_ns: u64) -> u32 {
+    provide { WasmAlloc, std.Unsafe } {
+        std.hot.with_box_mut<WasmPongHost, u32>(handle) { mut host =>
+            if host.session.step(now_ns) {
+                sync_canvas_buffer(mut host)
+                1u32
+            } else {
+                0u32
+            }
+        }
+    }
+}
+
+@export("pong_canvas_header_ptr")
+pub fn pong_canvas_header_ptr(handle: u64) -> u32 {
+    std.hot.with_box<WasmPongHost, u32>(handle) { host =>
+        host.export_ptr.raw().to_u32()
+    }
+}
+
+@export("pong_score_left")
+pub fn pong_score_left(handle: u64) -> u32 {
+    std.hot.with_box<WasmPongHost, u32>(handle) { host =>
+        host.session.match_state.score_left
+    }
+}
+
+@export("pong_score_right")
+pub fn pong_score_right(handle: u64) -> u32 {
+    std.hot.with_box<WasmPongHost, u32>(handle) { host =>
+        host.session.match_state.score_right
+    }
+}
+
+@export("pong_state_flags")
+pub fn pong_state_flags(handle: u64) -> u32 {
+    std.hot.with_box<WasmPongHost, u32>(handle) { host =>
+        let f: u32 = 0u32
+        if host.session.match_state.two_player { f |= 1u32 }
+        if host.session.match_state.paused { f |= 2u32 }
+        if host.session.match_state.game_over { f |= 4u32 }
+        if host.session.match_state.left_won { f |= 8u32 }
+        f
+    }
+}
+
+@export("pong_destroy")
+pub fn pong_destroy(handle: u64) {
+    provide { WasmAlloc } {
+        let host: WasmPongHost = std.hot.box_into_inner<WasmPongHost>(handle)
+        if !host.export_ptr.is_null() {
+            WasmAlloc.free(host.export_ptr, std.ffi.CSize.from_u64(host.export_bytes))
+        }
+    }
+}

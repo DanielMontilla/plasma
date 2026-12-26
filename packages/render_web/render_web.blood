@@ -1,0 +1,525 @@
+namespace ecs.render.web
+
+// --- Linear-Memory Frame Export ABI Constants (`needs {}`) ---
+
+/// ASCII "PLSM" magic tag validating the exported `FrameHeader` in WASM linear memory.
+pub const WEB_FRAME_MAGIC: u32 = 0x504C_534D
+/// Binary layout version for `FrameHeader` + contiguous `WebCell` rows.
+pub const WEB_FRAME_VERSION: u32 = 1
+
+/// Number of `u32` words in `FrameHeader`.
+pub const FRAME_HEADER_WORDS: u32 = 8
+/// Byte size of `FrameHeader` (`8 * 4 = 32` bytes).
+pub const FRAME_HEADER_BYTES: u32 = 32
+/// Number of `u32` words in each `WebCell`.
+pub const WEB_CELL_WORDS: u32 = 4
+/// Byte stride of each `WebCell` (`4 * 4 = 16` bytes).
+pub const WEB_CELL_BYTES: u32 = 16
+
+/// `WebCell.flags` bit indicating the foreground color uses the host theme default.
+pub const CELL_FLAG_FG_DEFAULT: u32 = 1
+/// `WebCell.flags` bit indicating the background color uses the host theme default.
+pub const CELL_FLAG_BG_DEFAULT: u32 = 2
+
+// --- 2D Vector/Quad Canvas Export ABI Constants (`needs {}`) ---
+
+/// ASCII "PL2D" magic tag validating `CanvasHeader` in WASM linear memory.
+pub const WEB_CANVAS_MAGIC: u32 = 0x504C_3244
+/// Binary layout version for `CanvasHeader` + contiguous `CanvasQuad` instances.
+pub const WEB_CANVAS_VERSION: u32 = 1
+
+/// Byte size of `CanvasHeader` (`10 * 4 = 40` bytes).
+pub const CANVAS_HEADER_BYTES: u32 = 40
+/// Byte stride of each `CanvasQuad` (`8 * 4 = 32` bytes).
+pub const CANVAS_QUAD_BYTES: u32 = 32
+
+pub const QUAD_KIND_FILL_RECT: u32 = 0
+pub const QUAD_KIND_CIRCLE: u32 = 1
+pub const QUAD_KIND_STROKE_RECT: u32 = 2
+
+// --- Numeric Browser Input ABI Constants (`needs {}`) ---
+
+pub const KEY_PHASE_RELEASE: u32 = 0
+pub const KEY_PHASE_PRESS: u32 = 1
+pub const KEY_PHASE_REPEAT: u32 = 2
+
+pub const MOD_SHIFT: u32 = 1
+pub const MOD_CTRL: u32 = 2
+pub const MOD_ALT: u32 = 4
+pub const MOD_SUPER: u32 = 8
+
+/// Non-printable key codes sit above max Unicode scalar (`0x10FFFF`) so they never collide with characters.
+pub const KEY_ARROW_UP: u32 = 0x0011_0001
+pub const KEY_ARROW_DOWN: u32 = 0x0011_0002
+pub const KEY_ARROW_LEFT: u32 = 0x0011_0003
+pub const KEY_ARROW_RIGHT: u32 = 0x0011_0004
+pub const KEY_ENTER: u32 = 0x0011_0005
+pub const KEY_ESCAPE: u32 = 0x0011_0006
+pub const KEY_BACKSPACE: u32 = 0x0011_0007
+pub const KEY_TAB: u32 = 0x0011_0008
+pub const KEY_INSERT: u32 = 0x0011_0009
+pub const KEY_DELETE: u32 = 0x0011_000A
+pub const KEY_HOME: u32 = 0x0011_000B
+pub const KEY_END: u32 = 0x0011_000C
+pub const KEY_PAGE_UP: u32 = 0x0011_000D
+pub const KEY_PAGE_DOWN: u32 = 0x0011_000E
+pub const KEY_F1: u32 = 0x0011_0010
+pub const KEY_F12: u32 = 0x0011_001B
+
+pub const MOUSE_KIND_MOVE: u32 = 0
+pub const MOUSE_KIND_PRESS: u32 = 1
+pub const MOUSE_KIND_RELEASE: u32 = 2
+pub const MOUSE_KIND_SCROLL_UP: u32 = 3
+pub const MOUSE_KIND_SCROLL_DOWN: u32 = 4
+pub const MOUSE_KIND_SCROLL_LEFT: u32 = 5
+pub const MOUSE_KIND_SCROLL_RIGHT: u32 = 6
+pub const MOUSE_KIND_LEAVE: u32 = 7
+
+pub const MOUSE_BUTTON_LEFT: u32 = 0
+pub const MOUSE_BUTTON_MIDDLE: u32 = 1
+pub const MOUSE_BUTTON_RIGHT: u32 = 2
+
+// --- C-ABI Frame Export Structures (`needs {}`) ---
+
+/// Stable `@repr(C)` header describing a flat row-major grid of `WebCell` entries in linear memory.
+/// Cells begin at `header_ptr + cells_offset_bytes` and occupy `cell_count * cell_stride_bytes` bytes.
+@repr(C)
+@derive(Copy, Eq, Hash, Show)
+pub struct FrameHeader {
+    pub magic: u32
+    pub version: u32
+    pub width: u32
+    pub height: u32
+    pub cell_count: u32
+    pub cell_stride_bytes: u32
+    pub cells_offset_bytes: u32
+    pub revision: u32
+}
+
+/// Stable `@repr(C)` 16-byte cell record readable directly as four `u32` words from JS `Uint32Array`.
+@repr(C)
+@derive(Copy, Eq, Hash, Show)
+pub struct WebCell {
+    pub codepoint: u32
+    pub fg_rgba: u32
+    pub bg_rgba: u32
+    pub flags: u32
+}
+
+/// Pure retained web-frame export buffer synchronizing `ecs.render.grid.FrameBuffer` into flat `WebCell` storage.
+@derive(Eq)
+pub struct WebFrameSurface {
+    priv header: FrameHeader
+    priv cells: Vec<WebCell>
+}
+
+/// Stable `@repr(C)` header for a flat 2D quad/shape frame in WASM linear memory.
+/// Quads begin at `header_ptr + quads_offset_bytes` and occupy `quad_count * quad_stride_bytes` bytes.
+@repr(C)
+@derive(Copy, Eq, Hash, Show)
+pub struct CanvasHeader {
+    pub magic: u32
+    pub version: u32
+    pub width_px: u32
+    pub height_px: u32
+    pub clear_rgba: u32
+    pub quad_count: u32
+    pub quad_stride_bytes: u32
+    pub quads_offset_bytes: u32
+    pub revision: u32
+    pub flags: u32
+}
+
+/// Stable `@repr(C)` 32-byte 2D graphical primitive readable zero-copy by Canvas 2D, WebGL2, or WebGPU.
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct CanvasQuad {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub radius: f32
+    pub rgba: u32
+    pub kind: u32
+    pub flags: u32
+}
+
+/// Pure retained 2D graphical canvas scene buffer (`caps: []`, `needs {}`).
+@derive(Eq)
+pub struct WebCanvasSurface {
+    priv header: CanvasHeader
+    priv quads: Vec<CanvasQuad>
+}
+
+/// Constructs an empty `WebCanvasSurface` with logical viewport `(width_px, height_px)`.
+pub fn WebCanvasSurface.new(width_px: u32, height_px: u32, clear_rgba: u32) -> WebCanvasSurface needs {} {
+    WebCanvasSurface {
+        header: CanvasHeader {
+            magic: WEB_CANVAS_MAGIC,
+            version: WEB_CANVAS_VERSION,
+            width_px,
+            height_px,
+            clear_rgba,
+            quad_count: 0u32,
+            quad_stride_bytes: CANVAS_QUAD_BYTES,
+            quads_offset_bytes: CANVAS_HEADER_BYTES,
+            revision: 0u32,
+            flags: 0u32,
+        },
+        quads: Vec.with_capacity(128),
+    }
+}
+
+/// Updates logical viewport dimensions.
+pub fn WebCanvasSurface.resize(mut surface: WebCanvasSurface, width_px: u32, height_px: u32) needs {} {
+    surface.header.width_px = width_px
+    surface.header.height_px = height_px
+}
+
+/// Clears all queued quads for a new frame while retaining buffer capacity.
+pub fn WebCanvasSurface.begin_frame(mut surface: WebCanvasSurface, clear_rgba: u32) needs {} {
+    surface.header.clear_rgba = clear_rgba
+    surface.quads.clear()
+}
+
+/// Appends a filled rectangle (rounded when `radius > 0.0`).
+pub fn WebCanvasSurface.push_rect(
+    mut surface: WebCanvasSurface,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    rgba: u32,
+) needs {} {
+    surface.quads.push(CanvasQuad {
+        x,
+        y,
+        w,
+        h,
+        radius,
+        rgba,
+        kind: QUAD_KIND_FILL_RECT,
+        flags: 0u32,
+    })
+}
+
+/// Appends a filled circle centered at `(cx, cy)` with radius `r`.
+pub fn WebCanvasSurface.push_circle(
+    mut surface: WebCanvasSurface,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    rgba: u32,
+) needs {} {
+    surface.quads.push(CanvasQuad {
+        x: cx - r,
+        y: cy - r,
+        w: r * 2.0f32,
+        h: r * 2.0f32,
+        radius: r,
+        rgba,
+        kind: QUAD_KIND_CIRCLE,
+        flags: 0u32,
+    })
+}
+
+/// Appends a stroked rectangle outline.
+pub fn WebCanvasSurface.push_stroke_rect(
+    mut surface: WebCanvasSurface,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    stroke_width: f32,
+    rgba: u32,
+) needs {} {
+    surface.quads.push(CanvasQuad {
+        x,
+        y,
+        w,
+        h,
+        radius: stroke_width,
+        rgba,
+        kind: QUAD_KIND_STROKE_RECT,
+        flags: 0u32,
+    })
+}
+
+/// Finalizes the current frame, syncing `quad_count` and bumping `revision`.
+pub fn WebCanvasSurface.finish_frame(mut surface: WebCanvasSurface) needs {} {
+    surface.header.magic = WEB_CANVAS_MAGIC
+    surface.header.version = WEB_CANVAS_VERSION
+    surface.header.quad_count = surface.quads.len().to_u32()
+    surface.header.quad_stride_bytes = CANVAS_QUAD_BYTES
+    surface.header.quads_offset_bytes = CANVAS_HEADER_BYTES
+    surface.header.revision += 1u32
+}
+
+/// Returns the current `CanvasHeader`.
+pub fn WebCanvasSurface.header(surface: WebCanvasSurface) -> CanvasHeader needs {} {
+    surface.header
+}
+
+/// Borrows the contiguous `CanvasQuad` slice.
+pub fn WebCanvasSurface.quads_view(surface: WebCanvasSurface) -> [CanvasQuad] needs {} {
+    surface.quads.view_of()
+}
+
+/// Returns total byte size of `[CanvasHeader | CanvasQuad[]]`.
+pub fn WebCanvasSurface.total_bytes(surface: WebCanvasSurface) -> u64 needs {} {
+    CANVAS_HEADER_BYTES.to_u64() + surface.quads.len() * CANVAS_QUAD_BYTES.to_u64()
+}
+
+// --- Pure Color & Cell Packing (`needs {}`) ---
+
+/// Packs 8-bit `(r, g, b, a)` channels into a big-endian `0xRRGGBBAA` word.
+pub fn pack_rgba(r: u8, g: u8, b: u8, a: u8) -> u32 needs {} {
+    (r.to_u32() << 24) | (g.to_u32() << 16) | (b.to_u32() << 8) | a.to_u32()
+}
+
+/// Maps a target-agnostic `ecs.render.grid.Color` to packed `0xRRGGBBAA`.
+/// `.Default` packs as `0x0000_0000` (alpha `0`) so the browser host applies its default theme color.
+pub fn color_to_rgba_u32(color: ecs.render.grid.Color) -> u32 needs {} {
+    match color {
+        .Default => 0u32,
+        .Black => pack_rgba(24u8, 24u8, 32u8, 255u8),
+        .Red => pack_rgba(214u8, 72u8, 72u8, 255u8),
+        .Green => pack_rgba(68u8, 188u8, 108u8, 255u8),
+        .Yellow => pack_rgba(220u8, 178u8, 60u8, 255u8),
+        .Blue => pack_rgba(72u8, 128u8, 224u8, 255u8),
+        .Magenta => pack_rgba(188u8, 88u8, 212u8, 255u8),
+        .Cyan => pack_rgba(60u8, 188u8, 212u8, 255u8),
+        .White => pack_rgba(216u8, 222u8, 233u8, 255u8),
+        .BrightBlack => pack_rgba(104u8, 114u8, 134u8, 255u8),
+        .BrightRed => pack_rgba(248u8, 96u8, 96u8, 255u8),
+        .BrightGreen => pack_rgba(88u8, 228u8, 136u8, 255u8),
+        .BrightYellow => pack_rgba(252u8, 218u8, 84u8, 255u8),
+        .BrightBlue => pack_rgba(96u8, 162u8, 255u8, 255u8),
+        .BrightMagenta => pack_rgba(224u8, 116u8, 252u8, 255u8),
+        .BrightCyan => pack_rgba(82u8, 228u8, 248u8, 255u8),
+        .BrightWhite => pack_rgba(245u8, 248u8, 255u8, 255u8),
+        .Rgb { r, g, b } => pack_rgba(r, g, b, 255u8),
+    }
+}
+
+/// Converts a `ecs.render.grid.Glyph` into a flat `@repr(C)` `WebCell`.
+pub fn glyph_to_web_cell(glyph: ecs.render.grid.Glyph) -> WebCell needs {} {
+    let fg_default: u32 = if glyph.fg is .Default { CELL_FLAG_FG_DEFAULT } else { 0u32 }
+    let bg_default: u32 = if glyph.bg is .Default { CELL_FLAG_BG_DEFAULT } else { 0u32 }
+    WebCell {
+        codepoint: glyph.ch.to_u64().to_u32(),
+        fg_rgba: color_to_rgba_u32(glyph.fg),
+        bg_rgba: color_to_rgba_u32(glyph.bg),
+        flags: fg_default | bg_default,
+    }
+}
+
+/// Constructs a `WebFrameSurface` sized for `width x height` cells initialized to blank glyphs.
+pub fn WebFrameSurface.new(width: u32, height: u32) -> WebFrameSurface needs {} {
+    let count: u64 = width.to_u64() * height.to_u64()
+    let blank: WebCell = glyph_to_web_cell(ecs.render.grid.Glyph.blank())
+    WebFrameSurface {
+        header: FrameHeader {
+            magic: WEB_FRAME_MAGIC,
+            version: WEB_FRAME_VERSION,
+            width,
+            height,
+            cell_count: count.to_u32(),
+            cell_stride_bytes: WEB_CELL_BYTES,
+            cells_offset_bytes: FRAME_HEADER_BYTES,
+            revision: 0u32,
+        },
+        cells: Vec.filled(count, blank),
+    }
+}
+
+/// Returns the current `FrameHeader`.
+pub fn WebFrameSurface.header(surface: WebFrameSurface) -> FrameHeader needs {} {
+    surface.header
+}
+
+/// Borrows the contiguous row-major `WebCell` array.
+pub fn WebFrameSurface.cells_view(surface: WebFrameSurface) -> [WebCell] needs {} {
+    surface.cells.view_of()
+}
+
+/// Returns the total number of `u32` words needed to serialize `[FrameHeader | WebCell[]]`.
+pub fn WebFrameSurface.total_words(surface: WebFrameSurface) -> u64 needs {} {
+    FRAME_HEADER_WORDS.to_u64() + surface.cells.len() * WEB_CELL_WORDS.to_u64()
+}
+
+/// Returns the total byte size of `[FrameHeader | WebCell[]]`.
+pub fn WebFrameSurface.total_bytes(surface: WebFrameSurface) -> u64 needs {} {
+    surface.total_words() * 4u64
+}
+
+/// Packs `fb` into `surface` in row-major order and increments `header.revision`.
+pub fn WebFrameSurface.sync_from_framebuffer(
+    mut surface: WebFrameSurface,
+    fb: ecs.render.grid.FrameBuffer,
+) needs {} {
+    let w: u32 = fb.width()
+    let h: u32 = fb.height()
+    let count: u64 = w.to_u64() * h.to_u64()
+    if surface.cells.len() != count {
+        let blank: WebCell = glyph_to_web_cell(ecs.render.grid.Glyph.blank())
+        surface.cells = Vec.filled(count, blank)
+    }
+
+    let idx: u64 = 0
+    for row in 0..h.to_u64() {
+        for col in 0..w.to_u64() {
+            let cell: ecs.render.grid.Glyph = fb.get(col.to_i32(), row.to_i32()) ?? ecs.render.grid.Glyph.blank()
+            surface.cells[idx] = glyph_to_web_cell(cell)
+            idx += 1
+        }
+    }
+
+    surface.header.magic = WEB_FRAME_MAGIC
+    surface.header.version = WEB_FRAME_VERSION
+    surface.header.width = w
+    surface.header.height = h
+    surface.header.cell_count = count.to_u32()
+    surface.header.cell_stride_bytes = WEB_CELL_BYTES
+    surface.header.cells_offset_bytes = FRAME_HEADER_BYTES
+    surface.header.revision += 1
+}
+
+// --- Pure Numeric Browser Input Translation (`needs {}`) ---
+
+/// Decodes a browser modifier bitmask (`MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_SUPER`) into `ecs.kbm.Modifiers`.
+pub fn translate_modifiers(mods: u32) -> ecs.kbm.Modifiers needs {} {
+    ecs.kbm.Modifiers {
+        shift: (mods & MOD_SHIFT) != 0,
+        ctrl: (mods & MOD_CTRL) != 0,
+        alt: (mods & MOD_ALT) != 0,
+        super_key: (mods & MOD_SUPER) != 0,
+    }
+}
+
+priv fn translate_key_phase(phase: u32) -> Option<ecs.kbm.KeyPhase> needs {} {
+    if phase == KEY_PHASE_RELEASE {
+        .Some(.Release)
+    } else if phase == KEY_PHASE_PRESS {
+        .Some(.Press)
+    } else if phase == KEY_PHASE_REPEAT {
+        .Some(.Repeat)
+    } else {
+        .None
+    }
+}
+
+priv fn translate_mouse_button(button: u32) -> ecs.kbm.MouseButton needs {} {
+    if button == MOUSE_BUTTON_LEFT {
+        .Left
+    } else if button == MOUSE_BUTTON_MIDDLE {
+        .Middle
+    } else if button == MOUSE_BUTTON_RIGHT {
+        .Right
+    } else {
+        .Extra(button.to_u8())
+    }
+}
+
+/// Translates numeric browser keyboard input `(key_code, phase, mods)` into `ecs.kbm.KbmEvent`.
+/// Accepts special key constants (`KEY_*`), ASCII control codes (`0x08`, `0x09`, `0x0D`, `0x1B`, `0x7F`),
+/// and printable Unicode scalar values (`>= 0x20`). Returns `.None` for unknown codes or phases.
+pub fn translate_key_event(key_code: u32, phase: u32, mods: u32) -> Option<ecs.kbm.KbmEvent> needs {} {
+    let .Some(mapped_phase) = translate_key_phase(phase) else {
+        return .None
+    }
+    let mapped_mods: ecs.kbm.Modifiers = translate_modifiers(mods)
+
+    if mapped_mods.ctrl && (key_code == 'c' || key_code == 'C') {
+        return .Some(.Key { key: .CtrlC, phase: mapped_phase, mods: mapped_mods })
+    }
+
+    let mapped_key: Option<ecs.kbm.KeyCode> = if key_code == KEY_ARROW_UP {
+        .Some(.ArrowUp)
+    } else if key_code == KEY_ARROW_DOWN {
+        .Some(.ArrowDown)
+    } else if key_code == KEY_ARROW_LEFT {
+        .Some(.ArrowLeft)
+    } else if key_code == KEY_ARROW_RIGHT {
+        .Some(.ArrowRight)
+    } else if key_code == KEY_ENTER || key_code == 0x0D {
+        .Some(.Enter)
+    } else if key_code == KEY_ESCAPE || key_code == 0x1B {
+        .Some(.Escape)
+    } else if key_code == KEY_BACKSPACE || key_code == 0x08 {
+        .Some(.Backspace)
+    } else if key_code == KEY_TAB || key_code == 0x09 {
+        .Some(.Tab)
+    } else if key_code == KEY_INSERT {
+        .Some(.Insert)
+    } else if key_code == KEY_DELETE || key_code == 0x7F {
+        .Some(.Delete)
+    } else if key_code == KEY_HOME {
+        .Some(.Home)
+    } else if key_code == KEY_END {
+        .Some(.End)
+    } else if key_code == KEY_PAGE_UP {
+        .Some(.PageUp)
+    } else if key_code == KEY_PAGE_DOWN {
+        .Some(.PageDown)
+    } else if key_code >= KEY_F1 && key_code <= KEY_F12 {
+        .Some(.Function((key_code - KEY_F1 + 1).to_u8()))
+    } else if key_code == ' ' {
+        .Some(.Space)
+    } else if key_code >= 0x20 && key_code <= 0x10_FFFF {
+        match ecs.kbm.normalize_key_scalar(key_code) {
+            .Some(ch) => .Some(.Char(ch)),
+            .None => .None,
+        }
+    } else {
+        .None
+    }
+
+    if mapped_key is .Some(key) {
+        .Some(.Key { key, phase: mapped_phase, mods: mapped_mods })
+    } else {
+        .None
+    }
+}
+
+/// Translates numeric browser pointer/wheel input `(kind, button, mouse_x, mouse_y, mods)` into `ecs.kbm.KbmEvent`.
+pub fn translate_mouse_event(
+    kind: u32,
+    button: u32,
+    mouse_x: i32,
+    mouse_y: i32,
+    mods: u32,
+) -> Option<ecs.kbm.KbmEvent> needs {} {
+    let mapped_mods: ecs.kbm.Modifiers = translate_modifiers(mods)
+    let mapped_kind: Option<ecs.kbm.MouseEventKind> = if kind == MOUSE_KIND_MOVE {
+        .Some(.Move)
+    } else if kind == MOUSE_KIND_PRESS {
+        .Some(.Press(translate_mouse_button(button)))
+    } else if kind == MOUSE_KIND_RELEASE {
+        .Some(.Release(translate_mouse_button(button)))
+    } else if kind == MOUSE_KIND_SCROLL_UP {
+        .Some(.ScrollUp)
+    } else if kind == MOUSE_KIND_SCROLL_DOWN {
+        .Some(.ScrollDown)
+    } else if kind == MOUSE_KIND_SCROLL_LEFT {
+        .Some(.ScrollLeft)
+    } else if kind == MOUSE_KIND_SCROLL_RIGHT {
+        .Some(.ScrollRight)
+    } else if kind == MOUSE_KIND_LEAVE {
+        .Some(.Leave)
+    } else {
+        .None
+    }
+
+    if mapped_kind is .Some(k) {
+        .Some(.Mouse { kind: k, x: mouse_x, y: mouse_y, mods: mapped_mods })
+    } else {
+        .None
+    }
+}
+
+/// Translates browser focus gain/loss into `ecs.kbm.KbmEvent`.
+pub fn translate_focus_event(gained: bool) -> ecs.kbm.KbmEvent needs {} {
+    if gained { .FocusGained } else { .FocusLost }
+}
