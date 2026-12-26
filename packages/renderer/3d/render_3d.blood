@@ -1,0 +1,293 @@
+namespace plasma.render_3d
+
+// --- Pure 3D ECS Render Components (`needs {}`) ---
+
+/// Built-in 3D mesh primitive variant for a `Mesh3D` component.
+@derive(Copy, Eq, Hash, Show)
+pub enum MeshKind {
+    Box
+    Sphere
+}
+
+/// Pure 3D surface material with packed RGBA albedo and material flags.
+@derive(Copy, Eq, Hash, Show)
+pub struct Material3D {
+    pub rgba: u32
+    pub flags: u32
+}
+
+/// Constructs a solid-color `Material3D` with zero material flags.
+pub fn Material3D.solid(rgba: u32) -> Material3D needs {} {
+    Material3D { rgba, flags: 0u32 }
+}
+
+/// Pure 3D mesh component rendered at an entity's `plasma.math.Transform3D`.
+@derive(Copy, Eq, Hash, Show)
+pub struct Mesh3D {
+    pub kind: MeshKind
+    pub material: Material3D
+}
+
+/// Constructs a `Mesh3D` with explicit primitive `kind` and `material`.
+pub fn Mesh3D.new(kind: MeshKind, material: Material3D) -> Mesh3D needs {} {
+    Mesh3D { kind, material }
+}
+
+/// Constructs a solid-color unit box `Mesh3D`.
+pub fn Mesh3D.box(rgba: u32) -> Mesh3D needs {} {
+    Mesh3D { kind: .Box, material: Material3D.solid(rgba) }
+}
+
+/// Constructs a solid-color unit sphere `Mesh3D`.
+pub fn Mesh3D.sphere(rgba: u32) -> Mesh3D needs {} {
+    Mesh3D { kind: .Sphere, material: Material3D.solid(rgba) }
+}
+
+/// 3D right-handed perspective camera with look-at target, clip planes, viewport size, and clear color.
+@derive(Copy, Eq, Show)
+pub struct Camera3D {
+    pub position: plasma.math.Vec3
+    pub target: plasma.math.Vec3
+    pub up: plasma.math.Vec3
+    pub fov_y_rad: f32
+    pub near: f32
+    pub far: f32
+    pub viewport_width: u32
+    pub viewport_height: u32
+    pub clear_rgba: u32
+}
+
+/// Constructs a default `Camera3D` at `(0, 2, 6)` looking at the origin with a 45-degree vertical FOV.
+pub fn Camera3D.new(viewport_width: u32, viewport_height: u32) -> Camera3D needs {} {
+    Camera3D {
+        position: plasma.math.Vec3.new(0.0f32, 2.0f32, 6.0f32),
+        target: plasma.math.Vec3.zero(),
+        up: plasma.math.Vec3.unit_y(),
+        fov_y_rad: 0.7853982f32,
+        near: 0.1f32,
+        far: 100.0f32,
+        viewport_width,
+        viewport_height,
+        clear_rgba: plasma.rhi.pack_rgba(226u8, 232u8, 240u8, 255u8),
+    }
+}
+
+/// Returns the viewport aspect ratio (`width / height`), falling back to `1.0` when `viewport_height == 0`.
+pub fn Camera3D.aspect(cam: Camera3D) -> f32 needs {} {
+    if cam.viewport_height == 0u32 {
+        1.0f32
+    } else {
+        cam.viewport_width.to_f32() / cam.viewport_height.to_f32()
+    }
+}
+
+/// Computes the right-handed view matrix for `cam`.
+pub fn Camera3D.view_matrix(cam: Camera3D) -> plasma.math.Mat4 needs {} {
+    plasma.math.Mat4.look_at(cam.position, cam.target, cam.up)
+}
+
+/// Computes the WebGPU `[0, 1]` depth perspective projection matrix for `cam`.
+pub fn Camera3D.projection_matrix(cam: Camera3D) -> plasma.math.Mat4 needs {} {
+    plasma.math.Mat4.perspective(cam.fov_y_rad, cam.aspect(), cam.near, cam.far)
+}
+
+/// Computes the combined view-projection matrix (`projection * view`) for `cam`.
+pub fn Camera3D.view_projection_matrix(cam: Camera3D) -> plasma.math.Mat4 needs {} {
+    plasma.math.Mat4.mul(cam.projection_matrix(), cam.view_matrix())
+}
+
+// --- DrawList3D & Pure ECS Render Systems (`needs {}`) ---
+
+/// Retained pure 3D draw-list builder producing `Instance3D` records and GPU-aligned headers.
+pub struct DrawList3D {
+    priv header: plasma.rhi.webgpu.DrawList3DHeader
+    priv uniforms: plasma.rhi.webgpu.SceneUniforms3D
+    priv instances: Vec<plasma.rhi.webgpu.Instance3D>
+}
+
+priv fn default_header_3d() -> plasma.rhi.webgpu.DrawList3DHeader needs {} {
+    plasma.rhi.webgpu.DrawList3DHeader {
+        magic: plasma.rhi.webgpu.DRAW_LIST_3D_MAGIC,
+        version: plasma.rhi.webgpu.DRAW_LIST_3D_VERSION,
+        revision: 0u32,
+        flags: 0u32,
+        viewport_width: 0u32,
+        viewport_height: 0u32,
+        clear_rgba: 0u32,
+        uniform_offset_bytes: plasma.rhi.webgpu.UNIFORM_3D_OFFSET_BYTES,
+        uniform_bytes: plasma.rhi.webgpu.SCENE_UNIFORMS_3D_BYTES,
+        instance_offset_bytes: plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES,
+        instance_count: 0u32,
+        instance_stride_bytes: plasma.rhi.webgpu.INSTANCE_3D_BYTES,
+        culled_count: 0u32,
+        total_bytes: plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES,
+        pad0: 0u32,
+        pad1: 0u32,
+    }
+}
+
+priv fn default_uniforms_3d() -> plasma.rhi.webgpu.SceneUniforms3D needs {} {
+    let ident: plasma.math.Mat4 = plasma.math.Mat4.identity()
+    plasma.rhi.webgpu.SceneUniforms3D {
+        view_proj: ident.m,
+        camera_pos_x: 0.0f32,
+        camera_pos_y: 0.0f32,
+        camera_pos_z: 0.0f32,
+        camera_pad: 0.0f32,
+        light_dir_x: 0.0f32,
+        light_dir_y: 1.0f32,
+        light_dir_z: 0.0f32,
+        light_pad: 0.0f32,
+        clear_r: 0.0f32,
+        clear_g: 0.0f32,
+        clear_b: 0.0f32,
+        clear_a: 1.0f32,
+        viewport_w: 0.0f32,
+        viewport_h: 0.0f32,
+        time_sec: 0.0f32,
+        instance_count: 0u32,
+    }
+}
+
+/// Constructs an empty `DrawList3D` with default initial capacity.
+pub fn DrawList3D.new() -> DrawList3D needs {} {
+    DrawList3D.with_capacity(128u64)
+}
+
+/// Constructs an empty `DrawList3D` preallocated for `cap` instances.
+pub fn DrawList3D.with_capacity(cap: u64) -> DrawList3D needs {} {
+    DrawList3D {
+        header: default_header_3d(),
+        uniforms: default_uniforms_3d(),
+        instances: Vec.with_capacity(cap),
+    }
+}
+
+/// Begins a new frame, clearing queued instances while retaining capacity and updating camera and light uniforms.
+pub fn DrawList3D.begin_frame(
+    mut list: DrawList3D,
+    camera: Camera3D,
+    light_dir: plasma.math.Vec3,
+    time_sec: f32,
+) needs {} {
+    list.instances.clear()
+
+    let vp: plasma.math.Mat4 = camera.view_projection_matrix()
+    let norm_light: plasma.math.Vec3 = plasma.math.Vec3.normalize(light_dir)
+    let safe_light: plasma.math.Vec3 = if plasma.math.Vec3.length_squared(norm_light) > 0.5f32 {
+        norm_light
+    } else {
+        plasma.math.Vec3.normalize(plasma.math.Vec3.new(0.4f32, 0.85f32, 0.5f32))
+    }
+    let (clear_r, clear_g, clear_b, clear_a): (f32, f32, f32, f32) = plasma.rhi.unpack_rgba_f32(camera.clear_rgba)
+
+    list.header.viewport_width = camera.viewport_width
+    list.header.viewport_height = camera.viewport_height
+    list.header.clear_rgba = camera.clear_rgba
+    list.header.instance_count = 0u32
+    list.header.culled_count = 0u32
+    list.header.total_bytes = plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES
+
+    list.uniforms.view_proj = vp.m
+    list.uniforms.camera_pos_x = camera.position.x
+    list.uniforms.camera_pos_y = camera.position.y
+    list.uniforms.camera_pos_z = camera.position.z
+    list.uniforms.camera_pad = 0.0f32
+    list.uniforms.light_dir_x = safe_light.x
+    list.uniforms.light_dir_y = safe_light.y
+    list.uniforms.light_dir_z = safe_light.z
+    list.uniforms.light_pad = 0.0f32
+    list.uniforms.clear_r = clear_r
+    list.uniforms.clear_g = clear_g
+    list.uniforms.clear_b = clear_b
+    list.uniforms.clear_a = clear_a
+    list.uniforms.viewport_w = camera.viewport_width.to_f32()
+    list.uniforms.viewport_h = camera.viewport_height.to_f32()
+    list.uniforms.time_sec = time_sec
+    list.uniforms.instance_count = 0u32
+}
+
+/// Appends `inst` to the current frame's 3D draw list.
+pub fn DrawList3D.push_instance(mut list: DrawList3D, inst: plasma.rhi.webgpu.Instance3D) needs {} {
+    list.instances.push(inst)
+}
+
+/// Finalizes the frame, aligning `total_bytes` to `plasma.rhi.WEBGPU_ROW_ALIGN`, incrementing `revision`,
+/// and synchronizing instance counts in the header and uniform block.
+pub fn DrawList3D.finish_frame(mut list: DrawList3D) needs {} {
+    let count: u32 = list.instances.len().to_u32()
+    let raw_bytes: u32 = plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES + count * plasma.rhi.webgpu.INSTANCE_3D_BYTES
+    let aligned_bytes: u32 = plasma.rhi.align_up_u32(raw_bytes, plasma.rhi.WEBGPU_ROW_ALIGN) ?? raw_bytes
+
+    list.header.magic = plasma.rhi.webgpu.DRAW_LIST_3D_MAGIC
+    list.header.version = plasma.rhi.webgpu.DRAW_LIST_3D_VERSION
+    list.header.revision += 1u32
+    list.header.uniform_offset_bytes = plasma.rhi.webgpu.UNIFORM_3D_OFFSET_BYTES
+    list.header.uniform_bytes = plasma.rhi.webgpu.SCENE_UNIFORMS_3D_BYTES
+    list.header.instance_offset_bytes = plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES
+    list.header.instance_count = count
+    list.header.instance_stride_bytes = plasma.rhi.webgpu.INSTANCE_3D_BYTES
+    list.header.total_bytes = aligned_bytes
+
+    list.uniforms.instance_count = count
+}
+
+/// Returns the current `DrawList3DHeader`.
+pub fn DrawList3D.header(list: DrawList3D) -> plasma.rhi.webgpu.DrawList3DHeader needs {} {
+    list.header
+}
+
+/// Returns the current `SceneUniforms3D`.
+pub fn DrawList3D.uniforms(list: DrawList3D) -> plasma.rhi.webgpu.SceneUniforms3D needs {} {
+    list.uniforms
+}
+
+/// Borrows the contiguous `Instance3D` slice for the finalized frame.
+pub fn DrawList3D.instances_view(list: DrawList3D) -> [plasma.rhi.webgpu.Instance3D] needs {} {
+    list.instances.view_of()
+}
+
+/// Returns the total aligned byte size of the serialized 3D draw-list buffer.
+pub fn DrawList3D.total_bytes(list: DrawList3D) -> u64 needs {} {
+    list.header.total_bytes.to_u64()
+}
+
+/// Pure ECS system (`needs {}`): collects `(Transform3D, Mesh3D)` entities into `list`, skipping zero-scale entities.
+pub fn sys_collect_meshes(
+    transforms: plasma.storage.SparseSet<plasma.math.Transform3D>,
+    meshes: plasma.storage.SparseSet<Mesh3D>,
+    mut list: DrawList3D,
+) needs {} {
+    plasma.storage.query_2(transforms, meshes) { _entity, t, m =>
+        if t.scale.x != 0.0f32 || t.scale.y != 0.0f32 || t.scale.z != 0.0f32 {
+            let model: plasma.math.Mat4 = t.to_mat4()
+            let mesh_kind: u32 = match m.kind {
+                .Box => plasma.rhi.webgpu.MESH_KIND_BOX,
+                .Sphere => plasma.rhi.webgpu.MESH_KIND_SPHERE,
+            }
+            list.push_instance(
+                plasma.rhi.webgpu.Instance3D {
+                    model: model.m,
+                    rgba: m.material.rgba,
+                    mesh_kind,
+                    material_flags: m.material.flags,
+                    pad0: 0u32,
+                },
+            )
+        }
+    }
+}
+
+/// Pure ECS system (`needs {}`): builds a complete `DrawList3D` for the frame.
+pub fn sys_build_draw_list_3d(
+    transforms: plasma.storage.SparseSet<plasma.math.Transform3D>,
+    meshes: plasma.storage.SparseSet<Mesh3D>,
+    camera: Camera3D,
+    light_dir: plasma.math.Vec3,
+    time_sec: f32,
+    mut list: DrawList3D,
+) needs {} {
+    list.begin_frame(camera, light_dir, time_sec)
+    sys_collect_meshes(transforms, meshes, mut list)
+    list.finish_frame()
+}

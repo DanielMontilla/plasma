@@ -1,0 +1,12 @@
+/// `plasma.render_3d`: pure 3D ECS render components, perspective camera, and WebGPU 3D draw-list assembly.
+Package {
+    name: "plasma.render_3d"
+    caps: []
+    deps: [
+        Dep { name: "plasma.entity" }
+        Dep { name: "plasma.storage" }
+        Dep { name: "plasma.math" }
+        Dep { name: "plasma.rhi" }
+        Dep { name: "plasma.rhi.webgpu" }
+    ]
+}
