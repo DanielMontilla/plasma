@@ -26,3 +26,160 @@ test "Vec2 and Transform2D constructors preserve expected defaults" {
     assert full.scale_x == 2.0f32
     assert full.scale_y == 3.0f32
 }
+
+priv fn approx_eq(a: f32, b: f32, eps: f32) -> bool needs {} {
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn vec3_approx_eq(a: Vec3, b: Vec3, eps: f32) -> bool needs {} {
+    approx_eq(a.x, b.x, eps) && approx_eq(a.y, b.y, eps) && approx_eq(a.z, b.z, eps)
+}
+
+test "Vec3 constructors, arithmetic, dot, cross, normalize, and lerp" {
+    assert Vec3.zero() == Vec3.new(0.0f32, 0.0f32, 0.0f32)
+    assert Vec3.one() == Vec3.new(1.0f32, 1.0f32, 1.0f32)
+    assert Vec3.unit_x() == Vec3.new(1.0f32, 0.0f32, 0.0f32)
+    assert Vec3.unit_y() == Vec3.new(0.0f32, 1.0f32, 0.0f32)
+    assert Vec3.unit_z() == Vec3.new(0.0f32, 0.0f32, 1.0f32)
+
+    let a: Vec3 = Vec3.new(1.0f32, 2.0f32, 3.0f32)
+    let b: Vec3 = Vec3.new(4.0f32, -5.0f32, 6.0f32)
+    assert Vec3.add(a, b) == Vec3.new(5.0f32, -3.0f32, 9.0f32)
+    assert Vec3.sub(a, b) == Vec3.new(-3.0f32, 7.0f32, -3.0f32)
+    assert Vec3.scale(a, 2.5f32) == Vec3.new(2.5f32, 5.0f32, 7.5f32)
+    assert Vec3.neg(a) == Vec3.new(-1.0f32, -2.0f32, -3.0f32)
+    assert Vec3.dot(a, b) == 12.0f32
+
+    assert Vec3.cross(Vec3.unit_x(), Vec3.unit_y()) == Vec3.unit_z()
+    assert Vec3.cross(Vec3.unit_y(), Vec3.unit_z()) == Vec3.unit_x()
+    assert Vec3.cross(Vec3.unit_z(), Vec3.unit_x()) == Vec3.unit_y()
+    assert Vec3.cross(Vec3.unit_y(), Vec3.unit_x()) == Vec3.neg(Vec3.unit_z())
+
+    let v: Vec3 = Vec3.new(3.0f32, 4.0f32, 0.0f32)
+    assert Vec3.length_squared(v) == 25.0f32
+    assert approx_eq(Vec3.length(v), 5.0f32, 1.0e-5f32)
+    let vn: Vec3 = Vec3.normalize(v)
+    assert vec3_approx_eq(vn, Vec3.new(0.6f32, 0.8f32, 0.0f32), 1.0e-5f32)
+    assert approx_eq(Vec3.length(vn), 1.0f32, 1.0e-5f32)
+
+    // Degenerate zero / tiny vectors normalize safely to zero.
+    assert Vec3.normalize(Vec3.zero()) == Vec3.zero()
+    assert Vec3.normalize(Vec3.new(1.0e-7f32, 0.0f32, 0.0f32)) == Vec3.zero()
+
+    let mid: Vec3 = Vec3.lerp(Vec3.new(0.0f32, 10.0f32, -4.0f32), Vec3.new(8.0f32, 20.0f32, 4.0f32), 0.25f32)
+    assert vec3_approx_eq(mid, Vec3.new(2.0f32, 12.5f32, -2.0f32), 1.0e-5f32)
+}
+
+test "Mat4 identity, mul, translation, scale, rotations, and TRS composition" {
+    let id: Mat4 = Mat4.identity()
+    let p: Vec3 = Vec3.new(2.0f32, -3.0f32, 5.0f32)
+    assert Mat4.transform_point(id, p) == p
+    assert Mat4.transform_vec(id, p) == p
+
+    let t: Mat4 = Mat4.translation(Vec3.new(10.0f32, -2.0f32, 3.0f32))
+    assert Mat4.mul(id, t) == t
+    assert Mat4.mul(t, id) == t
+    assert Mat4.transform_point(t, p) == Vec3.new(12.0f32, -5.0f32, 8.0f32)
+    // Direction vectors ignore translation.
+    assert Mat4.transform_vec(t, p) == p
+
+    let s: Mat4 = Mat4.scale(Vec3.new(2.0f32, 3.0f32, 4.0f32))
+    assert Mat4.transform_point(s, Vec3.new(1.0f32, -2.0f32, 0.5f32)) == Vec3.new(2.0f32, -6.0f32, 2.0f32)
+
+    let rx: Mat4 = Mat4.rotation_x(std.f32.HALF_PI)
+    assert vec3_approx_eq(Mat4.transform_point(rx, Vec3.unit_y()), Vec3.unit_z(), 1.0e-5f32)
+
+    let ry: Mat4 = Mat4.rotation_y(std.f32.HALF_PI)
+    assert vec3_approx_eq(Mat4.transform_point(ry, Vec3.unit_z()), Vec3.unit_x(), 1.0e-5f32)
+
+    let rz: Mat4 = Mat4.rotation_z(std.f32.HALF_PI)
+    assert vec3_approx_eq(Mat4.transform_point(rz, Vec3.unit_x()), Vec3.unit_y(), 1.0e-5f32)
+
+    // TRS applies S, then Rx, Ry, Rz, then T:
+    // (1, 0, 0) --S(2,1,1)--> (2, 0, 0) --Rz(pi/2)--> (0, 2, 0) --T(3, 4, 5)--> (3, 6, 5).
+    let trs: Mat4 = Mat4.from_trs(
+        Vec3.new(3.0f32, 4.0f32, 5.0f32),
+        Vec3.new(0.0f32, 0.0f32, std.f32.HALF_PI),
+        Vec3.new(2.0f32, 1.0f32, 1.0f32),
+    )
+    assert vec3_approx_eq(
+        Mat4.transform_point(trs, Vec3.unit_x()),
+        Vec3.new(3.0f32, 6.0f32, 5.0f32),
+        1.0e-5f32,
+    )
+}
+
+test "Mat4.look_at maps eye to origin and target along -Z" {
+    let eye: Vec3 = Vec3.new(0.0f32, 5.0f32, 10.0f32)
+    let target: Vec3 = Vec3.new(0.0f32, 0.0f32, 0.0f32)
+    let view: Mat4 = Mat4.look_at(eye, target, Vec3.unit_y())
+
+    let eye_view: Vec3 = Mat4.transform_point(view, eye)
+    assert vec3_approx_eq(eye_view, Vec3.zero(), 1.0e-5f32)
+
+    let target_view: Vec3 = Mat4.transform_point(view, target)
+    let dist: f32 = Vec3.length(Vec3.sub(target, eye))
+    assert vec3_approx_eq(target_view, Vec3.new(0.0f32, 0.0f32, -dist), 1.0e-5f32)
+
+    // World +X remains camera +X when looking straight along the YZ plane.
+    let right_view: Vec3 = Mat4.transform_vec(view, Vec3.unit_x())
+    assert vec3_approx_eq(right_view, Vec3.unit_x(), 1.0e-5f32)
+
+    // Degenerate eye == target and parallel up stay finite.
+    let deg: Mat4 = Mat4.look_at(Vec3.zero(), Vec3.zero(), Vec3.unit_y())
+    for i in 0..16u64 {
+        assert std.f32.is_finite(deg.m[i])
+    }
+    let par: Mat4 = Mat4.look_at(Vec3.zero(), Vec3.unit_y(), Vec3.unit_y())
+    for i in 0..16u64 {
+        assert std.f32.is_finite(par.m[i])
+    }
+}
+
+test "Mat4.perspective maps near to z=0 and far to z=1 in WebGPU clip space" {
+    let near: f32 = 0.5f32
+    let far: f32 = 100.0f32
+    let proj: Mat4 = Mat4.perspective(std.f32.HALF_PI, 16.0f32 / 9.0f32, near, far)
+
+    // Check expected WebGPU perspective entries for fov_y = pi/2 (f = 1.0).
+    assert approx_eq(proj.m[0], 9.0f32 / 16.0f32, 1.0e-5f32)
+    assert approx_eq(proj.m[5], 1.0f32, 1.0e-5f32)
+    assert approx_eq(proj.m[11], -1.0f32, 1.0e-5f32)
+    assert approx_eq(proj.m[15], 0.0f32, 1.0e-5f32)
+
+    let p_near: Vec3 = Mat4.transform_point(proj, Vec3.new(0.0f32, 0.0f32, -near))
+    assert vec3_approx_eq(p_near, Vec3.new(0.0f32, 0.0f32, 0.0f32), 1.0e-5f32)
+
+    let p_far: Vec3 = Mat4.transform_point(proj, Vec3.new(0.0f32, 0.0f32, -far))
+    assert vec3_approx_eq(p_far, Vec3.new(0.0f32, 0.0f32, 1.0f32), 1.0e-5f32)
+
+    let p_mid: Vec3 = Mat4.transform_point(proj, Vec3.new(0.0f32, 0.0f32, -10.0f32))
+    assert p_mid.z > 0.0f32 && p_mid.z < 1.0f32
+
+    // Degenerate perspective parameters fall back cleanly without NaN or Inf.
+    let safe: Mat4 = Mat4.perspective(0.0f32, -1.0f32, -5.0f32, -10.0f32)
+    for i in 0..16u64 {
+        assert std.f32.is_finite(safe.m[i])
+    }
+}
+
+test "Transform3D constructors and to_mat4" {
+    let id: Transform3D = Transform3D.identity()
+    assert id.position == Vec3.zero()
+    assert id.rotation == Vec3.zero()
+    assert id.scale == Vec3.one()
+    assert Transform3D.to_mat4(id) == Mat4.identity()
+
+    let t1: Transform3D = Transform3D.new(Vec3.new(1.0f32, 2.0f32, 3.0f32))
+    let t2: Transform3D = Transform3D.from_xyz(1.0f32, 2.0f32, 3.0f32)
+    assert t1 == t2
+
+    let full: Transform3D = Transform3D.from_trs(
+        Vec3.new(-2.0f32, 4.0f32, 6.0f32),
+        Vec3.new(0.25f32, 0.5f32, -0.75f32),
+        Vec3.new(1.5f32, 2.0f32, 0.5f32),
+    )
+    let m: Mat4 = Transform3D.to_mat4(full)
+    let expected: Mat4 = Mat4.from_trs(full.position, full.rotation, full.scale)
+    assert m == expected
+}

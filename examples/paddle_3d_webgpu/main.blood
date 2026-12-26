@@ -1,0 +1,781 @@
+namespace examples.paddle_3d_webgpu
+
+// --- Simulation, World & Physics Constants (`needs {}`) ---
+//
+// Unit mesh convention shared with `web/presenter.js`:
+// - Unit box: `[-0.5, 0.5]^3` (side length `1.0`), so `Transform3D.scale` equals `(width, height, depth)`.
+// - Unit sphere: radius `0.5` (diameter `1.0`), so `Transform3D.scale` equals `(diameter, diameter, diameter)`.
+
+pub const FIXED_DELTA_SECONDS: f64 = 1.0 / 60.0
+pub const FIXED_DT: f32 = 1.0f32 / 60.0f32
+pub const TICK_INTERVAL_NS: u64 = 16_666_666u64
+
+pub const DEFAULT_VIEWPORT_W: u32 = 1280u32
+pub const DEFAULT_VIEWPORT_H: u32 = 720u32
+
+pub const PADDLE_W: f32 = 2.2f32
+pub const PADDLE_H: f32 = 0.22f32
+pub const PADDLE_D: f32 = 1.35f32
+pub const PADDLE_HALF_W: f32 = 1.1f32
+pub const PADDLE_HALF_H: f32 = 0.11f32
+
+pub const HANDLE_W: f32 = 0.36f32
+pub const HANDLE_H: f32 = 0.20f32
+pub const HANDLE_D: f32 = 0.95f32
+pub const HANDLE_OFFSET_Z: f32 = 1.08f32
+
+pub const BALL_DIAMETER: f32 = 0.42f32
+pub const BALL_RADIUS: f32 = 0.21f32
+
+pub const GRAVITY: f32 = -11.5f32
+pub const FLOOR_MISS_Y: f32 = -2.6f32
+
+pub const ORBIT_RADIUS: f32 = 7.2f32
+pub const PADDLE_Y: f32 = 0.0f32
+
+pub const TAU: f32 = 6.2831853f32
+pub const PI: f32 = 3.1415927f32
+pub const DEG_TO_RAD: f32 = 0.017453292f32
+pub const RAD_TO_DEG: f32 = 57.29578f32
+
+pub const PADDLE_MAX_OMEGA: f32 = 1.45f32
+pub const PADDLE_ACCEL_BLEND: f32 = 0.16f32
+pub const PADDLE_DECEL_BLEND: f32 = 0.11f32
+pub const CAMERA_FOLLOW_BLEND: f32 = 0.22f32
+pub const PADDLE_ROLL_GAIN: f32 = 0.22f32
+pub const PADDLE_MAX_ROLL: f32 = 0.36f32
+pub const PADDLE_ROLL_BLEND: f32 = 0.20f32
+pub const MAX_BALL_OMEGA: f32 = 0.85f32
+pub const STRAIGHT_HIT_THRESHOLD: f32 = 0.14f32
+pub const STRAIGHT_HIT_MIN_VARIANCE: f32 = 0.16f32
+pub const STRAIGHT_HIT_VARIANCE_SPAN: f32 = 0.18f32
+
+pub const DEFAULT_FOV_DEG: f32 = 48.0f32
+pub const MIN_FOV_DEG: f32 = 35.0f32
+pub const MAX_FOV_DEG: f32 = 90.0f32
+pub const MIN_EXPOSURE: f32 = 0.5f32
+pub const MAX_EXPOSURE: f32 = 1.8f32
+
+// --- Pure 3D ECS Simulation Session (`needs {}`) ---
+
+/// Explicit 3D ECS paddle and ping pong ball simulation built on `plasma.render_3d` and `plasma.input`.
+pub struct Paddle3DSession {
+    pub entities: plasma.entity.EntityAllocator
+    pub transforms: plasma.storage.SparseSet<plasma.math.Transform3D>
+    pub meshes: plasma.storage.SparseSet<plasma.render_3d.Mesh3D>
+    pub blade_entity: plasma.entity.EntityId
+    pub handle_entity: plasma.entity.EntityId
+    pub ball_entity: plasma.entity.EntityId
+    pub camera: plasma.render_3d.Camera3D
+    pub render_settings: plasma.render_3d.RenderSettings3D
+    pub draw_list: plasma.render_3d.DrawList3D
+    pub tick_state: plasma.schedule.TickState
+    pub accumulator: plasma.schedule.FixedStepAccumulator
+    pub kbm: plasma.input.KbmState
+    pub paddle_angle: f32
+    pub paddle_omega: f32
+    pub paddle_roll: f32
+    pub paddle_pitch: f32
+    pub paddle_dip: f32
+    pub paddle_dip_vel: f32
+    pub camera_angle: f32
+    pub paddle_x: f32
+    pub paddle_y: f32
+    pub paddle_z: f32
+    pub ball_angle: f32
+    pub ball_omega: f32
+    pub ball_x: f32
+    pub ball_y: f32
+    pub ball_z: f32
+    pub ball_vy: f32
+    pub bounces: u32
+    pub best_bounces: u32
+    pub misses: u32
+    pub sim_time_sec: f32
+    priv variance_state: u64
+    priv started: bool
+    priv dirty: bool
+}
+
+// --- Pure Math & Scene Helpers (`needs {}`) ---
+
+priv fn next_straight_hit_variance(mut state: u64) -> f32 needs {} {
+    let mixed: u64 = ((state & 0xFFFF_FFFFu64) * 1664525u64 + 1013904223u64) & 0xFFFF_FFFFu64
+    state = mixed
+    let sign: f32 = if ((mixed >> 16u64) & 1u64) == 0u64 { 1.0f32 } else { -1.0f32 }
+    let unit: f32 = ((mixed >> 17u64) & 0x7FFFu64).to_f32() / 32767.0f32
+    sign * (STRAIGHT_HIT_MIN_VARIANCE + unit * STRAIGHT_HIT_VARIANCE_SPAN)
+}
+
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 needs {} {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn wrap_angle_tau(angle: f32) -> f32 needs {} {
+    let a: f32 = angle
+    while a < 0.0f32 {
+        a += TAU
+    }
+    while a >= TAU {
+        a -= TAU
+    }
+    a
+}
+
+priv fn wrap_signed_pi(angle: f32) -> f32 needs {} {
+    let a: f32 = angle
+    while a > PI {
+        a -= TAU
+    }
+    while a < -PI {
+        a += TAU
+    }
+    a
+}
+
+priv fn orbit_pos(angle: f32, radius: f32, y: f32) -> plasma.math.Vec3 needs {} {
+    let (s, c): (f32, f32) = std.f32.sin_cos(angle)
+    plasma.math.Vec3.new(s * radius, y, -c * radius)
+}
+
+/// Converts intrinsic `Ry(yaw) * Rz(roll) * Rx(pitch)` into the `Rz * Ry * Rx` Euler vector expected by `Transform3D`.
+priv fn euler_zyx_from_yrp(yaw: f32, roll: f32, pitch: f32) -> plasma.math.Vec3 needs {} {
+    if std.f32.abs(roll) < 1.0e-4f32 {
+        return plasma.math.Vec3.new(pitch, yaw, 0.0f32)
+    }
+    let (sy, cy): (f32, f32) = std.f32.sin_cos(yaw)
+    let (sr, cr): (f32, f32) = std.f32.sin_cos(roll)
+    let (sp, cp): (f32, f32) = std.f32.sin_cos(pitch)
+
+    let m00: f32 = cy * cr
+    let m10: f32 = sr
+    let m20: f32 = -sy * cr
+    let m21: f32 = sy * sr * cp + cy * sp
+    let m22: f32 = -sy * sr * sp + cy * cp
+
+    let sin_ey: f32 = clamp_f32(-m20, -1.0f32, 1.0f32)
+    if std.f32.abs(sin_ey) > 0.9999f32 {
+        return plasma.math.Vec3.new(pitch, yaw, 0.0f32)
+    }
+    let ey: f32 = std.f32.asin(sin_ey)
+    let ez: f32 = std.f32.atan2(m10, m00)
+    let ex: f32 = std.f32.atan2(m21, m22)
+    plasma.math.Vec3.new(ex, ey, ez)
+}
+
+priv fn default_camera(width_px: u32, height_px: u32) -> plasma.render_3d.Camera3D needs {} {
+    let w: u32 = if width_px > 0u32 { width_px } else { DEFAULT_VIEWPORT_W }
+    let h: u32 = if height_px > 0u32 { height_px } else { DEFAULT_VIEWPORT_H }
+    plasma.render_3d.Camera3D {
+        position: plasma.math.Vec3.new(0.0f32, 2.6f32, 0.0f32),
+        target: orbit_pos(0.0f32, ORBIT_RADIUS, 0.85f32),
+        up: plasma.math.Vec3.unit_y(),
+        fov_y_rad: DEFAULT_FOV_DEG * DEG_TO_RAD,
+        near: 0.1f32,
+        far: 120.0f32,
+        viewport_width: w,
+        viewport_height: h,
+        clear_rgba: plasma.rhi.pack_rgba(14u8, 18u8, 25u8, 255u8),
+    }
+}
+
+priv fn spawn_entity(mut s: Paddle3DSession) -> Option<plasma.entity.EntityId> needs {} {
+    (try s.entities.spawn()).ok()
+}
+
+priv fn sync_scene_transforms(mut s: Paddle3DSession) needs {} {
+    let visual_y: f32 = s.paddle_y + s.paddle_dip
+    let blade_pos: plasma.math.Vec3 = orbit_pos(s.paddle_angle, ORBIT_RADIUS, visual_y)
+    let (sp, cp): (f32, f32) = std.f32.sin_cos(s.paddle_pitch)
+    let handle_radius: f32 = ORBIT_RADIUS - HANDLE_OFFSET_Z * cp
+    let handle_y: f32 = visual_y + HANDLE_OFFSET_Z * sp
+    let handle_pos: plasma.math.Vec3 = orbit_pos(s.paddle_angle, handle_radius, handle_y)
+    let ball_pos: plasma.math.Vec3 = orbit_pos(s.ball_angle, ORBIT_RADIUS, s.ball_y)
+
+    s.paddle_x = blade_pos.x
+    s.paddle_z = blade_pos.z
+    s.ball_x = ball_pos.x
+    s.ball_z = ball_pos.z
+
+    let paddle_rot: plasma.math.Vec3 = euler_zyx_from_yrp(-s.paddle_angle, s.paddle_roll, s.paddle_pitch)
+    s.transforms.insert(
+        s.blade_entity,
+        plasma.math.Transform3D.from_trs(
+            blade_pos,
+            paddle_rot,
+            plasma.math.Vec3.new(PADDLE_W, PADDLE_H, PADDLE_D),
+        ),
+    )
+    s.transforms.insert(
+        s.handle_entity,
+        plasma.math.Transform3D.from_trs(
+            handle_pos,
+            paddle_rot,
+            plasma.math.Vec3.new(HANDLE_W, HANDLE_H, HANDLE_D),
+        ),
+    )
+    s.transforms.insert(
+        s.ball_entity,
+        plasma.math.Transform3D.from_trs(
+            ball_pos,
+            plasma.math.Vec3.zero(),
+            plasma.math.Vec3.new(BALL_DIAMETER, BALL_DIAMETER, BALL_DIAMETER),
+        ),
+    )
+
+    s.camera.position = plasma.math.Vec3.new(0.0f32, 2.6f32, 0.0f32)
+    s.camera.target = orbit_pos(s.camera_angle, ORBIT_RADIUS, 0.85f32)
+}
+
+priv fn rebuild_draw_list(mut s: Paddle3DSession) needs {} {
+    let light_dir: plasma.math.Vec3 = plasma.math.Vec3.new(0.45f32, 0.85f32, 0.55f32)
+    plasma.render_3d.sys_build_draw_list_3d_with_settings(
+        s.transforms,
+        s.meshes,
+        s.camera,
+        light_dir,
+        s.sim_time_sec,
+        s.render_settings,
+        mut s.draw_list,
+    )
+}
+
+priv fn populate_world(mut s: Paddle3DSession) needs {} {
+    s.entities = plasma.entity.EntityAllocator.new()
+    s.transforms.clear()
+    s.meshes.clear()
+
+    s.paddle_angle = 0.0f32
+    s.paddle_omega = 0.0f32
+    s.paddle_roll = 0.0f32
+    s.paddle_pitch = 0.0f32
+    s.paddle_dip = 0.0f32
+    s.paddle_dip_vel = 0.0f32
+    s.camera_angle = 0.0f32
+    s.paddle_x = 0.0f32
+    s.paddle_y = PADDLE_Y
+    s.paddle_z = -ORBIT_RADIUS
+    s.ball_angle = 0.0f32
+    s.ball_omega = 0.0f32
+    s.ball_x = 0.0f32
+    s.ball_y = 2.8f32
+    s.ball_z = -ORBIT_RADIUS
+    s.ball_vy = 0.0f32
+    s.bounces = 0u32
+    s.sim_time_sec = 0.0f32
+
+    if spawn_entity(mut s) is .Some(blade_ent) {
+        s.blade_entity = blade_ent
+        s.meshes.insert(
+            blade_ent,
+            plasma.render_3d.Mesh3D.box(plasma.rhi.pack_rgba(218u8, 62u8, 56u8, 255u8)),
+        )
+    }
+    if spawn_entity(mut s) is .Some(handle_ent) {
+        s.handle_entity = handle_ent
+        s.meshes.insert(
+            handle_ent,
+            plasma.render_3d.Mesh3D.box(plasma.rhi.pack_rgba(186u8, 134u8, 82u8, 255u8)),
+        )
+    }
+    if spawn_entity(mut s) is .Some(ball_ent) {
+        s.ball_entity = ball_ent
+        s.meshes.insert(
+            ball_ent,
+            plasma.render_3d.Mesh3D.sphere(plasma.rhi.pack_rgba(255u8, 248u8, 232u8, 255u8)),
+        )
+    }
+
+    sync_scene_transforms(mut s)
+}
+
+// --- Pure ECS Session Lifecycle & Systems (`needs {}`) ---
+
+/// Constructs a fresh `Paddle3DSession` with paddle blade, wooden handle, and ping pong ball.
+pub fn Paddle3DSession.new(width_px: u32, height_px: u32) -> Paddle3DSession needs {} {
+    let session: Paddle3DSession = Paddle3DSession {
+        entities: plasma.entity.EntityAllocator.new(),
+        transforms: plasma.storage.SparseSet.with_capacity(16),
+        meshes: plasma.storage.SparseSet.with_capacity(16),
+        blade_entity: plasma.entity.EntityId.new(0u32, 0u32),
+        handle_entity: plasma.entity.EntityId.new(0u32, 0u32),
+        ball_entity: plasma.entity.EntityId.new(0u32, 0u32),
+        camera: default_camera(width_px, height_px),
+        render_settings: plasma.render_3d.RenderSettings3D.default(),
+        draw_list: plasma.render_3d.DrawList3D.with_capacity(16),
+        tick_state: plasma.schedule.TickState.new(FIXED_DELTA_SECONDS),
+        accumulator: plasma.schedule.FixedStepAccumulator.new(0u64, 4),
+        kbm: plasma.input.KbmState.new(true),
+        paddle_angle: 0.0f32,
+        paddle_omega: 0.0f32,
+        paddle_roll: 0.0f32,
+        paddle_pitch: 0.0f32,
+        paddle_dip: 0.0f32,
+        paddle_dip_vel: 0.0f32,
+        camera_angle: 0.0f32,
+        paddle_x: 0.0f32,
+        paddle_y: PADDLE_Y,
+        paddle_z: -ORBIT_RADIUS,
+        ball_angle: 0.0f32,
+        ball_omega: 0.0f32,
+        ball_x: 0.0f32,
+        ball_y: 2.8f32,
+        ball_z: -ORBIT_RADIUS,
+        ball_vy: 0.0f32,
+        bounces: 0u32,
+        best_bounces: 0u32,
+        misses: 0u32,
+        sim_time_sec: 0.0f32,
+        variance_state: 0x9E37_79B9u64,
+        started: false,
+        dirty: true,
+    }
+    populate_world(mut session)
+    rebuild_draw_list(mut session)
+    session.dirty = false
+    session
+}
+
+/// Resizes the camera viewport and rebuilds the 3D draw list.
+pub fn Paddle3DSession.resize(mut s: Paddle3DSession, width_px: u32, height_px: u32) needs {} {
+    s.camera.viewport_width = if width_px > 0u32 { width_px } else { 1u32 }
+    s.camera.viewport_height = if height_px > 0u32 { height_px } else { 1u32 }
+    rebuild_draw_list(mut s)
+    s.dirty = false
+}
+
+/// Updates boolean renderer setting flags while preserving exposure and rebuilds the 3D draw list.
+pub fn Paddle3DSession.set_render_flags(mut s: Paddle3DSession, flags: u32) needs {} {
+    let exposure: f32 = s.render_settings.exposure
+    s.render_settings = plasma.render_3d.RenderSettings3D.from_flags(flags)
+    s.render_settings.exposure = exposure
+    rebuild_draw_list(mut s)
+    s.dirty = false
+}
+
+/// Updates renderer exposure (clamped to `[MIN_EXPOSURE, MAX_EXPOSURE]`) and rebuilds the 3D draw list.
+pub fn Paddle3DSession.set_exposure(mut s: Paddle3DSession, exposure: f32) needs {} {
+    s.render_settings.exposure = clamp_f32(exposure, MIN_EXPOSURE, MAX_EXPOSURE)
+    rebuild_draw_list(mut s)
+    s.dirty = false
+}
+
+/// Updates camera vertical FOV in degrees (clamped to `[MIN_FOV_DEG, MAX_FOV_DEG]`) and rebuilds the 3D draw list.
+pub fn Paddle3DSession.set_fov_deg(mut s: Paddle3DSession, fov_deg: f32) needs {} {
+    let clamped_deg: f32 = clamp_f32(fov_deg, MIN_FOV_DEG, MAX_FOV_DEG)
+    s.camera.fov_y_rad = clamped_deg * DEG_TO_RAD
+    rebuild_draw_list(mut s)
+    s.dirty = false
+}
+
+/// Translates and ingests a numeric browser keyboard event into `Paddle3DSession`.
+pub fn Paddle3DSession.push_key(mut s: Paddle3DSession, key_code: u32, phase: u32, mods: u32) -> bool needs {} {
+    if plasma.platform.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
+        s.kbm.ingest(ev)
+        s.dirty = true
+        true
+    } else {
+        false
+    }
+}
+
+/// Translates and ingests a numeric browser mouse event into `Paddle3DSession` (paddle is keyboard-driven).
+pub fn Paddle3DSession.push_mouse(
+    mut s: Paddle3DSession,
+    kind: u32,
+    button: u32,
+    mouse_x: i32,
+    mouse_y: i32,
+    mods: u32,
+) -> bool needs {} {
+    if plasma.platform.web.translate_mouse_event(kind, button, mouse_x, mouse_y, mods) is .Some(ev) {
+        s.kbm.ingest(ev)
+        true
+    } else {
+        false
+    }
+}
+
+/// Handles browser focus transitions, releasing held keys on blur.
+pub fn Paddle3DSession.push_focus(mut s: Paddle3DSession, gained: bool) needs {} {
+    s.kbm.ingest(plasma.platform.web.translate_focus_event(gained))
+    s.dirty = true
+}
+
+priv fn step_input_phase(mut s: Paddle3DSession) needs {} {
+    if s.kbm.key_just_pressed(.Char(std.text.Char('r'))) {
+        s.paddle_angle = 0.0f32
+        s.paddle_omega = 0.0f32
+        s.paddle_roll = 0.0f32
+        s.paddle_pitch = 0.0f32
+        s.paddle_dip = 0.0f32
+        s.paddle_dip_vel = 0.0f32
+        s.camera_angle = 0.0f32
+        s.paddle_y = PADDLE_Y
+        s.ball_angle = 0.0f32
+        s.ball_omega = 0.0f32
+        s.ball_y = 2.8f32
+        s.ball_vy = 0.0f32
+        s.bounces = 0u32
+        sync_scene_transforms(mut s)
+        s.dirty = true
+        return
+    }
+
+    let move_left: bool = s.kbm.is_key_held(.ArrowLeft) || s.kbm.is_key_held(.Char(std.text.Char('a')))
+    let move_right: bool = s.kbm.is_key_held(.ArrowRight) || s.kbm.is_key_held(.Char(std.text.Char('d')))
+    let target_omega: f32 = if move_left && !move_right {
+        -PADDLE_MAX_OMEGA
+    } else if move_right && !move_left {
+        PADDLE_MAX_OMEGA
+    } else {
+        0.0f32
+    }
+
+    let blend: f32 = if target_omega != 0.0f32 { PADDLE_ACCEL_BLEND } else { PADDLE_DECEL_BLEND }
+    s.paddle_omega = s.paddle_omega + (target_omega - s.paddle_omega) * blend
+    if target_omega == 0.0f32 && std.f32.abs(s.paddle_omega) < 0.002f32 {
+        s.paddle_omega = 0.0f32
+    }
+
+    s.paddle_angle = wrap_angle_tau(s.paddle_angle + s.paddle_omega * FIXED_DT)
+
+    let cam_delta: f32 = wrap_signed_pi(s.paddle_angle - s.camera_angle)
+    s.camera_angle = wrap_angle_tau(s.camera_angle + cam_delta * CAMERA_FOLLOW_BLEND)
+
+    let target_roll: f32 = clamp_f32(-s.paddle_omega * PADDLE_ROLL_GAIN, -PADDLE_MAX_ROLL, PADDLE_MAX_ROLL)
+    s.paddle_roll = s.paddle_roll + (target_roll - s.paddle_roll) * PADDLE_ROLL_BLEND
+}
+
+priv fn step_update_phase(mut s: Paddle3DSession) needs {} {
+    s.sim_time_sec += FIXED_DT
+
+    // Damped spring recovery for paddle bounce recoil dip and pitch tilt.
+    let spring_force: f32 = -150.0f32 * s.paddle_dip - 18.0f32 * s.paddle_dip_vel
+    s.paddle_dip_vel += spring_force * FIXED_DT
+    s.paddle_dip += s.paddle_dip_vel * FIXED_DT
+    let target_pitch: f32 = clamp_f32(s.paddle_dip * 0.95f32, -0.24f32, 0.24f32)
+    s.paddle_pitch = s.paddle_pitch + (target_pitch - s.paddle_pitch) * 0.35f32
+
+    let prev_y: f32 = s.ball_y
+    s.ball_vy += GRAVITY * FIXED_DT
+    s.ball_angle = wrap_angle_tau(s.ball_angle + s.ball_omega * FIXED_DT)
+    s.ball_y += s.ball_vy * FIXED_DT
+
+    let paddle_top_y: f32 = s.paddle_y + PADDLE_HALF_H
+    let d_angle: f32 = wrap_signed_pi(s.ball_angle - s.paddle_angle)
+    let arc_dx: f32 = d_angle * ORBIT_RADIUS
+    if s.ball_vy < 0.0f32
+        && std.f32.abs(arc_dx) <= PADDLE_HALF_W + BALL_RADIUS
+        && prev_y - BALL_RADIUS >= paddle_top_y - 0.35f32
+        && s.ball_y - BALL_RADIUS <= paddle_top_y {
+        s.ball_y = paddle_top_y + BALL_RADIUS
+        s.ball_vy = 7.4f32
+        let next_omega: f32 = s.ball_omega * 0.45f32 + (arc_dx * 0.36f32) + (s.paddle_omega * 0.25f32)
+        if std.f32.abs(next_omega) < STRAIGHT_HIT_THRESHOLD {
+            let v_state: u64 = s.variance_state
+            let nudge: f32 = next_straight_hit_variance(mut v_state)
+            s.variance_state = v_state
+            next_omega += nudge
+        }
+        s.ball_omega = clamp_f32(next_omega, -MAX_BALL_OMEGA, MAX_BALL_OMEGA)
+        s.paddle_dip_vel = -2.4f32
+        s.bounces += 1u32
+        if s.bounces > s.best_bounces {
+            s.best_bounces = s.bounces
+        }
+    }
+
+    if s.ball_y < FLOOR_MISS_Y {
+        s.misses += 1u32
+        s.bounces = 0u32
+        s.ball_angle = s.paddle_angle
+        s.ball_y = 3.0f32
+        s.ball_omega = 0.0f32
+        s.ball_vy = 0.0f32
+    }
+
+    sync_scene_transforms(mut s)
+}
+
+/// Advances fixed 60 Hz simulation ticks up to monotonic `now_ns` and rebuilds `s.draw_list`.
+pub fn Paddle3DSession.step(mut s: Paddle3DSession, now_ns: u64) -> bool needs {} {
+    if !s.started {
+        s.accumulator = plasma.schedule.FixedStepAccumulator.new(now_ns, 4)
+        s.started = true
+    }
+
+    let acc: plasma.schedule.FixedStepAccumulator = s.accumulator
+    let tick_state: plasma.schedule.TickState = s.tick_state
+    let ticks: u64 = plasma.schedule.step_fixed_updates(
+        mut acc,
+        mut tick_state,
+        now_ns,
+        TICK_INTERVAL_NS,
+    ) { phase, _snapshot =>
+        match phase {
+            .Input => {
+                step_input_phase(mut s)
+                s.kbm.clear_edges()
+            },
+            .Update => {
+                step_update_phase(mut s)
+            },
+            .PostUpdate => {},
+            .Flush => {},
+        }
+    }
+    s.accumulator = acc
+    s.tick_state = tick_state
+
+    if ticks > 0u64 || s.dirty {
+        rebuild_draw_list(mut s)
+        s.dirty = false
+        true
+    } else {
+        false
+    }
+}
+
+// --- Zero-Import WASM32 Linear-Memory C-ABI Exports ---
+
+extern service WasmAlloc {
+    fn alloc(bytes: std.ffi.CSize, align: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "blood_alloc"
+    fn free(ptr: std.ffi.MutPtr<u8>, bytes: std.ffi.CSize) = "blood_free"
+}
+
+priv struct WasmPaddle3DHost {
+    session: Paddle3DSession
+    export_ptr: std.ffi.MutPtr<u8>
+    export_bytes: u64
+}
+
+priv fn sync_draw_list_buffer(mut host: WasmPaddle3DHost) needs { WasmAlloc, std.Unsafe } {
+    let needed: u64 = host.session.draw_list.total_bytes()
+    let align: u64 = plasma.rhi.WEBGPU_ROW_ALIGN.to_u64()
+    if host.export_ptr.is_null() || host.export_bytes < needed {
+        if !host.export_ptr.is_null() {
+            WasmAlloc.free(host.export_ptr, std.ffi.CSize.from_u64(host.export_bytes))
+        }
+        let alloc_bytes: u64 = if needed < 4096u64 { 4096u64 } else { needed }
+        let next_ptr: std.ffi.MutPtr<u8> = WasmAlloc.alloc(
+            std.ffi.CSize.from_u64(alloc_bytes),
+            std.ffi.CSize.from_u64(align),
+        )
+        host.export_ptr = next_ptr
+        host.export_bytes = if next_ptr.is_null() { 0u64 } else { alloc_bytes }
+    }
+
+    if host.export_ptr.is_null() {
+        return
+    }
+
+    let base_addr: u64 = host.export_ptr.raw()
+    let header: plasma.rhi.webgpu.DrawList3DHeader = host.session.draw_list.header()
+    let hdr_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.DrawList3DHeader> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.DrawList3DHeader>(base_addr)
+    hdr_ptr.write(header)
+
+    let uniforms_addr: u64 = base_addr + header.uniform_offset_bytes.to_u64()
+    let uniforms_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.SceneUniforms3D> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.SceneUniforms3D>(uniforms_addr)
+    uniforms_ptr.write(host.session.draw_list.uniforms())
+
+    let inst_addr: u64 = base_addr + header.instance_offset_bytes.to_u64()
+    let inst_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.Instance3D> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.Instance3D>(inst_addr)
+    let instances: [plasma.rhi.webgpu.Instance3D] = host.session.draw_list.instances_view()
+    for i in 0..instances.len() {
+        inst_ptr.write_at(i, instances[i])
+    }
+}
+
+@export("paddle3d_init")
+pub fn paddle3d_init(width_px: u32, height_px: u32) -> u64 {
+    provide { WasmAlloc, std.Unsafe } {
+        let host: WasmPaddle3DHost = WasmPaddle3DHost {
+            session: Paddle3DSession.new(width_px, height_px),
+            export_ptr: std.ffi.MutPtr.null<u8>(),
+            export_bytes: 0u64,
+        }
+        sync_draw_list_buffer(mut host)
+        std.hot.box_new(move host)
+    }
+}
+
+@export("paddle3d_resize")
+pub fn paddle3d_resize(handle: u64, width_px: u32, height_px: u32) -> u32 {
+    provide { WasmAlloc, std.Unsafe } {
+        std.hot.with_box_mut<WasmPaddle3DHost, u32>(handle) { mut host =>
+            host.session.resize(width_px, height_px)
+            sync_draw_list_buffer(mut host)
+            1u32
+        }
+    }
+}
+
+@export("paddle3d_push_key")
+pub fn paddle3d_push_key(handle: u64, key_code: u32, phase: u32, mods: u32) -> u32 {
+    std.hot.with_box_mut<WasmPaddle3DHost, u32>(handle) { mut host =>
+        if host.session.push_key(key_code, phase, mods) { 1u32 } else { 0u32 }
+    }
+}
+
+@export("paddle3d_push_mouse")
+pub fn paddle3d_push_mouse(handle: u64, kind: u32, button: u32, x: i32, y: i32, mods: u32) -> u32 {
+    std.hot.with_box_mut<WasmPaddle3DHost, u32>(handle) { mut host =>
+        if host.session.push_mouse(kind, button, x, y, mods) { 1u32 } else { 0u32 }
+    }
+}
+
+@export("paddle3d_push_focus")
+pub fn paddle3d_push_focus(handle: u64, gained: u32) -> u32 {
+    std.hot.with_box_mut<WasmPaddle3DHost, u32>(handle) { mut host =>
+        host.session.push_focus(gained != 0u32)
+        1u32
+    }
+}
+
+@export("paddle3d_step")
+pub fn paddle3d_step(handle: u64, now_ns: u64) -> u32 {
+    provide { WasmAlloc, std.Unsafe } {
+        std.hot.with_box_mut<WasmPaddle3DHost, u32>(handle) { mut host =>
+            if host.session.step(now_ns) {
+                sync_draw_list_buffer(mut host)
+                1u32
+            } else {
+                0u32
+            }
+        }
+    }
+}
+
+@export("paddle3d_header_ptr")
+pub fn paddle3d_header_ptr(handle: u64) -> u32 {
+    std.hot.with_box<WasmPaddle3DHost, u32>(handle) { host =>
+        host.export_ptr.raw().to_u32()
+    }
+}
+
+@export("paddle3d_bounces")
+pub fn paddle3d_bounces(handle: u64) -> u32 {
+    std.hot.with_box<WasmPaddle3DHost, u32>(handle) { host =>
+        host.session.bounces
+    }
+}
+
+@export("paddle3d_best_bounces")
+pub fn paddle3d_best_bounces(handle: u64) -> u32 {
+    std.hot.with_box<WasmPaddle3DHost, u32>(handle) { host =>
+        host.session.best_bounces
+    }
+}
+
+@export("paddle3d_misses")
+pub fn paddle3d_misses(handle: u64) -> u32 {
+    std.hot.with_box<WasmPaddle3DHost, u32>(handle) { host =>
+        host.session.misses
+    }
+}
+
+@export("paddle3d_instance_count")
+pub fn paddle3d_instance_count(handle: u64) -> u32 {
+    std.hot.with_box<WasmPaddle3DHost, u32>(handle) { host =>
+        host.session.draw_list.header().instance_count
+    }
+}
+
+@export("paddle3d_camera_x_milli")
+pub fn paddle3d_camera_x_milli(handle: u64) -> i32 {
+    std.hot.with_box<WasmPaddle3DHost, i32>(handle) { host =>
+        (host.session.camera.position.x * 1000.0f32).to_i32()
+    }
+}
+
+@export("paddle3d_camera_yaw_deg_milli")
+pub fn paddle3d_camera_yaw_deg_milli(handle: u64) -> i32 {
+    std.hot.with_box<WasmPaddle3DHost, i32>(handle) { host =>
+        (host.session.paddle_angle * RAD_TO_DEG * 1000.0f32).to_i32()
+    }
+}
+
+@export("paddle3d_camera_pitch_deg_milli")
+pub fn paddle3d_camera_pitch_deg_milli(handle: u64) -> i32 {
+    let _ = handle
+    0i32
+}
+
+@export("paddle3d_set_render_flags")
+pub fn paddle3d_set_render_flags(handle: u64, flags: u32) -> u32 {
+    provide { WasmAlloc, std.Unsafe } {
+        std.hot.with_box_mut<WasmPaddle3DHost, u32>(handle) { mut host =>
+            host.session.set_render_flags(flags)
+            sync_draw_list_buffer(mut host)
+            1u32
+        }
+    }
+}
+
+@export("paddle3d_render_flags")
+pub fn paddle3d_render_flags(handle: u64) -> u32 {
+    std.hot.with_box<WasmPaddle3DHost, u32>(handle) { host =>
+        host.session.render_settings.to_flags()
+    }
+}
+
+@export("paddle3d_set_exposure_milli")
+pub fn paddle3d_set_exposure_milli(handle: u64, exposure_milli: u32) -> u32 {
+    provide { WasmAlloc, std.Unsafe } {
+        std.hot.with_box_mut<WasmPaddle3DHost, u32>(handle) { mut host =>
+            host.session.set_exposure(exposure_milli.to_f32() / 1000.0f32)
+            sync_draw_list_buffer(mut host)
+            1u32
+        }
+    }
+}
+
+@export("paddle3d_exposure_milli")
+pub fn paddle3d_exposure_milli(handle: u64) -> u32 {
+    std.hot.with_box<WasmPaddle3DHost, u32>(handle) { host =>
+        (host.session.render_settings.exposure * 1000.0f32).to_u32()
+    }
+}
+
+@export("paddle3d_set_fov_deg_milli")
+pub fn paddle3d_set_fov_deg_milli(handle: u64, fov_deg_milli: u32) -> u32 {
+    provide { WasmAlloc, std.Unsafe } {
+        std.hot.with_box_mut<WasmPaddle3DHost, u32>(handle) { mut host =>
+            host.session.set_fov_deg(fov_deg_milli.to_f32() / 1000.0f32)
+            sync_draw_list_buffer(mut host)
+            1u32
+        }
+    }
+}
+
+@export("paddle3d_fov_deg_milli")
+pub fn paddle3d_fov_deg_milli(handle: u64) -> u32 {
+    std.hot.with_box<WasmPaddle3DHost, u32>(handle) { host =>
+        (host.session.camera.fov_y_rad * RAD_TO_DEG * 1000.0f32).to_u32()
+    }
+}
+
+@export("paddle3d_paddle_x_milli")
+pub fn paddle3d_paddle_x_milli(handle: u64) -> i32 {
+    std.hot.with_box<WasmPaddle3DHost, i32>(handle) { host =>
+        (host.session.paddle_x * 1000.0f32).to_i32()
+    }
+}
+
+@export("paddle3d_ball_y_milli")
+pub fn paddle3d_ball_y_milli(handle: u64) -> i32 {
+    std.hot.with_box<WasmPaddle3DHost, i32>(handle) { host =>
+        (host.session.ball_y * 1000.0f32).to_i32()
+    }
+}
+
+@export("paddle3d_destroy")
+pub fn paddle3d_destroy(handle: u64) {
+    provide { WasmAlloc } {
+        let host: WasmPaddle3DHost = std.hot.box_into_inner<WasmPaddle3DHost>(handle)
+        if !host.export_ptr.is_null() {
+            WasmAlloc.free(host.export_ptr, std.ffi.CSize.from_u64(host.export_bytes))
+        }
+    }
+}

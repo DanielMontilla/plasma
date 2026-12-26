@@ -1,0 +1,209 @@
+namespace plasma.render_3d
+
+priv fn approx_eq(a: f32, b: f32, eps: f32) -> bool needs {} {
+    std.f32.abs(a - b) <= eps
+}
+
+test "Camera3D aspect, view, projection, and view_projection matrices" {
+    let cam: Camera3D = Camera3D.new(1280u32, 720u32)
+    assert approx_eq(cam.aspect(), 1280.0f32 / 720.0f32, 0.0001f32)
+
+    let zero_h: Camera3D = Camera3D.new(800u32, 0u32)
+    assert approx_eq(zero_h.aspect(), 1.0f32, 0.0001f32)
+
+    let eye_cam: Camera3D = Camera3D {
+        position: plasma.math.Vec3.new(0.0f32, 0.0f32, 5.0f32),
+        target: plasma.math.Vec3.zero(),
+        up: plasma.math.Vec3.unit_y(),
+        fov_y_rad: std.f32.HALF_PI,
+        near: 1.0f32,
+        far: 11.0f32,
+        viewport_width: 800u32,
+        viewport_height: 800u32,
+        clear_rgba: plasma.rhi.pack_rgba(226u8, 232u8, 240u8, 255u8),
+    }
+
+    let view: plasma.math.Mat4 = eye_cam.view_matrix()
+    let origin_in_view: plasma.math.Vec3 = plasma.math.Mat4.transform_point(view, plasma.math.Vec3.zero())
+    assert approx_eq(origin_in_view.x, 0.0f32, 0.0001f32)
+    assert approx_eq(origin_in_view.y, 0.0f32, 0.0001f32)
+    assert approx_eq(origin_in_view.z, -5.0f32, 0.0001f32)
+
+    let proj: plasma.math.Mat4 = eye_cam.projection_matrix()
+    let near_ndc: plasma.math.Vec3 = plasma.math.Mat4.transform_point(proj, plasma.math.Vec3.new(0.0f32, 0.0f32, -1.0f32))
+    let far_ndc: plasma.math.Vec3 = plasma.math.Mat4.transform_point(proj, plasma.math.Vec3.new(0.0f32, 0.0f32, -11.0f32))
+    assert approx_eq(near_ndc.z, 0.0f32, 0.0001f32)
+    assert approx_eq(far_ndc.z, 1.0f32, 0.0001f32)
+
+    let vp: plasma.math.Mat4 = eye_cam.view_projection_matrix()
+    let expected_vp: plasma.math.Mat4 = plasma.math.Mat4.mul(proj, view)
+    for i in 0..16u64 {
+        assert approx_eq(vp.m[i], expected_vp.m[i], 0.0001f32)
+    }
+
+    let origin_ndc: plasma.math.Vec3 = plasma.math.Mat4.transform_point(vp, plasma.math.Vec3.zero())
+    assert approx_eq(origin_ndc.x, 0.0f32, 0.0001f32)
+    assert approx_eq(origin_ndc.y, 0.0f32, 0.0001f32)
+    assert origin_ndc.z > 0.0f32 && origin_ndc.z < 1.0f32
+}
+
+test "DrawList3D header magic, version, offsets, alignment, revision, and default light fallback" {
+    let list: DrawList3D = DrawList3D.with_capacity(16u64)
+    let cam: Camera3D = Camera3D.new(1280u32, 720u32)
+    assert list.header().revision == 0u32
+
+    list.begin_frame(cam, plasma.math.Vec3.zero(), 1.25f32)
+    let ident: plasma.math.Mat4 = plasma.math.Mat4.identity()
+    list.push_instance(
+        plasma.rhi.webgpu.Instance3D {
+            model: ident.m,
+            rgba: plasma.rhi.pack_rgba(255u8, 128u8, 64u8, 255u8),
+            mesh_kind: plasma.rhi.webgpu.MESH_KIND_BOX,
+            material_flags: 0u32,
+            pad0: 0u32,
+        },
+    )
+    list.finish_frame()
+
+    let h1: plasma.rhi.webgpu.DrawList3DHeader = list.header()
+    assert h1.magic == plasma.rhi.webgpu.DRAW_LIST_3D_MAGIC
+    assert h1.version == plasma.rhi.webgpu.DRAW_LIST_3D_VERSION
+    assert h1.revision == 1u32
+    assert h1.viewport_width == 1280u32
+    assert h1.viewport_height == 720u32
+    assert h1.uniform_offset_bytes == plasma.rhi.webgpu.UNIFORM_3D_OFFSET_BYTES
+    assert h1.uniform_bytes == plasma.rhi.webgpu.SCENE_UNIFORMS_3D_BYTES
+    assert h1.instance_offset_bytes == plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES
+    assert h1.instance_stride_bytes == plasma.rhi.webgpu.INSTANCE_3D_BYTES
+    assert h1.instance_count == 1u32
+    assert h1.uniform_offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert h1.instance_offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert h1.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert h1.total_bytes == 768u32
+    assert list.total_bytes() == 768u64
+
+    let u1: plasma.rhi.webgpu.SceneUniforms3D = list.uniforms()
+    assert u1.instance_count == 1u32
+    assert approx_eq(u1.time_sec, 1.25f32, 0.0001f32)
+    assert approx_eq(u1.viewport_w, 1280.0f32, 0.0001f32)
+    assert approx_eq(u1.viewport_h, 720.0f32, 0.0001f32)
+
+    let default_light: plasma.math.Vec3 = plasma.math.Vec3.normalize(plasma.math.Vec3.new(0.4f32, 0.85f32, 0.5f32))
+    assert approx_eq(u1.light_dir_x, default_light.x, 0.0001f32)
+    assert approx_eq(u1.light_dir_y, default_light.y, 0.0001f32)
+    assert approx_eq(u1.light_dir_z, default_light.z, 0.0001f32)
+
+    list.begin_frame(cam, plasma.math.Vec3.new(0.0f32, 3.0f32, 4.0f32), 2.5f32)
+    list.finish_frame()
+
+    let h2: plasma.rhi.webgpu.DrawList3DHeader = list.header()
+    assert h2.revision == 2u32
+    assert h2.instance_count == 0u32
+    assert h2.total_bytes == plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES
+    assert h2.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+
+    let u2: plasma.rhi.webgpu.SceneUniforms3D = list.uniforms()
+    assert u2.instance_count == 0u32
+    assert approx_eq(u2.light_dir_x, 0.0f32, 0.0001f32)
+    assert approx_eq(u2.light_dir_y, 0.6f32, 0.0001f32)
+    assert approx_eq(u2.light_dir_z, 0.8f32, 0.0001f32)
+}
+
+test "sys_collect_meshes and sys_build_draw_list_3d collect boxes and spheres and skip zero-scale entities" {
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform3D> = plasma.storage.SparseSet.new()
+    let meshes: plasma.storage.SparseSet<Mesh3D> = plasma.storage.SparseSet.new()
+
+    let box_rgba: u32 = plasma.rhi.pack_rgba(30u8, 64u8, 175u8, 255u8)
+    let sphere_rgba: u32 = plasma.rhi.pack_rgba(234u8, 88u8, 12u8, 255u8)
+    let hidden_rgba: u32 = plasma.rhi.pack_rgba(0u8, 0u8, 0u8, 255u8)
+
+    let box_tf: plasma.math.Transform3D = plasma.math.Transform3D.from_trs(
+        plasma.math.Vec3.new(1.5f32, -0.5f32, 2.0f32),
+        plasma.math.Vec3.zero(),
+        plasma.math.Vec3.new(2.0f32, 0.5f32, 1.0f32),
+    )
+    let sphere_tf: plasma.math.Transform3D = plasma.math.Transform3D.from_trs(
+        plasma.math.Vec3.new(-3.0f32, 1.0f32, -1.5f32),
+        plasma.math.Vec3.new(0.0f32, 0.5f32, 0.0f32),
+        plasma.math.Vec3.new(0.4f32, 0.4f32, 0.4f32),
+    )
+    let zero_tf: plasma.math.Transform3D = plasma.math.Transform3D.from_trs(
+        plasma.math.Vec3.new(9.0f32, 9.0f32, 9.0f32),
+        plasma.math.Vec3.zero(),
+        plasma.math.Vec3.zero(),
+    )
+
+    let e_box: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e_box, box_tf)
+    meshes.insert(e_box, Mesh3D.box(box_rgba))
+
+    let e_hidden: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e_hidden, zero_tf)
+    meshes.insert(e_hidden, Mesh3D.box(hidden_rgba))
+
+    let e_sphere: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e_sphere, sphere_tf)
+    meshes.insert(e_sphere, Mesh3D.new(.Sphere, Material3D { rgba: sphere_rgba, flags: 7u32 }))
+
+    let list: DrawList3D = DrawList3D.new()
+    let cam: Camera3D = Camera3D.new(1024u32, 768u32)
+    sys_build_draw_list_3d(
+        transforms,
+        meshes,
+        cam,
+        plasma.math.Vec3.new(1.0f32, 2.0f32, 1.0f32),
+        3.5f32,
+        mut list,
+    )
+
+    let insts: [plasma.rhi.webgpu.Instance3D] = list.instances_view()
+    assert insts.len() == 2u64
+    assert list.header().instance_count == 2u32
+    assert list.uniforms().instance_count == 2u32
+
+    let expected_box_mat: plasma.math.Mat4 = box_tf.to_mat4()
+    assert insts[0].rgba == box_rgba
+    assert insts[0].mesh_kind == plasma.rhi.webgpu.MESH_KIND_BOX
+    assert insts[0].material_flags == 0u32
+    for i in 0..16u64 {
+        assert approx_eq(insts[0].model[i], expected_box_mat.m[i], 0.0001f32)
+    }
+
+    let expected_sphere_mat: plasma.math.Mat4 = sphere_tf.to_mat4()
+    assert insts[1].rgba == sphere_rgba
+    assert insts[1].mesh_kind == plasma.rhi.webgpu.MESH_KIND_SPHERE
+    assert insts[1].material_flags == 7u32
+    for i in 0..16u64 {
+        assert approx_eq(insts[1].model[i], expected_sphere_mat.m[i], 0.0001f32)
+    }
+}
+
+test "RenderSettings3D packs and unpacks DrawList3DHeader flags and exposure" {
+    let def: RenderSettings3D = RenderSettings3D.default()
+    assert def.to_flags() == plasma.rhi.webgpu.RENDER_FLAGS_3D_DEFAULT
+    assert RenderSettings3D.from_flags(def.to_flags()) == def
+
+    let custom: RenderSettings3D = RenderSettings3D {
+        msaa_4x: false,
+        blueprint_grid: true,
+        depth_fog: false,
+        specular: true,
+        backface_cull: false,
+        exposure: 1.35f32,
+    }
+    let flags: u32 = custom.to_flags()
+    assert (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_MSAA_4X) == 0u32
+    assert (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_BLUEPRINT_GRID) != 0u32
+    assert (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_DEPTH_FOG) == 0u32
+    assert (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_SPECULAR) != 0u32
+    assert (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_BACKFACE_CULL) == 0u32
+
+    let list: DrawList3D = DrawList3D.new()
+    let cam: Camera3D = Camera3D.new(1280u32, 720u32)
+    list.begin_frame_with_settings(cam, plasma.math.Vec3.new(0.0f32, 1.0f32, 0.0f32), 0.5f32, custom)
+    list.finish_frame()
+
+    assert list.header().flags == flags
+    assert approx_eq(list.uniforms().light_pad, 1.35f32, 0.0001f32)
+}

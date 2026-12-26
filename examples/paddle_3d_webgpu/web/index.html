@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Plasma ECS — 3D Paddle (WebGPU)</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b0f17;
+        --panel: rgba(14, 19, 28, 0.80);
+        --panel-strong: rgba(15, 21, 31, 0.94);
+        --border: rgba(148, 163, 184, 0.22);
+        --border-strong: rgba(148, 163, 184, 0.36);
+        --fg: #eef3fb;
+        --muted: #8a97b0;
+        --accent: #66d9ef;
+        --accent-soft: rgba(102, 217, 239, 0.16);
+        --good: #58e488;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        background: var(--bg);
+        color: var(--fg);
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        overflow: hidden;
+      }
+      #stage {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
+        display: block;
+        outline: none;
+        cursor: default;
+        touch-action: none;
+      }
+      .overlay-bar {
+        position: fixed;
+        left: 16px;
+        right: 16px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px 14px;
+        pointer-events: none;
+        z-index: 10;
+      }
+      .overlay-bar.top {
+        top: 14px;
+      }
+      .overlay-bar.bottom {
+        bottom: 14px;
+      }
+      .brand,
+      .hud,
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 6px 11px;
+        border-radius: 9px;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        color: var(--fg);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+        line-height: 1.2;
+      }
+      .pill.title {
+        font-family: inherit;
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 0.07em;
+        text-transform: uppercase;
+      }
+      .pill .label {
+        color: var(--muted);
+      }
+      .pill .value {
+        font-weight: 700;
+      }
+      .pill.backend[data-backend="webgpu"] {
+        color: var(--good);
+        border-color: rgba(88, 228, 136, 0.34);
+      }
+      .pill.controls-pill {
+        font-family: inherit;
+        gap: 14px;
+        color: var(--muted);
+      }
+      .pill.controls-pill strong {
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .settings-btn {
+        pointer-events: auto;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 6px 12px;
+        border-radius: 9px;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        color: var(--fg);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+      }
+      .settings-btn:hover,
+      .settings-btn[aria-expanded="true"] {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .settings-btn svg {
+        width: 14px;
+        height: 14px;
+        flex-shrink: 0;
+      }
+      .settings-panel {
+        position: fixed;
+        top: 58px;
+        right: 16px;
+        width: min(300px, calc(100vw - 32px));
+        max-height: calc(100vh - 116px);
+        overflow-y: auto;
+        padding: 14px 16px 16px;
+        border-radius: 12px;
+        background: var(--panel-strong);
+        border: 1px solid var(--border-strong);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        box-shadow: 0 22px 54px rgba(0, 0, 0, 0.52);
+        z-index: 20;
+      }
+      .settings-panel[hidden] {
+        display: none;
+      }
+      .panel-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 12px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid var(--border);
+      }
+      .panel-header h2 {
+        margin: 0;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--accent);
+      }
+      .panel-close {
+        cursor: pointer;
+        border: none;
+        background: transparent;
+        color: var(--muted);
+        font-size: 16px;
+        line-height: 1;
+        padding: 2px 6px;
+        border-radius: 6px;
+      }
+      .panel-close:hover {
+        color: var(--fg);
+        background: rgba(148, 163, 184, 0.14);
+      }
+      .setting-group {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .setting-group + .setting-group {
+        margin-top: 14px;
+        padding-top: 12px;
+        border-top: 1px solid var(--border);
+      }
+      .toggle-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        cursor: pointer;
+        font-size: 13px;
+        user-select: none;
+      }
+      .toggle-row .sub {
+        display: block;
+        font-size: 11px;
+        color: var(--muted);
+        margin-top: 1px;
+      }
+      .toggle-row input[type="checkbox"] {
+        appearance: none;
+        -webkit-appearance: none;
+        width: 36px;
+        height: 20px;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.24);
+        border: 1px solid var(--border);
+        position: relative;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background 140ms ease, border-color 140ms ease;
+      }
+      .toggle-row input[type="checkbox"]::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        background: #cbd5e1;
+        transition: transform 140ms ease, background 140ms ease;
+      }
+      .toggle-row input[type="checkbox"]:checked {
+        background: rgba(102, 217, 239, 0.34);
+        border-color: var(--accent);
+      }
+      .toggle-row input[type="checkbox"]:checked::after {
+        transform: translateX(16px);
+        background: var(--accent);
+      }
+      .slider-row {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-size: 13px;
+      }
+      .slider-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .slider-val {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .slider-row input[type="range"] {
+        width: 100%;
+        accent-color: var(--accent);
+        cursor: pointer;
+      }
+      .select-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        font-size: 13px;
+      }
+      .select-row select {
+        background: rgba(11, 15, 23, 0.9);
+        color: var(--fg);
+        border: 1px solid var(--border-strong);
+        border-radius: 7px;
+        padding: 4px 8px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .reset-btn {
+        width: 100%;
+        margin-top: 14px;
+        padding: 7px 12px;
+        border-radius: 8px;
+        cursor: pointer;
+        background: rgba(148, 163, 184, 0.10);
+        border: 1px solid var(--border);
+        color: var(--fg);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        transition: background 120ms ease, border-color 120ms ease;
+      }
+      .reset-btn:hover {
+        background: rgba(148, 163, 184, 0.20);
+        border-color: var(--border-strong);
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="stage" tabindex="0" aria-label="Plasma ECS 3D Paddle WebGPU Canvas"></canvas>
+
+    <header class="overlay-bar top">
+      <div class="brand">
+        <span class="pill title">Plasma ECS · 3D Paddle</span>
+        <span id="backend-badge" class="pill backend">Initializing…</span>
+      </div>
+      <div class="hud">
+        <span class="pill"><span class="label">Bounces</span><span id="bounces" class="value">0</span></span>
+        <span class="pill"><span class="label">Best</span><span id="best" class="value">0</span></span>
+        <span class="pill"><span class="label">Angle</span><span id="camera-yaw" class="value">0°</span></span>
+        <span id="fps" class="pill">-- FPS</span>
+        <button
+          id="settings-toggle"
+          class="settings-btn"
+          type="button"
+          aria-expanded="false"
+          aria-controls="settings-panel"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          Renderer
+        </button>
+      </div>
+    </header>
+
+    <aside id="settings-panel" class="settings-panel" hidden aria-label="WebGPU 3D Renderer Settings">
+      <div class="panel-header">
+        <h2>3D Renderer Settings</h2>
+        <button id="settings-close" class="panel-close" type="button" aria-label="Close settings">×</button>
+      </div>
+
+      <div class="setting-group">
+        <label class="toggle-row">
+          <span>Antialiasing<span class="sub">4x MSAA hardware multisampling</span></span>
+          <input id="opt-msaa" type="checkbox" checked />
+        </label>
+        <label class="toggle-row">
+          <span>Blueprint Grid<span class="sub">360° reference dome &amp; floor</span></span>
+          <input id="opt-blueprint" type="checkbox" checked />
+        </label>
+        <label class="toggle-row">
+          <span>Depth Fog<span class="sub">Distance atmospheric falloff</span></span>
+          <input id="opt-fog" type="checkbox" checked />
+        </label>
+        <label class="toggle-row">
+          <span>Specular &amp; Rim<span class="sub">Blinn-Phong + Fresnel highlights</span></span>
+          <input id="opt-specular" type="checkbox" checked />
+        </label>
+        <label class="toggle-row">
+          <span>Backface Culling<span class="sub">Cull rear-facing triangles</span></span>
+          <input id="opt-cull" type="checkbox" checked />
+        </label>
+      </div>
+
+      <div class="setting-group">
+        <label class="slider-row">
+          <span class="slider-head">
+            <span>Field of View</span>
+            <span id="val-fov" class="slider-val">48°</span>
+          </span>
+          <input id="opt-fov" type="range" min="35" max="90" step="1" value="48" />
+        </label>
+
+        <label class="slider-row">
+          <span class="slider-head">
+            <span>Exposure</span>
+            <span id="val-exposure" class="slider-val">1.00</span>
+          </span>
+          <input id="opt-exposure" type="range" min="0.60" max="1.60" step="0.05" value="1.00" />
+        </label>
+
+        <label class="select-row">
+          <span>Resolution Scale</span>
+          <select id="opt-res-scale">
+            <option value="0.5">0.5×</option>
+            <option value="0.75">0.75×</option>
+            <option value="1" selected>1.0×</option>
+            <option value="1.5">1.5×</option>
+            <option value="2">2.0×</option>
+          </select>
+        </label>
+      </div>
+
+      <button id="opt-reset" class="reset-btn" type="button">Reset Defaults</button>
+    </aside>
+
+    <footer class="overlay-bar bottom">
+      <div class="pill controls-pill">
+        <span><strong>A / D / ← / →</strong> Orbit Paddle (360°)</span>
+        <span><strong>Scroll</strong> FOV</span>
+        <span><strong>R</strong> Reset</span>
+      </div>
+      <span id="status" class="pill">Loading WASM…</span>
+    </footer>
+
+    <script type="module" src="./host.js"></script>
+  </body>
+</html>
