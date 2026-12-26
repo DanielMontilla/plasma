@@ -66,6 +66,21 @@
         letter-spacing: 0.12em;
         text-shadow: 0 4px 20px rgba(0, 0, 0, 0.7);
       }
+      .fps {
+        position: absolute;
+        top: 12px;
+        right: 14px;
+        pointer-events: none;
+        padding: 3px 8px;
+        border-radius: 6px;
+        background: rgba(8, 11, 18, 0.72);
+        border: 1px solid rgba(138, 151, 176, 0.25);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--cyan);
+        letter-spacing: 0.04em;
+      }
       .bar {
         display: flex;
         flex-wrap: wrap;
@@ -87,6 +102,7 @@
     <main class="shell">
       <div class="stage-wrap">
         <canvas id="stage" tabindex="0" aria-label="Plasma Pong WASM Canvas"></canvas>
+        <div id="fps" class="fps">-- FPS</div>
         <div id="overlay" class="overlay"></div>
       </div>
       <footer class="bar">

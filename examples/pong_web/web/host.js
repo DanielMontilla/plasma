@@ -80,6 +80,7 @@ export async function mountPongWeb({
   canvas,
   overlayEl,
   statusEl,
+  fpsEl,
   wasmUrl = "./pong_web.wasm",
 } = {}) {
   const response = await fetch(wasmUrl);
@@ -192,7 +193,22 @@ export async function mountPongWeb({
   drawScene(true);
   canvas.focus();
 
+  let fpsFrames = 0;
+  let fpsWindowStart = 0;
+
   const frameLoop = (tsMs) => {
+    if (fpsWindowStart === 0) {
+      fpsWindowStart = tsMs;
+    }
+    fpsFrames += 1;
+    const elapsedMs = tsMs - fpsWindowStart;
+    if (elapsedMs >= 500) {
+      const fps = Math.round((fpsFrames * 1000) / elapsedMs);
+      if (fpsEl) fpsEl.textContent = `${fps} FPS`;
+      fpsFrames = 0;
+      fpsWindowStart = tsMs;
+    }
+
     const nowNs = BigInt(Math.floor(tsMs * 1_000_000));
     if (exports.pong_step(handle, nowNs) !== 0) {
       drawScene(false);
@@ -208,8 +224,9 @@ if (typeof document !== "undefined") {
   const canvas = document.getElementById("stage");
   const overlayEl = document.getElementById("overlay");
   const statusEl = document.getElementById("status");
+  const fpsEl = document.getElementById("fps");
   if (canvas) {
-    mountPongWeb({ canvas, overlayEl, statusEl }).catch((err) => {
+    mountPongWeb({ canvas, overlayEl, statusEl, fpsEl }).catch((err) => {
       console.error(err);
       if (statusEl) statusEl.textContent = `Error: ${err.message}`;
     });
