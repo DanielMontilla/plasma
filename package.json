@@ -1,4 +1,6 @@
 {
+  "name": "plasma",
+  "private": true,
   "devDependencies": {
     "@montflow/cli": "1.1.1",
     "@montflow/mode": "^1.1.1",

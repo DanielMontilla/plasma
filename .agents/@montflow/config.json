@@ -7,12 +7,77 @@
     }
   },
   "mode": {
+    "roles": {
+      "orchestrator": [
+        [
+          {
+            "harness": "antigravity",
+            "model": "gemini-4-neon-medium"
+          }
+        ]
+      ],
+      "feature": [
+        [
+          {
+            "harness": "antigravity",
+            "model": "gemini-4-neon-medium"
+          }
+        ]
+      ],
+      "bug-fix": [
+        [
+          {
+            "harness": "antigravity",
+            "model": "gemini-4-neon-medium"
+          }
+        ]
+      ],
+      "perf-issue": [
+        [
+          {
+            "harness": "antigravity",
+            "model": "gemini-4-neon-medium"
+          }
+        ]
+      ],
+      "hillclimb": [
+        [
+          {
+            "harness": "antigravity",
+            "model": "gemini-4-neon-medium"
+          }
+        ]
+      ],
+      "judgment": [
+        [
+          {
+            "harness": "antigravity",
+            "model": "gemini-4-neon-medium"
+          }
+        ]
+      ],
+      "swarm-workers": [
+        [
+          {
+            "harness": "antigravity",
+            "model": "gemini-4-neon-medium"
+          }
+        ]
+      ]
+    },
     "workspace": {
       "workspace": {
         "preset": "herdr-app"
       },
       "issue": {
         "preset": "github"
+      },
+      "worktree": {
+        "shell": ["nix", "develop", "--command"],
+        "bootstrap": [
+          { "name": "allow direnv", "cmd": ["direnv", "allow"] },
+          { "name": "install dependencies", "cmd": ["bun", "install"] }
+        ]
       }
     }
   }
