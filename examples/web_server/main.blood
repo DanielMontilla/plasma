@@ -9,6 +9,7 @@ pub fn is_allowed_example(name: str) -> bool {
         || name == "render_2d_web"
         || name == "pong_web"
         || name == "tetris_web"
+        || name == "paddle_3d_webgpu"
 }
 
 /// Returns `true` when `name` is a single safe static filename segment with no path traversal.
@@ -60,7 +61,7 @@ pub fn parse_port_arg(args: [str]) -> Option<u16> {
     .Some(parsed.to_u16())
 }
 
-/// Dark-themed HTML landing page linking to all 4 Plasma web examples.
+/// Dark-themed HTML landing page linking to all 5 Plasma web examples.
 pub fn landing_page_html() -> str {
     """
 <!DOCTYPE html>
@@ -144,6 +145,12 @@ pub fn landing_page_html() -> str {
     <h1>Plasma Web Examples</h1>
     <p class="subtitle">Pure Blood ECS simulations compiled to WASM32 and served natively by Blood.</p>
     <ul>
+      <li>
+        <a class="card" href="/paddle_3d_webgpu/">
+          <span class="title">Paddle 3D</span>
+          <span class="desc">WebGPU 3D renderer + depth buffer</span>
+        </a>
+      </li>
       <li>
         <a class="card" href="/dino_run_webgpu/">
           <span class="title">Dino Run</span>
