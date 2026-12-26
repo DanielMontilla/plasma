@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Plasma ECS — Dino Run (WebGPU + Canvas 2D Fallback)</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #070a10;
+        --panel: rgba(14, 19, 30, 0.88);
+        --border: rgba(148, 163, 184, 0.24);
+        --fg: #eef3fb;
+        --muted: #8a97b0;
+        --cyan: #52e4f8;
+        --green: #58e488;
+        --amber: #fcda54;
+        --rose: #fb7185;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        background:
+          radial-gradient(circle at 50% 0%, #152036 0%, var(--bg) 62%),
+          var(--bg);
+        color: var(--fg);
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+      }
+      .arcade-shell {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        width: min(1020px, 100%);
+        padding: 18px 20px;
+      }
+      .topbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px 14px;
+        width: 100%;
+      }
+      .brand-group {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+      }
+      .brand-group h1 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+      .hud-group {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 10px;
+        border-radius: 7px;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        color: var(--fg);
+      }
+      .badge .label {
+        color: var(--muted);
+      }
+      .badge.backend[data-backend="webgpu"] {
+        color: var(--green);
+        border-color: rgba(88, 228, 136, 0.38);
+      }
+      .badge.backend[data-backend="canvas2d"] {
+        color: var(--amber);
+        border-color: rgba(252, 218, 84, 0.38);
+      }
+      .badge.scoreboard {
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: 0.1em;
+        padding: 5px 12px;
+        border-color: rgba(82, 228, 248, 0.32);
+      }
+      .badge.scoreboard .hi {
+        color: var(--muted);
+      }
+      .badge.scoreboard .cur {
+        color: var(--fg);
+      }
+      .badge.speed {
+        color: var(--amber);
+        font-weight: 600;
+      }
+      .badge.fps {
+        color: var(--cyan);
+        font-weight: 600;
+      }
+      .toggle-btn {
+        cursor: pointer;
+        padding: 5px 10px;
+        border-radius: 7px;
+        background: rgba(82, 228, 248, 0.12);
+        border: 1px solid rgba(82, 228, 248, 0.35);
+        color: var(--cyan);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        transition: background 120ms ease, border-color 120ms ease;
+      }
+      .toggle-btn:hover {
+        background: rgba(82, 228, 248, 0.22);
+        border-color: rgba(82, 228, 248, 0.62);
+      }
+      .cabinet-frame {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 960 / 420;
+        max-height: calc(100vh - 150px);
+        border-radius: 16px;
+        padding: 6px;
+        background: linear-gradient(180deg, rgba(148, 163, 184, 0.26), rgba(30, 41, 59, 0.45));
+        box-shadow:
+          0 28px 80px rgba(0, 0, 0, 0.68),
+          inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      }
+      #stage {
+        width: 100%;
+        height: 100%;
+        display: block;
+        border-radius: 11px;
+        background: #0d1321;
+        outline: none;
+        cursor: pointer;
+        image-rendering: pixelated;
+        touch-action: none;
+      }
+      .overlay {
+        position: absolute;
+        inset: 6px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        padding: 16px;
+        pointer-events: none;
+        border-radius: 11px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: clamp(16px, 2.4vw, 26px);
+        font-weight: 800;
+        letter-spacing: 0.12em;
+        color: var(--fg);
+        text-shadow:
+          0 2px 0 rgba(7, 10, 16, 0.9),
+          0 6px 24px rgba(0, 0, 0, 0.85);
+      }
+      .overlay[data-state="3"] {
+        color: var(--rose);
+      }
+      .overlay[data-state="2"] {
+        color: var(--amber);
+      }
+      .overlay[hidden] {
+        display: none;
+      }
+      .footer {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px 18px;
+        width: 100%;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 14px;
+      }
+      .controls strong {
+        color: var(--cyan);
+        font-weight: 600;
+      }
+      .stats {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      .stats strong {
+        color: var(--fg);
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="arcade-shell">
+      <header class="topbar">
+        <div class="brand-group">
+          <h1>Plasma ECS · Dino Run</h1>
+          <span id="backend-badge" class="badge backend">Initializing…</span>
+          <button id="toggle-backend" class="toggle-btn" type="button">Use Canvas 2D</button>
+        </div>
+        <div class="hud-group">
+          <span class="badge scoreboard" aria-live="polite">
+            <span class="hi">HI <span id="high-score">00000</span></span>
+            <span class="cur" id="score">00000</span>
+          </span>
+          <span id="speed" class="badge speed">0 px/s</span>
+          <span id="fps" class="badge fps">-- FPS</span>
+        </div>
+      </header>
+
+      <div class="cabinet-frame">
+        <canvas id="stage" tabindex="0" aria-label="Plasma ECS Dino Run WebGPU Canvas"></canvas>
+        <div id="overlay" class="overlay" data-state="0">PRESS SPACE OR CLICK TO RUN</div>
+      </div>
+
+      <footer class="footer">
+        <div class="controls">
+          <span><strong>Space / ↑ / W / Click</strong> Jump</span>
+          <span><strong>↓ / S</strong> Duck</span>
+          <span><strong>P / Esc</strong> Pause</span>
+          <span><strong>R</strong> Restart</span>
+        </div>
+        <div class="stats">
+          <span>Instances <strong id="instances">0</strong></span>
+          <span>Culled <strong id="culled">0</strong></span>
+          <span id="status">Loading WASM…</span>
+        </div>
+      </footer>
+    </main>
+    <script type="module" src="./host.js"></script>
+  </body>
+</html>

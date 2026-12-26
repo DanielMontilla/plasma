@@ -1,0 +1,9 @@
+/// `ecs.render_2d`: pure 2D GPU-oriented ECS components, camera projection, frustum culling, and draw-list assembly.
+Package {
+    name: "ecs.render_2d"
+    caps: []
+    deps: [
+        Dep { name: "ecs.entity" }
+        Dep { name: "ecs.storage" }
+    ]
+}

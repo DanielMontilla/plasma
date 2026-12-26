@@ -1,0 +1,730 @@
+namespace ecs.render_2d
+
+// --- GPU Alignment & Draw-List ABI Constants (`needs {}`) ---
+
+/// WebGPU bytes-per-row / uniform-buffer alignment requirement (256 bytes).
+pub const WEBGPU_ROW_ALIGN: u32 = 256u32
+/// WebGPU buffer-copy alignment requirement (4 bytes).
+pub const WEBGPU_COPY_ALIGN: u64 = 4u64
+
+/// ASCII "PL2G" magic tag validating `DrawListHeader` in linear memory.
+pub const DRAW_LIST_MAGIC: u32 = 0x504C_3247
+/// Binary layout version for `DrawListHeader` + `SceneUniforms` + `Instance2D[]`.
+pub const DRAW_LIST_VERSION: u32 = 1u32
+
+/// Byte size of `DrawListHeader` (`16 * 4 = 64` bytes).
+pub const DRAW_LIST_HEADER_BYTES: u32 = 64u32
+/// Byte size of `SceneUniforms` (`16 * 4 = 64` bytes).
+pub const SCENE_UNIFORMS_BYTES: u32 = 64u32
+/// Byte stride of `Instance2D` (`16 * 4 = 64` bytes).
+pub const INSTANCE_2D_BYTES: u32 = 64u32
+
+/// Byte offset of `SceneUniforms` within the draw-list buffer (aligned to `WEBGPU_ROW_ALIGN`).
+pub const UNIFORM_OFFSET_BYTES: u32 = 256u32
+/// Byte offset of `Instance2D[]` within the draw-list buffer (aligned to `WEBGPU_ROW_ALIGN`).
+pub const INSTANCE_OFFSET_BYTES: u32 = 512u32
+
+/// Instance primitive kind for a solid or rounded rectangle.
+pub const INSTANCE_KIND_RECT: u32 = 0u32
+/// Instance primitive kind for a filled circle.
+pub const INSTANCE_KIND_CIRCLE: u32 = 1u32
+/// Instance primitive kind for a stroked ring.
+pub const INSTANCE_KIND_RING: u32 = 2u32
+/// Instance primitive kind for a textured sprite quad.
+pub const INSTANCE_KIND_SPRITE: u32 = 3u32
+
+// --- Pure Alignment & Color Helpers (`needs {}`) ---
+
+/// Returns `true` iff `n` is a non-zero power of two.
+pub fn is_pow2_u32(n: u32) -> bool needs {} {
+    n != 0u32 && (n & (n - 1u32)) == 0u32
+}
+
+/// Returns `true` iff `n` is a non-zero power of two.
+pub fn is_pow2_u64(n: u64) -> bool needs {} {
+    n != 0u64 && (n & (n - 1u64)) == 0u64
+}
+
+/// Rounds `value` up to the nearest multiple of power-of-two `align`, or `.None` on invalid `align` or overflow.
+pub fn align_up_u32(value: u32, align: u32) -> Option<u32> needs {} {
+    if !is_pow2_u32(align) {
+        return .None
+    }
+    let mask: u32 = align - 1u32
+    let rem: u32 = value & mask
+    if rem == 0u32 {
+        return .Some(value)
+    }
+    let pad: u32 = align - rem
+    if value > std.u32.MAX - pad {
+        .None
+    } else {
+        .Some(value + pad)
+    }
+}
+
+/// Rounds `value` up to the nearest multiple of power-of-two `align`, or `.None` on invalid `align` or overflow.
+pub fn align_up_u64(value: u64, align: u64) -> Option<u64> needs {} {
+    if !is_pow2_u64(align) {
+        return .None
+    }
+    let mask: u64 = align - 1u64
+    let rem: u64 = value & mask
+    if rem == 0u64 {
+        return .Some(value)
+    }
+    let pad: u64 = align - rem
+    if value > std.u64.MAX - pad {
+        .None
+    } else {
+        .Some(value + pad)
+    }
+}
+
+/// Packs 8-bit `(r, g, b, a)` channels into a big-endian `0xRRGGBBAA` word.
+pub fn pack_rgba(r: u8, g: u8, b: u8, a: u8) -> u32 needs {} {
+    (r.to_u32() << 24) | (g.to_u32() << 16) | (b.to_u32() << 8) | a.to_u32()
+}
+
+/// Unpacks a big-endian `0xRRGGBBAA` word into normalized `[0.0, 1.0]` `(r, g, b, a)` floats.
+pub fn unpack_rgba_f32(rgba: u32) -> (f32, f32, f32, f32) needs {} {
+    let r: f32 = ((rgba >> 24) & 0xFFu32).to_f32() / 255.0f32
+    let g: f32 = ((rgba >> 16) & 0xFFu32).to_f32() / 255.0f32
+    let b: f32 = ((rgba >> 8) & 0xFFu32).to_f32() / 255.0f32
+    let a: f32 = (rgba & 0xFFu32).to_f32() / 255.0f32
+    (r, g, b, a)
+}
+
+// --- Pure 2D ECS Components (`needs {}`) ---
+
+/// 2D floating-point vector.
+@derive(Copy, Eq, Show)
+pub struct Vec2 {
+    pub x: f32
+    pub y: f32
+}
+
+/// Constructs a `Vec2` from `(x, y)`.
+pub fn Vec2.new(x: f32, y: f32) -> Vec2 needs {} {
+    Vec2 { x, y }
+}
+
+/// 2D world-space transform component with position, rotation (radians), and scale.
+@derive(Copy, Eq, Show)
+pub struct Transform2D {
+    pub x: f32
+    pub y: f32
+    pub rotation: f32
+    pub scale_x: f32
+    pub scale_y: f32
+}
+
+/// Constructs a `Transform2D` at `(x, y)` with zero rotation and unit scale.
+pub fn Transform2D.new(x: f32, y: f32) -> Transform2D needs {} {
+    Transform2D { x, y, rotation: 0.0f32, scale_x: 1.0f32, scale_y: 1.0f32 }
+}
+
+/// Constructs a `Transform2D` with explicit position, rotation (radians), and scale.
+pub fn Transform2D.from_xy_rot_scale(
+    x: f32,
+    y: f32,
+    rotation: f32,
+    scale_x: f32,
+    scale_y: f32,
+) -> Transform2D needs {} {
+    Transform2D { x, y, rotation, scale_x, scale_y }
+}
+
+/// Returns the identity `Transform2D` at `(0, 0)` with zero rotation and unit scale.
+pub fn Transform2D.identity() -> Transform2D needs {} {
+    Transform2D { x: 0.0f32, y: 0.0f32, rotation: 0.0f32, scale_x: 1.0f32, scale_y: 1.0f32 }
+}
+
+/// Geometric shape variant for a `Quad` component.
+@derive(Copy, Eq, Hash, Show)
+pub enum QuadShape {
+    Rect
+    Circle
+    Ring
+}
+
+/// Pure 2D vector primitive component rendered at an entity's `Transform2D`.
+@derive(Copy, Eq, Show)
+pub struct Quad {
+    pub width: f32
+    pub height: f32
+    pub rgba: u32
+    pub corner_radius: f32
+    pub stroke_width: f32
+    pub layer: i32
+    pub shape: QuadShape
+}
+
+/// Constructs a solid rectangle `Quad`.
+pub fn Quad.rect(width: f32, height: f32, rgba: u32) -> Quad needs {} {
+    Quad {
+        width,
+        height,
+        rgba,
+        corner_radius: 0.0f32,
+        stroke_width: 0.0f32,
+        layer: 0,
+        shape: .Rect,
+    }
+}
+
+/// Constructs a rounded rectangle `Quad`.
+pub fn Quad.rounded_rect(width: f32, height: f32, corner_radius: f32, rgba: u32) -> Quad needs {} {
+    Quad {
+        width,
+        height,
+        rgba,
+        corner_radius,
+        stroke_width: 0.0f32,
+        layer: 0,
+        shape: .Rect,
+    }
+}
+
+/// Constructs a filled circle `Quad` with diameter `2 * radius`.
+pub fn Quad.circle(radius: f32, rgba: u32) -> Quad needs {} {
+    let diameter: f32 = radius * 2.0f32
+    Quad {
+        width: diameter,
+        height: diameter,
+        rgba,
+        corner_radius: 0.0f32,
+        stroke_width: 0.0f32,
+        layer: 0,
+        shape: .Circle,
+    }
+}
+
+/// Constructs a stroked ring `Quad` with diameter `2 * radius` and stroke `stroke_width`.
+pub fn Quad.ring(radius: f32, stroke_width: f32, rgba: u32) -> Quad needs {} {
+    let diameter: f32 = radius * 2.0f32
+    Quad {
+        width: diameter,
+        height: diameter,
+        rgba,
+        corner_radius: 0.0f32,
+        stroke_width,
+        layer: 0,
+        shape: .Ring,
+    }
+}
+
+/// Returns a copy of `q` with its draw `layer` set.
+pub fn Quad.with_layer(q: Quad, layer: i32) -> Quad needs {} {
+    Quad {
+        width: q.width,
+        height: q.height,
+        rgba: q.rgba,
+        corner_radius: q.corner_radius,
+        stroke_width: q.stroke_width,
+        layer,
+        shape: q.shape,
+    }
+}
+
+/// Pure 2D textured sprite component referencing normalized atlas UVs.
+@derive(Copy, Eq, Show)
+pub struct Sprite {
+    pub width: f32
+    pub height: f32
+    pub uv_x: f32
+    pub uv_y: f32
+    pub uv_w: f32
+    pub uv_h: f32
+    pub tint_rgba: u32
+    pub atlas_id: u32
+    pub layer: i32
+}
+
+/// Constructs a `Sprite` with explicit normalized UV rectangle and tint color.
+pub fn Sprite.new(
+    width: f32,
+    height: f32,
+    uv_x: f32,
+    uv_y: f32,
+    uv_w: f32,
+    uv_h: f32,
+    tint_rgba: u32,
+) -> Sprite needs {} {
+    Sprite {
+        width,
+        height,
+        uv_x,
+        uv_y,
+        uv_w,
+        uv_h,
+        tint_rgba,
+        atlas_id: 0u32,
+        layer: 0,
+    }
+}
+
+/// Constructs a `Sprite` addressing tile `(col, row)` in a `cols x rows` uniform atlas.
+/// Falls back to full UVs `(0, 0, 1, 1)` when `cols == 0` or `rows == 0`.
+pub fn Sprite.atlas_tile(
+    width: f32,
+    height: f32,
+    col: u32,
+    row: u32,
+    cols: u32,
+    rows: u32,
+    tint_rgba: u32,
+) -> Sprite needs {} {
+    if cols == 0u32 || rows == 0u32 {
+        return Sprite.new(width, height, 0.0f32, 0.0f32, 1.0f32, 1.0f32, tint_rgba)
+    }
+    let uv_w: f32 = 1.0f32 / cols.to_f32()
+    let uv_h: f32 = 1.0f32 / rows.to_f32()
+    let uv_x: f32 = col.to_f32() * uv_w
+    let uv_y: f32 = row.to_f32() * uv_h
+    Sprite.new(width, height, uv_x, uv_y, uv_w, uv_h, tint_rgba)
+}
+
+/// Returns a copy of `s` with its draw `layer` set.
+pub fn Sprite.with_layer(s: Sprite, layer: i32) -> Sprite needs {} {
+    Sprite {
+        width: s.width,
+        height: s.height,
+        uv_x: s.uv_x,
+        uv_y: s.uv_y,
+        uv_w: s.uv_w,
+        uv_h: s.uv_h,
+        tint_rgba: s.tint_rgba,
+        atlas_id: s.atlas_id,
+        layer,
+    }
+}
+
+/// 2D orthographic camera with translation, zoom, rotation, viewport size, and clear color.
+@derive(Copy, Eq, Show)
+pub struct Camera2D {
+    pub x: f32
+    pub y: f32
+    pub zoom: f32
+    pub rotation: f32
+    pub viewport_width: u32
+    pub viewport_height: u32
+    pub clear_rgba: u32
+}
+
+/// Constructs a default `Camera2D` centered at `(0, 0)` with zoom `1.0` and dark slate clear color.
+pub fn Camera2D.new(viewport_width: u32, viewport_height: u32) -> Camera2D needs {} {
+    Camera2D {
+        x: 0.0f32,
+        y: 0.0f32,
+        zoom: 1.0f32,
+        rotation: 0.0f32,
+        viewport_width,
+        viewport_height,
+        clear_rgba: pack_rgba(11u8, 15u8, 25u8, 255u8),
+    }
+}
+
+/// Returns `cam.zoom` when finite and `> 0.0001`, otherwise `1.0`.
+pub fn Camera2D.safe_zoom(cam: Camera2D) -> f32 needs {} {
+    if std.f32.is_finite(cam.zoom) && cam.zoom > 0.0001f32 {
+        cam.zoom
+    } else {
+        1.0f32
+    }
+}
+
+/// Projects world-space `(wx, wy)` into Y-down screen-space pixels.
+pub fn Camera2D.world_to_screen(cam: Camera2D, wx: f32, wy: f32) -> Vec2 needs {} {
+    let (s, c): (f32, f32) = std.f32.sin_cos(cam.rotation)
+    let dx: f32 = wx - cam.x
+    let dy: f32 = wy - cam.y
+    let rx: f32 = dx * c + dy * s
+    let ry: f32 = -dx * s + dy * c
+    let z: f32 = cam.safe_zoom()
+    let sx: f32 = rx * z + cam.viewport_width.to_f32() * 0.5f32
+    let sy: f32 = ry * z + cam.viewport_height.to_f32() * 0.5f32
+    Vec2 { x: sx, y: sy }
+}
+
+/// Unprojects Y-down screen-space `(sx, sy)` back into world-space coordinates.
+pub fn Camera2D.screen_to_world(cam: Camera2D, sx: f32, sy: f32) -> Vec2 needs {} {
+    let (s, c): (f32, f32) = std.f32.sin_cos(cam.rotation)
+    let z: f32 = cam.safe_zoom()
+    let rx: f32 = (sx - cam.viewport_width.to_f32() * 0.5f32) / z
+    let ry: f32 = (sy - cam.viewport_height.to_f32() * 0.5f32) / z
+    let dx: f32 = rx * c - ry * s
+    let dy: f32 = rx * s + ry * c
+    Vec2 { x: dx + cam.x, y: dy + cam.y }
+}
+
+/// Projects world-space `(wx, wy)` into WebGPU Y-up normalized device coordinates `[-1, 1]`.
+pub fn Camera2D.world_to_ndc(cam: Camera2D, wx: f32, wy: f32) -> Vec2 needs {} {
+    let scr: Vec2 = cam.world_to_screen(wx, wy)
+    let vw: f32 = if cam.viewport_width > 0u32 { cam.viewport_width.to_f32() } else { 1.0f32 }
+    let vh: f32 = if cam.viewport_height > 0u32 { cam.viewport_height.to_f32() } else { 1.0f32 }
+    Vec2 {
+        x: (scr.x / vw) * 2.0f32 - 1.0f32,
+        y: 1.0f32 - (scr.y / vh) * 2.0f32,
+    }
+}
+
+/// Conservative screen-space bounding-circle frustum test supporting arbitrary entity and camera rotation.
+pub fn Camera2D.is_circle_visible(cam: Camera2D, wx: f32, wy: f32, world_radius: f32) -> bool needs {} {
+    let scr: Vec2 = cam.world_to_screen(wx, wy)
+    let screen_r: f32 = world_radius * cam.safe_zoom()
+    let vw: f32 = cam.viewport_width.to_f32()
+    let vh: f32 = cam.viewport_height.to_f32()
+    scr.x + screen_r >= 0.0f32 && scr.x - screen_r <= vw && scr.y + screen_r >= 0.0f32 && scr.y - screen_r <= vh
+}
+
+// --- `@repr(C)` Linear-Memory Draw-List Structures (`needs {}`) ---
+
+/// Stable 64-byte `@repr(C)` header describing a GPU-aligned 2D draw list in linear memory.
+@repr(C)
+@derive(Copy, Eq, Hash, Show)
+pub struct DrawListHeader {
+    pub magic: u32
+    pub version: u32
+    pub revision: u32
+    pub flags: u32
+    pub viewport_width: u32
+    pub viewport_height: u32
+    pub clear_rgba: u32
+    pub uniform_offset_bytes: u32
+    pub uniform_bytes: u32
+    pub instance_offset_bytes: u32
+    pub instance_count: u32
+    pub instance_stride_bytes: u32
+    pub culled_count: u32
+    pub total_bytes: u32
+    pub pad0: u32
+    pub pad1: u32
+}
+
+/// Stable 64-byte `@repr(C)` per-frame uniform block matching WGSL `vec4` alignment.
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct SceneUniforms {
+    pub viewport_w: f32
+    pub viewport_h: f32
+    pub cam_x: f32
+    pub cam_y: f32
+    pub cam_zoom: f32
+    pub cam_cos: f32
+    pub cam_sin: f32
+    pub time_sec: f32
+    pub clear_r: f32
+    pub clear_g: f32
+    pub clear_b: f32
+    pub clear_a: f32
+    pub instance_count: u32
+    pub revision: u32
+    pub pad0: u32
+    pub pad1: u32
+}
+
+/// Stable 64-byte `@repr(C)` per-instance GPU record matching WGSL storage-buffer layout.
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct Instance2D {
+    pub pos_x: f32
+    pub pos_y: f32
+    pub half_w: f32
+    pub half_h: f32
+    pub cos_rot: f32
+    pub sin_rot: f32
+    pub corner_radius: f32
+    pub stroke_width: f32
+    pub uv_x: f32
+    pub uv_y: f32
+    pub uv_w: f32
+    pub uv_h: f32
+    pub rgba: u32
+    pub kind: u32
+    pub atlas_id: u32
+    pub flags: u32
+}
+
+// --- DrawList2D & Pure ECS Render Systems (`needs {}`) ---
+
+priv struct TaggedInstance {
+    layer: i32
+    order: u32
+    inst: Instance2D
+}
+
+/// Retained pure 2D draw-list builder producing stably z-sorted `Instance2D` records and GPU-aligned headers.
+pub struct DrawList2D {
+    priv header: DrawListHeader
+    priv uniforms: SceneUniforms
+    priv pending: Vec<TaggedInstance>
+    priv instances: Vec<Instance2D>
+    priv culled_count: u32
+}
+
+priv fn default_header() -> DrawListHeader needs {} {
+    DrawListHeader {
+        magic: DRAW_LIST_MAGIC,
+        version: DRAW_LIST_VERSION,
+        revision: 0u32,
+        flags: 0u32,
+        viewport_width: 0u32,
+        viewport_height: 0u32,
+        clear_rgba: 0u32,
+        uniform_offset_bytes: UNIFORM_OFFSET_BYTES,
+        uniform_bytes: SCENE_UNIFORMS_BYTES,
+        instance_offset_bytes: INSTANCE_OFFSET_BYTES,
+        instance_count: 0u32,
+        instance_stride_bytes: INSTANCE_2D_BYTES,
+        culled_count: 0u32,
+        total_bytes: INSTANCE_OFFSET_BYTES,
+        pad0: 0u32,
+        pad1: 0u32,
+    }
+}
+
+priv fn default_uniforms() -> SceneUniforms needs {} {
+    SceneUniforms {
+        viewport_w: 0.0f32,
+        viewport_h: 0.0f32,
+        cam_x: 0.0f32,
+        cam_y: 0.0f32,
+        cam_zoom: 1.0f32,
+        cam_cos: 1.0f32,
+        cam_sin: 0.0f32,
+        time_sec: 0.0f32,
+        clear_r: 0.0f32,
+        clear_g: 0.0f32,
+        clear_b: 0.0f32,
+        clear_a: 0.0f32,
+        instance_count: 0u32,
+        revision: 0u32,
+        pad0: 0u32,
+        pad1: 0u32,
+    }
+}
+
+/// Constructs an empty `DrawList2D` with default initial capacity.
+pub fn DrawList2D.new() -> DrawList2D needs {} {
+    DrawList2D.with_capacity(128u64)
+}
+
+/// Constructs an empty `DrawList2D` preallocated for `cap` instances.
+pub fn DrawList2D.with_capacity(cap: u64) -> DrawList2D needs {} {
+    DrawList2D {
+        header: default_header(),
+        uniforms: default_uniforms(),
+        pending: Vec.with_capacity(cap),
+        instances: Vec.with_capacity(cap),
+        culled_count: 0u32,
+    }
+}
+
+/// Begins a new frame, clearing queued instances while retaining buffer capacity and updating camera uniforms.
+pub fn DrawList2D.begin_frame(mut list: DrawList2D, camera: Camera2D, time_sec: f32) needs {} {
+    list.pending.clear()
+    list.instances.clear()
+    list.culled_count = 0u32
+
+    let (cam_sin, cam_cos): (f32, f32) = std.f32.sin_cos(camera.rotation)
+    let (clear_r, clear_g, clear_b, clear_a): (f32, f32, f32, f32) = unpack_rgba_f32(camera.clear_rgba)
+
+    list.header.viewport_width = camera.viewport_width
+    list.header.viewport_height = camera.viewport_height
+    list.header.clear_rgba = camera.clear_rgba
+    list.header.instance_count = 0u32
+    list.header.culled_count = 0u32
+    list.header.total_bytes = INSTANCE_OFFSET_BYTES
+
+    list.uniforms.viewport_w = camera.viewport_width.to_f32()
+    list.uniforms.viewport_h = camera.viewport_height.to_f32()
+    list.uniforms.cam_x = camera.x
+    list.uniforms.cam_y = camera.y
+    list.uniforms.cam_zoom = camera.safe_zoom()
+    list.uniforms.cam_cos = cam_cos
+    list.uniforms.cam_sin = cam_sin
+    list.uniforms.time_sec = time_sec
+    list.uniforms.clear_r = clear_r
+    list.uniforms.clear_g = clear_g
+    list.uniforms.clear_b = clear_b
+    list.uniforms.clear_a = clear_a
+    list.uniforms.instance_count = 0u32
+}
+
+/// Enqueues `inst` at draw `layer`, preserving submission order for tie-breaking.
+pub fn DrawList2D.push_instance(mut list: DrawList2D, layer: i32, inst: Instance2D) needs {} {
+    let order: u32 = list.pending.len().to_u32()
+    list.pending.push(TaggedInstance { layer, order, inst })
+}
+
+/// Increments the culled-entity counter for the current frame.
+pub fn DrawList2D.record_culled(mut list: DrawList2D) needs {} {
+    list.culled_count += 1u32
+}
+
+/// Stably sorts queued instances by `(layer, order)` ascending, populates `instances`,
+/// aligns `total_bytes` to `WEBGPU_ROW_ALIGN`, and increments `revision`.
+pub fn DrawList2D.finish_frame(mut list: DrawList2D) needs {} {
+    list.pending.sort_by { a, b =>
+        if a.layer < b.layer {
+            .Less
+        } else if a.layer > b.layer {
+            .Greater
+        } else if a.order < b.order {
+            .Less
+        } else if a.order > b.order {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+
+    list.instances.clear()
+    let pending_len: u64 = list.pending.len()
+    for i in 0..pending_len {
+        list.instances.push(list.pending[i].inst)
+    }
+
+    let count: u32 = list.instances.len().to_u32()
+    let raw_bytes: u32 = INSTANCE_OFFSET_BYTES + count * INSTANCE_2D_BYTES
+    let aligned_bytes: u32 = align_up_u32(raw_bytes, WEBGPU_ROW_ALIGN) ?? raw_bytes
+
+    list.header.magic = DRAW_LIST_MAGIC
+    list.header.version = DRAW_LIST_VERSION
+    list.header.revision += 1u32
+    list.header.uniform_offset_bytes = UNIFORM_OFFSET_BYTES
+    list.header.uniform_bytes = SCENE_UNIFORMS_BYTES
+    list.header.instance_offset_bytes = INSTANCE_OFFSET_BYTES
+    list.header.instance_count = count
+    list.header.instance_stride_bytes = INSTANCE_2D_BYTES
+    list.header.culled_count = list.culled_count
+    list.header.total_bytes = aligned_bytes
+
+    list.uniforms.instance_count = count
+    list.uniforms.revision = list.header.revision
+}
+
+/// Returns the current `DrawListHeader`.
+pub fn DrawList2D.header(list: DrawList2D) -> DrawListHeader needs {} {
+    list.header
+}
+
+/// Returns the current `SceneUniforms`.
+pub fn DrawList2D.uniforms(list: DrawList2D) -> SceneUniforms needs {} {
+    list.uniforms
+}
+
+/// Borrows the sorted contiguous `Instance2D` slice for the finalized frame.
+pub fn DrawList2D.instances_view(list: DrawList2D) -> [Instance2D] needs {} {
+    list.instances.view_of()
+}
+
+/// Returns the total aligned byte size of the serialized draw-list buffer.
+pub fn DrawList2D.total_bytes(list: DrawList2D) -> u64 needs {} {
+    list.header.total_bytes.to_u64()
+}
+
+/// Pure ECS system (`needs {}`): collects visible `(Transform2D, Quad)` entities into `list`.
+pub fn sys_collect_quads(
+    transforms: ecs.storage.SparseSet<Transform2D>,
+    quads: ecs.storage.SparseSet<Quad>,
+    camera: Camera2D,
+    mut list: DrawList2D,
+) needs {} {
+    ecs.storage.query_2(transforms, quads) { _entity, t, q =>
+        let half_w: f32 = std.f32.abs(q.width * t.scale_x) * 0.5f32
+        let half_h: f32 = std.f32.abs(q.height * t.scale_y) * 0.5f32
+        if half_w > 0.0f32 && half_h > 0.0f32 {
+            let radius: f32 = std.f32.hypot(half_w, half_h)
+            if !camera.is_circle_visible(t.x, t.y, radius) {
+                list.record_culled()
+            } else {
+                let (sin_rot, cos_rot): (f32, f32) = std.f32.sin_cos(t.rotation)
+                let kind: u32 = match q.shape {
+                    .Rect => INSTANCE_KIND_RECT,
+                    .Circle => INSTANCE_KIND_CIRCLE,
+                    .Ring => INSTANCE_KIND_RING,
+                }
+                list.push_instance(
+                    q.layer,
+                    Instance2D {
+                        pos_x: t.x,
+                        pos_y: t.y,
+                        half_w,
+                        half_h,
+                        cos_rot,
+                        sin_rot,
+                        corner_radius: q.corner_radius,
+                        stroke_width: q.stroke_width,
+                        uv_x: 0.0f32,
+                        uv_y: 0.0f32,
+                        uv_w: 1.0f32,
+                        uv_h: 1.0f32,
+                        rgba: q.rgba,
+                        kind,
+                        atlas_id: 0u32,
+                        flags: 0u32,
+                    },
+                )
+            }
+        }
+    }
+}
+
+/// Pure ECS system (`needs {}`): collects visible `(Transform2D, Sprite)` entities into `list`.
+pub fn sys_collect_sprites(
+    transforms: ecs.storage.SparseSet<Transform2D>,
+    sprites: ecs.storage.SparseSet<Sprite>,
+    camera: Camera2D,
+    mut list: DrawList2D,
+) needs {} {
+    ecs.storage.query_2(transforms, sprites) { _entity, t, s =>
+        let half_w: f32 = std.f32.abs(s.width * t.scale_x) * 0.5f32
+        let half_h: f32 = std.f32.abs(s.height * t.scale_y) * 0.5f32
+        if half_w > 0.0f32 && half_h > 0.0f32 {
+            let radius: f32 = std.f32.hypot(half_w, half_h)
+            if !camera.is_circle_visible(t.x, t.y, radius) {
+                list.record_culled()
+            } else {
+                let (sin_rot, cos_rot): (f32, f32) = std.f32.sin_cos(t.rotation)
+                list.push_instance(
+                    s.layer,
+                    Instance2D {
+                        pos_x: t.x,
+                        pos_y: t.y,
+                        half_w,
+                        half_h,
+                        cos_rot,
+                        sin_rot,
+                        corner_radius: 0.0f32,
+                        stroke_width: 0.0f32,
+                        uv_x: s.uv_x,
+                        uv_y: s.uv_y,
+                        uv_w: s.uv_w,
+                        uv_h: s.uv_h,
+                        rgba: s.tint_rgba,
+                        kind: INSTANCE_KIND_SPRITE,
+                        atlas_id: s.atlas_id,
+                        flags: 0u32,
+                    },
+                )
+            }
+        }
+    }
+}
+
+/// Pure ECS system (`needs {}`): builds a complete z-sorted, frustum-culled `DrawList2D` for the frame.
+pub fn sys_build_draw_list(
+    transforms: ecs.storage.SparseSet<Transform2D>,
+    quads: ecs.storage.SparseSet<Quad>,
+    sprites: ecs.storage.SparseSet<Sprite>,
+    camera: Camera2D,
+    time_sec: f32,
+    mut list: DrawList2D,
+) needs {} {
+    list.begin_frame(camera, time_sec)
+    sys_collect_quads(transforms, quads, camera, mut list)
+    sys_collect_sprites(transforms, sprites, camera, mut list)
+    list.finish_frame()
+}
