@@ -1,0 +1,253 @@
+namespace ecs.render_2d
+
+priv fn approx_eq(a: f32, b: f32, eps: f32) -> bool needs {} {
+    std.f32.abs(a - b) <= eps
+}
+
+test "DrawListHeader, SceneUniforms, and Instance2D C-ABI sizes are 64 bytes" {
+    assert std.mem.size_of<DrawListHeader>() == DRAW_LIST_HEADER_BYTES.to_u64()
+    assert std.mem.size_of<DrawListHeader>() == 64u64
+    assert std.mem.align_of<DrawListHeader>() == 4u64
+
+    assert std.mem.size_of<SceneUniforms>() == SCENE_UNIFORMS_BYTES.to_u64()
+    assert std.mem.size_of<SceneUniforms>() == 64u64
+    assert std.mem.align_of<SceneUniforms>() == 4u64
+
+    assert std.mem.size_of<Instance2D>() == INSTANCE_2D_BYTES.to_u64()
+    assert std.mem.size_of<Instance2D>() == 64u64
+    assert std.mem.align_of<Instance2D>() == 4u64
+}
+
+test "align_up_u32 and align_up_u64 enforce power-of-two WebGPU alignment and guard overflow" {
+    assert is_pow2_u32(1u32)
+    assert is_pow2_u32(WEBGPU_ROW_ALIGN)
+    assert !is_pow2_u32(0u32)
+    assert !is_pow2_u32(3u32)
+    assert !is_pow2_u32(255u32)
+
+    assert align_up_u32(0u32, WEBGPU_ROW_ALIGN) == .Some(0u32)
+    assert align_up_u32(1u32, WEBGPU_ROW_ALIGN) == .Some(256u32)
+    assert align_up_u32(255u32, WEBGPU_ROW_ALIGN) == .Some(256u32)
+    assert align_up_u32(256u32, WEBGPU_ROW_ALIGN) == .Some(256u32)
+    assert align_up_u32(257u32, WEBGPU_ROW_ALIGN) == .Some(512u32)
+    assert align_up_u32(10u32, 0u32).is_none()
+    assert align_up_u32(10u32, 3u32).is_none()
+    assert align_up_u32(std.u32.MAX, WEBGPU_ROW_ALIGN).is_none()
+    assert align_up_u32(std.u32.MAX - 10u32, WEBGPU_ROW_ALIGN).is_none()
+
+    assert is_pow2_u64(WEBGPU_COPY_ALIGN)
+    assert is_pow2_u64(WEBGPU_ROW_ALIGN.to_u64())
+    assert !is_pow2_u64(0u64)
+    assert !is_pow2_u64(6u64)
+
+    let align64: u64 = WEBGPU_ROW_ALIGN.to_u64()
+    assert align_up_u64(0u64, align64) == .Some(0u64)
+    assert align_up_u64(1u64, align64) == .Some(256u64)
+    assert align_up_u64(255u64, align64) == .Some(256u64)
+    assert align_up_u64(256u64, align64) == .Some(256u64)
+    assert align_up_u64(257u64, align64) == .Some(512u64)
+    assert align_up_u64(10u64, 0u64).is_none()
+    assert align_up_u64(10u64, 24u64).is_none()
+    assert align_up_u64(std.u64.MAX, align64).is_none()
+}
+
+test "Camera2D world_to_screen, screen_to_world round-trip and world_to_ndc mapping" {
+    let cam: Camera2D = Camera2D {
+        x: 42.5f32,
+        y: -18.25f32,
+        zoom: 2.5f32,
+        rotation: 0.78539816f32,
+        viewport_width: 800u32,
+        viewport_height: 600u32,
+        clear_rgba: pack_rgba(11u8, 15u8, 25u8, 255u8),
+    }
+
+    let wx: f32 = 123.4f32
+    let wy: f32 = -67.8f32
+    let scr: Vec2 = cam.world_to_screen(wx, wy)
+    let back: Vec2 = cam.screen_to_world(scr.x, scr.y)
+    assert approx_eq(back.x, wx, 0.001f32)
+    assert approx_eq(back.y, wy, 0.001f32)
+
+    let default_cam: Camera2D = Camera2D.new(800u32, 600u32)
+    let center_ndc: Vec2 = default_cam.world_to_ndc(0.0f32, 0.0f32)
+    assert approx_eq(center_ndc.x, 0.0f32, 0.0001f32)
+    assert approx_eq(center_ndc.y, 0.0f32, 0.0001f32)
+
+    let top_left_ndc: Vec2 = default_cam.world_to_ndc(-400.0f32, -300.0f32)
+    assert approx_eq(top_left_ndc.x, -1.0f32, 0.0001f32)
+    assert approx_eq(top_left_ndc.y, 1.0f32, 0.0001f32)
+
+    let bottom_right_ndc: Vec2 = default_cam.world_to_ndc(400.0f32, 300.0f32)
+    assert approx_eq(bottom_right_ndc.x, 1.0f32, 0.0001f32)
+    assert approx_eq(bottom_right_ndc.y, -1.0f32, 0.0001f32)
+
+    let bad_zoom: Camera2D = Camera2D {
+        x: 0.0f32,
+        y: 0.0f32,
+        zoom: 0.0f32,
+        rotation: 0.0f32,
+        viewport_width: 100u32,
+        viewport_height: 100u32,
+        clear_rgba: 0u32,
+    }
+    assert approx_eq(bad_zoom.safe_zoom(), 1.0f32, 0.0001f32)
+}
+
+test "frustum culling skips offscreen entities and camera rotation brings offscreen entity into view" {
+    let alloc: ecs.entity.EntityAllocator = ecs.entity.EntityAllocator.new()
+    let transforms: ecs.storage.SparseSet<Transform2D> = ecs.storage.SparseSet.new()
+    let quads: ecs.storage.SparseSet<Quad> = ecs.storage.SparseSet.new()
+    let sprites: ecs.storage.SparseSet<Sprite> = ecs.storage.SparseSet.new()
+
+    let e_center: ecs.entity.EntityId = alloc.spawn()?
+    transforms.insert(e_center, Transform2D.new(0.0f32, 0.0f32))
+    quads.insert(e_center, Quad.rect(20.0f32, 20.0f32, pack_rgba(255u8, 0u8, 0u8, 255u8)))
+
+    // Viewport is 800x200 => half-width 400, half-height 100.
+    // Entity at (0, 250) is offscreen when unrotated, but visible at (-250, 0) when camera rotates 90 deg.
+    let e_rot_in: ecs.entity.EntityId = alloc.spawn()?
+    transforms.insert(e_rot_in, Transform2D.new(0.0f32, 250.0f32))
+    sprites.insert(e_rot_in, Sprite.new(20.0f32, 20.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, pack_rgba(0u8, 255u8, 0u8, 255u8)))
+
+    let e_far: ecs.entity.EntityId = alloc.spawn()?
+    transforms.insert(e_far, Transform2D.new(5000.0f32, 5000.0f32))
+    quads.insert(e_far, Quad.circle(10.0f32, pack_rgba(0u8, 0u8, 255u8, 255u8)))
+
+    let list: DrawList2D = DrawList2D.new()
+    let cam0: Camera2D = Camera2D.new(800u32, 200u32)
+    sys_build_draw_list(transforms, quads, sprites, cam0, 1.0f32, mut list)
+
+    assert list.header().instance_count == 1u32
+    assert list.header().culled_count == 2u32
+    assert list.instances_view().len() == 1u64
+    assert list.instances_view()[0].kind == INSTANCE_KIND_RECT
+
+    let cam_rot: Camera2D = Camera2D {
+        x: 0.0f32,
+        y: 0.0f32,
+        zoom: 1.0f32,
+        rotation: std.f32.HALF_PI,
+        viewport_width: 800u32,
+        viewport_height: 200u32,
+        clear_rgba: cam0.clear_rgba,
+    }
+    sys_build_draw_list(transforms, quads, sprites, cam_rot, 2.0f32, mut list)
+
+    assert list.header().instance_count == 2u32
+    assert list.header().culled_count == 1u32
+    assert list.header().revision == 2u32
+}
+
+test "deterministic z-layer sorting orders ascending with stable submission tie-breaking" {
+    let alloc: ecs.entity.EntityAllocator = ecs.entity.EntityAllocator.new()
+    let transforms: ecs.storage.SparseSet<Transform2D> = ecs.storage.SparseSet.new()
+    let quads: ecs.storage.SparseSet<Quad> = ecs.storage.SparseSet.new()
+    let sprites: ecs.storage.SparseSet<Sprite> = ecs.storage.SparseSet.new()
+
+    let c_neg10: u32 = pack_rgba(10u8, 0u8, 0u8, 255u8)
+    let c_5a: u32 = pack_rgba(50u8, 1u8, 0u8, 255u8)
+    let c_0: u32 = pack_rgba(20u8, 0u8, 0u8, 255u8)
+    let c_5b: u32 = pack_rgba(50u8, 2u8, 0u8, 255u8)
+
+    let e0: ecs.entity.EntityId = alloc.spawn()?
+    transforms.insert(e0, Transform2D.new(0.0f32, 0.0f32))
+    quads.insert(e0, Quad.with_layer(Quad.rect(10.0f32, 10.0f32, c_neg10), -10))
+
+    let e1: ecs.entity.EntityId = alloc.spawn()?
+    transforms.insert(e1, Transform2D.new(1.0f32, 0.0f32))
+    quads.insert(e1, Quad.with_layer(Quad.rect(10.0f32, 10.0f32, c_5a), 5))
+
+    let e2: ecs.entity.EntityId = alloc.spawn()?
+    transforms.insert(e2, Transform2D.new(2.0f32, 0.0f32))
+    quads.insert(e2, Quad.with_layer(Quad.rect(10.0f32, 10.0f32, c_0), 0))
+
+    let e3: ecs.entity.EntityId = alloc.spawn()?
+    transforms.insert(e3, Transform2D.new(3.0f32, 0.0f32))
+    quads.insert(e3, Quad.with_layer(Quad.rect(10.0f32, 10.0f32, c_5b), 5))
+
+    let list: DrawList2D = DrawList2D.new()
+    let cam: Camera2D = Camera2D.new(640u32, 480u32)
+    sys_build_draw_list(transforms, quads, sprites, cam, 0.0f32, mut list)
+
+    let insts: [Instance2D] = list.instances_view()
+    assert insts.len() == 4u64
+    assert insts[0].rgba == c_neg10
+    assert insts[1].rgba == c_0
+    assert insts[2].rgba == c_5a
+    assert insts[3].rgba == c_5b
+}
+
+test "DrawListHeader offsets and total_bytes stay 256-byte aligned and revision increments" {
+    let list: DrawList2D = DrawList2D.with_capacity(16u64)
+    let cam: Camera2D = Camera2D.new(1280u32, 720u32)
+    assert list.header().revision == 0u32
+
+    list.begin_frame(cam, 0.5f32)
+    list.push_instance(
+        0,
+        Instance2D {
+            pos_x: 0.0f32,
+            pos_y: 0.0f32,
+            half_w: 16.0f32,
+            half_h: 16.0f32,
+            cos_rot: 1.0f32,
+            sin_rot: 0.0f32,
+            corner_radius: 0.0f32,
+            stroke_width: 0.0f32,
+            uv_x: 0.0f32,
+            uv_y: 0.0f32,
+            uv_w: 1.0f32,
+            uv_h: 1.0f32,
+            rgba: pack_rgba(255u8, 255u8, 255u8, 255u8),
+            kind: INSTANCE_KIND_RECT,
+            atlas_id: 0u32,
+            flags: 0u32,
+        },
+    )
+    list.finish_frame()
+
+    let h1: DrawListHeader = list.header()
+    assert h1.magic == DRAW_LIST_MAGIC
+    assert h1.version == DRAW_LIST_VERSION
+    assert h1.revision == 1u32
+    assert h1.uniform_offset_bytes % WEBGPU_ROW_ALIGN == 0u32
+    assert h1.instance_offset_bytes % WEBGPU_ROW_ALIGN == 0u32
+    assert h1.total_bytes % WEBGPU_ROW_ALIGN == 0u32
+    assert h1.total_bytes == 768u32
+    assert list.total_bytes() == 768u64
+    assert list.uniforms().revision == 1u32
+    assert list.uniforms().instance_count == 1u32
+
+    list.begin_frame(cam, 1.0f32)
+    list.finish_frame()
+    let h2: DrawListHeader = list.header()
+    assert h2.revision == 2u32
+    assert h2.instance_count == 0u32
+    assert h2.total_bytes == INSTANCE_OFFSET_BYTES
+    assert h2.total_bytes % WEBGPU_ROW_ALIGN == 0u32
+    assert list.uniforms().revision == 2u32
+}
+
+test "Sprite.atlas_tile UV math and pack_rgba/unpack_rgba_f32 round-trip" {
+    let rgba: u32 = pack_rgba(255u8, 128u8, 64u8, 0u8)
+    assert rgba == 0xFF80_4000u32
+    let (r, g, b, a): (f32, f32, f32, f32) = unpack_rgba_f32(rgba)
+    assert approx_eq(r, 1.0f32, 0.0001f32)
+    assert approx_eq(g, 128.0f32 / 255.0f32, 0.0001f32)
+    assert approx_eq(b, 64.0f32 / 255.0f32, 0.0001f32)
+    assert approx_eq(a, 0.0f32, 0.0001f32)
+
+    let tile: Sprite = Sprite.atlas_tile(32.0f32, 32.0f32, 2u32, 1u32, 4u32, 2u32, rgba)
+    assert approx_eq(tile.uv_x, 0.5f32, 0.0001f32)
+    assert approx_eq(tile.uv_y, 0.5f32, 0.0001f32)
+    assert approx_eq(tile.uv_w, 0.25f32, 0.0001f32)
+    assert approx_eq(tile.uv_h, 0.5f32, 0.0001f32)
+    assert tile.tint_rgba == rgba
+
+    let fallback: Sprite = Sprite.atlas_tile(32.0f32, 32.0f32, 1u32, 1u32, 0u32, 4u32, rgba)
+    assert approx_eq(fallback.uv_x, 0.0f32, 0.0001f32)
+    assert approx_eq(fallback.uv_y, 0.0f32, 0.0001f32)
+    assert approx_eq(fallback.uv_w, 1.0f32, 0.0001f32)
+    assert approx_eq(fallback.uv_h, 1.0f32, 0.0001f32)
+}
