@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Plasma ECS — Pong (WASM32 Canvas 2D)</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #080b12;
+        --fg: #e8eef8;
+        --muted: #8a97b0;
+        --cyan: #52e4f8;
+        --pink: #f86c98;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        background: radial-gradient(circle at top, #131b2c 0%, var(--bg) 65%);
+        color: var(--fg);
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+      }
+      .shell {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        width: 100%;
+        height: 100%;
+        padding: 20px;
+      }
+      .stage-wrap {
+        position: relative;
+        width: min(960px, 100%);
+        aspect-ratio: 16 / 10;
+        max-height: calc(100vh - 96px);
+      }
+      #stage {
+        width: 100%;
+        height: 100%;
+        display: block;
+        border-radius: 14px;
+        box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+        outline: none;
+      }
+      .overlay {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        pointer-events: none;
+        font-size: 32px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-shadow: 0 4px 20px rgba(0, 0, 0, 0.7);
+      }
+      .bar {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 18px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .bar strong {
+        color: var(--cyan);
+        font-weight: 600;
+      }
+      .bar .p2 {
+        color: var(--pink);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <div class="stage-wrap">
+        <canvas id="stage" tabindex="0" aria-label="Plasma Pong WASM Canvas"></canvas>
+        <div id="overlay" class="overlay"></div>
+      </div>
+      <footer class="bar">
+        <span><strong>P1</strong> W/S (or ↑/↓ in 1P)</span>
+        <span><strong class="p2">2P Mode</strong> Press 2 (↑/↓) · Press 1 for AI</span>
+        <span><strong>Pause / Restart</strong> Space · R</span>
+        <span id="status">Loading WASM…</span>
+      </footer>
+    </main>
+    <script type="module" src="./host.js"></script>
+  </body>
+</html>
