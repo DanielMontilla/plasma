@@ -10,8 +10,8 @@ test "FrameHeader and WebCell C-ABI layout sizes and alignments match JS contrac
 test "color_to_rgba_u32 and glyph_to_web_cell pack colors and default flags deterministically" {
     assert color_to_rgba_u32(.Default) == 0u32
     assert color_to_rgba_u32(.Rgb { r: 255u8, g: 165u8, b: 0u8 }) == 0xFF_A5_00_FFu32
-    assert color_to_rgba_u32(.BrightCyan) == plasma.render.web.pack_rgba(82u8, 228u8, 248u8, 255u8)
-    assert color_to_rgba_u32(.BrightWhite) == plasma.render.web.pack_rgba(245u8, 248u8, 255u8, 255u8)
+    assert color_to_rgba_u32(.BrightCyan) == plasma.rhi.pack_rgba(82u8, 228u8, 248u8, 255u8)
+    assert color_to_rgba_u32(.BrightWhite) == plasma.rhi.pack_rgba(245u8, 248u8, 255u8, 255u8)
 
     let blank: WebCell = glyph_to_web_cell(examples.tetris_core.Glyph.blank())
     assert blank.codepoint == ' '
@@ -55,7 +55,7 @@ test "WebFrameSurface.sync_from_framebuffer packs row-major cells, resizes clean
     assert cells[0].fg_rgba == color_to_rgba_u32(.BrightRed)
     assert cells[0].flags == CELL_FLAG_BG_DEFAULT
     assert cells[7].codepoint == '█'
-    assert cells[7].fg_rgba == plasma.render.web.pack_rgba(10u8, 20u8, 30u8, 255u8)
+    assert cells[7].fg_rgba == plasma.rhi.pack_rgba(10u8, 20u8, 30u8, 255u8)
     assert cells[7].bg_rgba == color_to_rgba_u32(.Blue)
     assert cells[7].flags == 0u32
 
@@ -83,15 +83,15 @@ test "WebSession initializes, steps gravity, handles browser key events, and res
 
     // Pushing a browser HardDrop (Space) key updates score, locks piece, and bumps revision.
     let score_before: u64 = s.world.game.score
-    assert s.push_key(' ', plasma.render.web.KEY_PHASE_PRESS, 0u32)
+    assert s.push_key(' ', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
     assert s.step(1_000_000_000u64 + examples.tetris_core.TICK_INTERVAL_NS)
     assert s.world.game.score > score_before
     assert s.world.locked_blocks.len() == 4
     assert s.surface.header().revision == 2u32
 
-    // Arrow key movement translates through plasma.render.web into TetrisWorld.
+    // Arrow key movement translates through plasma.platform.web into TetrisWorld.
     let x_before: i32 = s.world.game.active_x
-    assert s.push_key(plasma.render.web.KEY_ARROW_LEFT, plasma.render.web.KEY_PHASE_PRESS, 0u32)
+    assert s.push_key(plasma.platform.web.KEY_ARROW_LEFT, plasma.platform.web.KEY_PHASE_PRESS, 0u32)
     assert s.step(1_000_000_000u64 + examples.tetris_core.TICK_INTERVAL_NS * 2u64)
     assert s.world.game.active_x == x_before - 1
 

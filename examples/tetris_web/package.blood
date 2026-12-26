@@ -1,4 +1,4 @@
-/// `examples.tetris_web`: browser WASM32 cdylib Tetris target over `examples.tetris_core` and `plasma.render.web`.
+/// `examples.tetris_web`: browser WASM32 cdylib Tetris target over `examples.tetris_core` and `plasma.platform.web`.
 Package {
     name: "examples.tetris_web"
     caps: []
@@ -8,7 +8,8 @@ Package {
     deps: [
         Dep { name: "plasma.schedule" }
         Dep { name: "plasma.input" }
-        Dep { name: "plasma.render.web" }
+        Dep { name: "plasma.platform.web" }
+        Dep { name: "plasma.rhi" }
         Dep { name: "examples.tetris_core" }
     ]
 }

@@ -32,9 +32,11 @@
               pkgs.bun
               pkgs.curl
               pkgs.llvmPackages.clangUseLLVM
+              pkgs.llvmPackages.lld
               mf
             ];
             BLOOD_CC = "${pkgs.llvmPackages.clangUseLLVM}/bin/clang";
+            BLOOD_WASM_LD = "${pkgs.llvmPackages.lld}/bin/wasm-ld";
             shellHook = ''
               root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
               export BLOOD_HOME="$root/.blood-home"

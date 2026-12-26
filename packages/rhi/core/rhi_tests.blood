@@ -1,0 +1,48 @@
+namespace plasma.rhi
+
+priv fn approx_eq(a: f32, b: f32, eps: f32) -> bool needs {} {
+    std.f32.abs(a - b) <= eps
+}
+
+test "align_up_u32 and align_up_u64 enforce power-of-two WebGPU alignment and guard overflow" {
+    assert is_pow2_u32(1u32)
+    assert is_pow2_u32(WEBGPU_ROW_ALIGN)
+    assert !is_pow2_u32(0u32)
+    assert !is_pow2_u32(3u32)
+    assert !is_pow2_u32(255u32)
+
+    assert align_up_u32(0u32, WEBGPU_ROW_ALIGN) == .Some(0u32)
+    assert align_up_u32(1u32, WEBGPU_ROW_ALIGN) == .Some(256u32)
+    assert align_up_u32(255u32, WEBGPU_ROW_ALIGN) == .Some(256u32)
+    assert align_up_u32(256u32, WEBGPU_ROW_ALIGN) == .Some(256u32)
+    assert align_up_u32(257u32, WEBGPU_ROW_ALIGN) == .Some(512u32)
+    assert align_up_u32(10u32, 0u32).is_none()
+    assert align_up_u32(10u32, 3u32).is_none()
+    assert align_up_u32(std.u32.MAX, WEBGPU_ROW_ALIGN).is_none()
+    assert align_up_u32(std.u32.MAX - 10u32, WEBGPU_ROW_ALIGN).is_none()
+
+    assert is_pow2_u64(WEBGPU_COPY_ALIGN)
+    assert is_pow2_u64(WEBGPU_ROW_ALIGN.to_u64())
+    assert !is_pow2_u64(0u64)
+    assert !is_pow2_u64(6u64)
+
+    let align64: u64 = WEBGPU_ROW_ALIGN.to_u64()
+    assert align_up_u64(0u64, align64) == .Some(0u64)
+    assert align_up_u64(1u64, align64) == .Some(256u64)
+    assert align_up_u64(255u64, align64) == .Some(256u64)
+    assert align_up_u64(256u64, align64) == .Some(256u64)
+    assert align_up_u64(257u64, align64) == .Some(512u64)
+    assert align_up_u64(10u64, 0u64).is_none()
+    assert align_up_u64(10u64, 24u64).is_none()
+    assert align_up_u64(std.u64.MAX, align64).is_none()
+}
+
+test "pack_rgba and unpack_rgba_f32 round-trip accurately" {
+    let rgba: u32 = pack_rgba(255u8, 128u8, 64u8, 0u8)
+    assert rgba == 0xFF80_4000u32
+    let (r, g, b, a): (f32, f32, f32, f32) = unpack_rgba_f32(rgba)
+    assert approx_eq(r, 1.0f32, 0.0001f32)
+    assert approx_eq(g, 128.0f32 / 255.0f32, 0.0001f32)
+    assert approx_eq(b, 64.0f32 / 255.0f32, 0.0001f32)
+    assert approx_eq(a, 0.0f32, 0.0001f32)
+}

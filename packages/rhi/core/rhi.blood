@@ -1,0 +1,70 @@
+namespace plasma.rhi
+
+// --- GPU Alignment Constants (`needs {}`) ---
+
+/// WebGPU bytes-per-row / uniform-buffer alignment requirement (256 bytes).
+pub const WEBGPU_ROW_ALIGN: u32 = 256u32
+/// WebGPU buffer-copy alignment requirement (4 bytes).
+pub const WEBGPU_COPY_ALIGN: u64 = 4u64
+
+// --- Pure Alignment & Color Helpers (`needs {}`) ---
+
+/// Returns `true` iff `n` is a non-zero power of two.
+pub fn is_pow2_u32(n: u32) -> bool needs {} {
+    n != 0u32 && (n & (n - 1u32)) == 0u32
+}
+
+/// Returns `true` iff `n` is a non-zero power of two.
+pub fn is_pow2_u64(n: u64) -> bool needs {} {
+    n != 0u64 && (n & (n - 1u64)) == 0u64
+}
+
+/// Rounds `value` up to the nearest multiple of power-of-two `align`, or `.None` on invalid `align` or overflow.
+pub fn align_up_u32(value: u32, align: u32) -> Option<u32> needs {} {
+    if !is_pow2_u32(align) {
+        return .None
+    }
+    let mask: u32 = align - 1u32
+    let rem: u32 = value & mask
+    if rem == 0u32 {
+        return .Some(value)
+    }
+    let pad: u32 = align - rem
+    if value > std.u32.MAX - pad {
+        .None
+    } else {
+        .Some(value + pad)
+    }
+}
+
+/// Rounds `value` up to the nearest multiple of power-of-two `align`, or `.None` on invalid `align` or overflow.
+pub fn align_up_u64(value: u64, align: u64) -> Option<u64> needs {} {
+    if !is_pow2_u64(align) {
+        return .None
+    }
+    let mask: u64 = align - 1u64
+    let rem: u64 = value & mask
+    if rem == 0u64 {
+        return .Some(value)
+    }
+    let pad: u64 = align - rem
+    if value > std.u64.MAX - pad {
+        .None
+    } else {
+        .Some(value + pad)
+    }
+}
+
+/// Packs 8-bit `(r, g, b, a)` channels into a big-endian `0xRRGGBBAA` word.
+pub fn pack_rgba(r: u8, g: u8, b: u8, a: u8) -> u32 needs {} {
+    (r.to_u32() << 24) | (g.to_u32() << 16) | (b.to_u32() << 8) | a.to_u32()
+}
+
+/// Unpacks a big-endian `0xRRGGBBAA` word into normalized `[0.0, 1.0]` `(r, g, b, a)` floats.
+pub fn unpack_rgba_f32(rgba: u32) -> (f32, f32, f32, f32) needs {} {
+    let r: f32 = ((rgba >> 24) & 0xFFu32).to_f32() / 255.0f32
+    let g: f32 = ((rgba >> 16) & 0xFFu32).to_f32() / 255.0f32
+    let b: f32 = ((rgba >> 8) & 0xFFu32).to_f32() / 255.0f32
+    let a: f32 = (rgba & 0xFFu32).to_f32() / 255.0f32
+    (r, g, b, a)
+}

@@ -1,9 +1,0 @@
-/// `plasma.render_2d`: pure 2D GPU-oriented ECS components, camera projection, frustum culling, and draw-list assembly.
-Package {
-    name: "plasma.render_2d"
-    caps: []
-    deps: [
-        Dep { name: "plasma.entity" }
-        Dep { name: "plasma.storage" }
-    ]
-}

@@ -1,8 +1,0 @@
-/// `plasma.render.web`: pure browser 2D canvas render export layout and numeric input translation over `plasma.input`.
-Package {
-    name: "plasma.render.web"
-    caps: []
-    deps: [
-        Dep { name: "plasma.input" }
-    ]
-}

@@ -1,0 +1,6 @@
+/// `plasma.rhi`: pure GPU buffer alignment and color packing primitives (`caps: []`).
+Package {
+    name: "plasma.rhi"
+    caps: []
+    deps: []
+}

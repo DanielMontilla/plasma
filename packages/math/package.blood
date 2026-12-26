@@ -1,0 +1,6 @@
+/// `plasma.math`: pure 2D vector and transform primitives (`caps: []`).
+Package {
+    name: "plasma.math"
+    caps: []
+    deps: []
+}

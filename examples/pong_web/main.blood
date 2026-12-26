@@ -96,7 +96,7 @@ pub struct PongSession {
     pub tick_state: plasma.schedule.TickState
     pub accumulator: plasma.schedule.FixedStepAccumulator
     pub kbm: plasma.input.KbmState
-    pub surface: plasma.render.web.WebCanvasSurface
+    pub surface: plasma.rhi.canvas2d.WebCanvasSurface
     priv trail: [TrailPoint; 6]
     priv started: bool
     priv dirty: bool
@@ -166,7 +166,7 @@ priv fn reset_match(mut s: PongSession) needs {} {
 // --- Vector 7-Segment Score Digit Renderer (`needs {}`) ---
 
 priv fn draw_digit(
-    mut surface: plasma.render.web.WebCanvasSurface,
+    mut surface: plasma.rhi.canvas2d.WebCanvasSurface,
     digit: u32,
     x: f32,
     y: f32,
@@ -223,20 +223,20 @@ pub fn PongSession.new(seed: u64) -> PongSession needs {} {
     transforms.insert(left_paddle, Transform2D { x: PADDLE_INSET, y: mid_y })
     sizes.insert(left_paddle, Size2D { w: PADDLE_WIDTH, h: PADDLE_HEIGHT })
     paddles.insert(left_paddle, Paddle { side: 0u8, speed: PADDLE_SPEED })
-    tints.insert(left_paddle, Tint { rgba: plasma.render.web.pack_rgba(82u8, 228u8, 248u8, 255u8) })
+    tints.insert(left_paddle, Tint { rgba: plasma.rhi.pack_rgba(82u8, 228u8, 248u8, 255u8) })
 
     transforms.insert(right_paddle, Transform2D { x: COURT_WIDTH - PADDLE_INSET - PADDLE_WIDTH, y: mid_y })
     sizes.insert(right_paddle, Size2D { w: PADDLE_WIDTH, h: PADDLE_HEIGHT })
     paddles.insert(right_paddle, Paddle { side: 1u8, speed: PADDLE_SPEED })
-    tints.insert(right_paddle, Tint { rgba: plasma.render.web.pack_rgba(248u8, 108u8, 152u8, 255u8) })
+    tints.insert(right_paddle, Tint { rgba: plasma.rhi.pack_rgba(248u8, 108u8, 152u8, 255u8) })
 
     transforms.insert(ball_entity, Transform2D { x: COURT_WIDTH * 0.5f32, y: COURT_HEIGHT * 0.5f32 })
     velocities.insert(ball_entity, Velocity2D { vx: BALL_BASE_SPEED, vy: 120.0f32 })
     balls.insert(ball_entity, Ball { radius: BALL_RADIUS })
-    tints.insert(ball_entity, Tint { rgba: plasma.render.web.pack_rgba(248u8, 250u8, 255u8, 255u8) })
+    tints.insert(ball_entity, Tint { rgba: plasma.rhi.pack_rgba(248u8, 250u8, 255u8, 255u8) })
 
-    let clear_bg: u32 = plasma.render.web.pack_rgba(12u8, 16u8, 26u8, 255u8)
-    let surface: plasma.render.web.WebCanvasSurface = plasma.render.web.WebCanvasSurface.new(
+    let clear_bg: u32 = plasma.rhi.pack_rgba(12u8, 16u8, 26u8, 255u8)
+    let surface: plasma.rhi.canvas2d.WebCanvasSurface = plasma.rhi.canvas2d.WebCanvasSurface.new(
         COURT_WIDTH.to_u32(),
         COURT_HEIGHT.to_u32(),
         clear_bg,
@@ -280,7 +280,7 @@ pub fn PongSession.new(seed: u64) -> PongSession needs {} {
 
 /// Translates and ingests a numeric browser keyboard event into `PongSession`.
 pub fn PongSession.push_key(mut s: PongSession, key_code: u32, phase: u32, mods: u32) -> bool needs {} {
-    if plasma.render.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
+    if plasma.platform.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
         s.kbm.ingest(ev)
         s.dirty = true
         true
@@ -291,7 +291,7 @@ pub fn PongSession.push_key(mut s: PongSession, key_code: u32, phase: u32, mods:
 
 /// Handles browser window focus transitions, releasing held keys on blur.
 pub fn PongSession.push_focus(mut s: PongSession, gained: bool) needs {} {
-    s.kbm.ingest(plasma.render.web.translate_focus_event(gained))
+    s.kbm.ingest(plasma.platform.web.translate_focus_event(gained))
     if !gained {
         s.match_state.paused = true
         s.dirty = true
@@ -484,7 +484,7 @@ priv fn step_physics_phase(mut s: PongSession) needs {} {
 
 /// Composes the crisp 2D vector Pong scene into `surface` (`CanvasQuad` primitives, zero ASCII).
 pub fn render_pong_scene(
-    mut surface: plasma.render.web.WebCanvasSurface,
+    mut surface: plasma.rhi.canvas2d.WebCanvasSurface,
     match_state: MatchState,
     trail: [TrailPoint; 6],
     transforms: plasma.storage.SparseSet<Transform2D>,
@@ -492,13 +492,13 @@ pub fn render_pong_scene(
     balls: plasma.storage.SparseSet<Ball>,
     tints: plasma.storage.SparseSet<Tint>,
 ) needs {} {
-    let bg_rgba: u32 = plasma.render.web.pack_rgba(12u8, 16u8, 26u8, 255u8)
-    let court_fill: u32 = plasma.render.web.pack_rgba(17u8, 23u8, 36u8, 255u8)
-    let grid_line: u32 = plasma.render.web.pack_rgba(30u8, 40u8, 60u8, 255u8)
-    let border_rgba: u32 = plasma.render.web.pack_rgba(70u8, 92u8, 128u8, 255u8)
-    let center_dash: u32 = plasma.render.web.pack_rgba(58u8, 76u8, 108u8, 255u8)
-    let score_left_rgba: u32 = plasma.render.web.pack_rgba(82u8, 228u8, 248u8, 190u8)
-    let score_right_rgba: u32 = plasma.render.web.pack_rgba(248u8, 108u8, 152u8, 190u8)
+    let bg_rgba: u32 = plasma.rhi.pack_rgba(12u8, 16u8, 26u8, 255u8)
+    let court_fill: u32 = plasma.rhi.pack_rgba(17u8, 23u8, 36u8, 255u8)
+    let grid_line: u32 = plasma.rhi.pack_rgba(30u8, 40u8, 60u8, 255u8)
+    let border_rgba: u32 = plasma.rhi.pack_rgba(70u8, 92u8, 128u8, 255u8)
+    let center_dash: u32 = plasma.rhi.pack_rgba(58u8, 76u8, 108u8, 255u8)
+    let score_left_rgba: u32 = plasma.rhi.pack_rgba(82u8, 228u8, 248u8, 190u8)
+    let score_right_rgba: u32 = plasma.rhi.pack_rgba(248u8, 108u8, 152u8, 190u8)
 
     surface.begin_frame(bg_rgba)
 
@@ -541,7 +541,7 @@ pub fn render_pong_scene(
         if pt.active {
             let alpha: u8 = (120u32 - i.to_u32() * 18u32).to_u8()
             let r: f32 = BALL_RADIUS * (1.0f32 - i.to_f32() * 0.11f32)
-            surface.push_circle(pt.x, pt.y, r, plasma.render.web.pack_rgba(160u8, 224u8, 255u8, alpha))
+            surface.push_circle(pt.x, pt.y, r, plasma.rhi.pack_rgba(160u8, 224u8, 255u8, alpha))
         }
     }
 
@@ -642,12 +642,12 @@ priv fn sync_canvas_buffer(mut host: WasmPongHost) needs { WasmAlloc, std.Unsafe
     }
 
     let base_addr: u64 = host.export_ptr.raw()
-    let hdr_ptr: std.ffi.MutPtr<plasma.render.web.CanvasHeader> = std.ffi.MutPtr.from_raw<plasma.render.web.CanvasHeader>(base_addr)
+    let hdr_ptr: std.ffi.MutPtr<plasma.rhi.canvas2d.CanvasHeader> = std.ffi.MutPtr.from_raw<plasma.rhi.canvas2d.CanvasHeader>(base_addr)
     hdr_ptr.write(host.session.surface.header())
 
-    let quads_addr: u64 = base_addr + plasma.render.web.CANVAS_HEADER_BYTES.to_u64()
-    let quads_ptr: std.ffi.MutPtr<plasma.render.web.CanvasQuad> = std.ffi.MutPtr.from_raw<plasma.render.web.CanvasQuad>(quads_addr)
-    let quads: [plasma.render.web.CanvasQuad] = host.session.surface.quads_view()
+    let quads_addr: u64 = base_addr + plasma.rhi.canvas2d.CANVAS_HEADER_BYTES.to_u64()
+    let quads_ptr: std.ffi.MutPtr<plasma.rhi.canvas2d.CanvasQuad> = std.ffi.MutPtr.from_raw<plasma.rhi.canvas2d.CanvasQuad>(quads_addr)
+    let quads: [plasma.rhi.canvas2d.CanvasQuad] = host.session.surface.quads_view()
     for i in 0..quads.len() {
         quads_ptr.write_at(i, quads[i])
     }

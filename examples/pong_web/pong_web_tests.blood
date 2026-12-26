@@ -2,8 +2,8 @@ namespace examples.pong_web
 
 test "PongSession spawns ECS entities, moves paddles, advances ball, and produces CanvasQuads" {
     let s: PongSession = PongSession.new(42u64)
-    let hdr0: plasma.render.web.CanvasHeader = s.surface.header()
-    assert hdr0.magic == plasma.render.web.WEB_CANVAS_MAGIC
+    let hdr0: plasma.rhi.canvas2d.CanvasHeader = s.surface.header()
+    assert hdr0.magic == plasma.rhi.canvas2d.WEB_CANVAS_MAGIC
     assert hdr0.width_px == COURT_WIDTH.to_u32()
     assert hdr0.height_px == COURT_HEIGHT.to_u32()
     assert hdr0.quad_count > 10u32
@@ -15,7 +15,7 @@ test "PongSession spawns ECS entities, moves paddles, advances ball, and produce
         return
     }
     let y0: f32 = lp0.y
-    assert s.push_key('w', plasma.render.web.KEY_PHASE_PRESS, 0u32)
+    assert s.push_key('w', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
     let now: u64 = 1_000_000_000u64
     let _ = s.step(now)
     for step_i in 1..40 {
@@ -35,12 +35,12 @@ test "PongSession spawns ECS entities, moves paddles, advances ball, and produce
     assert b1.x != COURT_WIDTH * 0.5f32
 
     // Space toggles pause.
-    assert s.push_key(' ', plasma.render.web.KEY_PHASE_PRESS, 0u32)
+    assert s.push_key(' ', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
     let _ = s.step(now + 41u64 * TICK_INTERVAL_NS)
     assert s.match_state.paused
 
     // 2 toggles two-player mode.
-    assert s.push_key('2', plasma.render.web.KEY_PHASE_PRESS, 0u32)
+    assert s.push_key('2', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
     let _ = s.step(now + 42u64 * TICK_INTERVAL_NS)
     assert s.match_state.two_player
 }

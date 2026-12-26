@@ -1,0 +1,46 @@
+namespace plasma.math
+
+// --- Pure 2D Vector & Transform Primitives (`needs {}`) ---
+
+/// 2D floating-point vector.
+@derive(Copy, Eq, Show)
+pub struct Vec2 {
+    pub x: f32
+    pub y: f32
+}
+
+/// Constructs a `Vec2` from `(x, y)`.
+pub fn Vec2.new(x: f32, y: f32) -> Vec2 needs {} {
+    Vec2 { x, y }
+}
+
+/// 2D world-space transform component with position, rotation (radians), and scale.
+@derive(Copy, Eq, Show)
+pub struct Transform2D {
+    pub x: f32
+    pub y: f32
+    pub rotation: f32
+    pub scale_x: f32
+    pub scale_y: f32
+}
+
+/// Constructs a `Transform2D` at `(x, y)` with zero rotation and unit scale.
+pub fn Transform2D.new(x: f32, y: f32) -> Transform2D needs {} {
+    Transform2D { x, y, rotation: 0.0f32, scale_x: 1.0f32, scale_y: 1.0f32 }
+}
+
+/// Constructs a `Transform2D` with explicit position, rotation (radians), and scale.
+pub fn Transform2D.from_xy_rot_scale(
+    x: f32,
+    y: f32,
+    rotation: f32,
+    scale_x: f32,
+    scale_y: f32,
+) -> Transform2D needs {} {
+    Transform2D { x, y, rotation, scale_x, scale_y }
+}
+
+/// Returns the identity `Transform2D` at `(0, 0)` with zero rotation and unit scale.
+pub fn Transform2D.identity() -> Transform2D needs {} {
+    Transform2D { x: 0.0f32, y: 0.0f32, rotation: 0.0f32, scale_x: 1.0f32, scale_y: 1.0f32 }
+}

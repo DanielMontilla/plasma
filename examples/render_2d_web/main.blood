@@ -36,7 +36,7 @@ pub struct Orbiter {
 /// Explicit 2D ECS simulation world exercising `plasma.render_2d` and `plasma.input`.
 pub struct Render2DSession {
     pub entities: plasma.entity.EntityAllocator
-    pub transforms: plasma.storage.SparseSet<plasma.render_2d.Transform2D>
+    pub transforms: plasma.storage.SparseSet<plasma.math.Transform2D>
     pub quads: plasma.storage.SparseSet<plasma.render_2d.Quad>
     pub sprites: plasma.storage.SparseSet<plasma.render_2d.Sprite>
     pub orbiters: plasma.storage.SparseSet<Orbiter>
@@ -72,13 +72,13 @@ priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 needs {} {
 priv fn palette_color(index: u32) -> u32 needs {} {
     let slot: u32 = index % 4u32
     if slot == 0u32 {
-        plasma.render_2d.pack_rgba(56u8, 224u8, 248u8, 255u8) // vibrant cyan
+        plasma.rhi.pack_rgba(56u8, 224u8, 248u8, 255u8) // vibrant cyan
     } else if slot == 1u32 {
-        plasma.render_2d.pack_rgba(244u8, 92u8, 188u8, 255u8) // vibrant magenta
+        plasma.rhi.pack_rgba(244u8, 92u8, 188u8, 255u8) // vibrant magenta
     } else if slot == 2u32 {
-        plasma.render_2d.pack_rgba(252u8, 188u8, 64u8, 255u8) // vibrant amber
+        plasma.rhi.pack_rgba(252u8, 188u8, 64u8, 255u8) // vibrant amber
     } else {
-        plasma.render_2d.pack_rgba(62u8, 228u8, 154u8, 255u8) // vibrant emerald
+        plasma.rhi.pack_rgba(62u8, 228u8, 154u8, 255u8) // vibrant emerald
     }
 }
 
@@ -98,12 +98,12 @@ priv fn populate_initial_scene(mut s: Render2DSession) needs {} {
     s.rng_state = if s.seed == 0u64 { 0x51A5_2D00_CAFE_BABEu64 } else { s.seed }
 
     // --- Layer -20: Arena background board & grid lines ---
-    let board_rgba: u32 = plasma.render_2d.pack_rgba(18u8, 24u8, 38u8, 255u8)
-    let grid_rgba: u32 = plasma.render_2d.pack_rgba(32u8, 43u8, 64u8, 255u8)
-    let axis_rgba: u32 = plasma.render_2d.pack_rgba(52u8, 70u8, 102u8, 255u8)
+    let board_rgba: u32 = plasma.rhi.pack_rgba(18u8, 24u8, 38u8, 255u8)
+    let grid_rgba: u32 = plasma.rhi.pack_rgba(32u8, 43u8, 64u8, 255u8)
+    let axis_rgba: u32 = plasma.rhi.pack_rgba(52u8, 70u8, 102u8, 255u8)
 
     if spawn_entity(mut s) is .Some(board_ent) {
-        s.transforms.insert(board_ent, plasma.render_2d.Transform2D.new(0.0f32, 0.0f32))
+        s.transforms.insert(board_ent, plasma.math.Transform2D.new(0.0f32, 0.0f32))
         s.quads.insert(
             board_ent,
             plasma.render_2d.Quad.rounded_rect(ARENA_WIDTH, ARENA_HEIGHT, 24.0f32, board_rgba).with_layer(-20),
@@ -115,7 +115,7 @@ priv fn populate_initial_scene(mut s: Render2DSession) needs {} {
         let gx: f32 = -640.0f32 + xi.to_f32() * GRID_STEP
         let col: u32 = if xi == 8 { axis_rgba } else { grid_rgba }
         if spawn_entity(mut s) is .Some(ent) {
-            s.transforms.insert(ent, plasma.render_2d.Transform2D.new(gx, 0.0f32))
+            s.transforms.insert(ent, plasma.math.Transform2D.new(gx, 0.0f32))
             s.quads.insert(
                 ent,
                 plasma.render_2d.Quad.rect(2.0f32, ARENA_HEIGHT, col).with_layer(-20),
@@ -128,7 +128,7 @@ priv fn populate_initial_scene(mut s: Render2DSession) needs {} {
         let gy: f32 = -400.0f32 + yi.to_f32() * GRID_STEP
         let col: u32 = if yi == 5 { axis_rgba } else { grid_rgba }
         if spawn_entity(mut s) is .Some(ent) {
-            s.transforms.insert(ent, plasma.render_2d.Transform2D.new(0.0f32, gy))
+            s.transforms.insert(ent, plasma.math.Transform2D.new(0.0f32, gy))
             s.quads.insert(
                 ent,
                 plasma.render_2d.Quad.rect(ARENA_WIDTH, 2.0f32, col).with_layer(-20),
@@ -137,11 +137,11 @@ priv fn populate_initial_scene(mut s: Render2DSession) needs {} {
     }
 
     // --- Layer -10: Concentric orbital guide rings at radii 120, 220, 320 ---
-    let guide_rgba: u32 = plasma.render_2d.pack_rgba(74u8, 108u8, 152u8, 128u8)
+    let guide_rgba: u32 = plasma.rhi.pack_rgba(74u8, 108u8, 152u8, 128u8)
     let guide_radii: [f32; 3] = [120.0f32, 220.0f32, 320.0f32]
     for ri in 0..3 {
         if spawn_entity(mut s) is .Some(ent) {
-            s.transforms.insert(ent, plasma.render_2d.Transform2D.new(0.0f32, 0.0f32))
+            s.transforms.insert(ent, plasma.math.Transform2D.new(0.0f32, 0.0f32))
             s.quads.insert(
                 ent,
                 plasma.render_2d.Quad.ring(guide_radii[ri], 2.5f32, guide_rgba).with_layer(-10),
@@ -150,16 +150,16 @@ priv fn populate_initial_scene(mut s: Render2DSession) needs {} {
     }
 
     // --- Layer 0: Central glowing beacon ---
-    let core_glow: u32 = plasma.render_2d.pack_rgba(56u8, 224u8, 248u8, 210u8)
-    let core_diamond: u32 = plasma.render_2d.pack_rgba(252u8, 188u8, 64u8, 255u8)
-    let core_ring: u32 = plasma.render_2d.pack_rgba(142u8, 240u8, 255u8, 235u8)
+    let core_glow: u32 = plasma.rhi.pack_rgba(56u8, 224u8, 248u8, 210u8)
+    let core_diamond: u32 = plasma.rhi.pack_rgba(252u8, 188u8, 64u8, 255u8)
+    let core_ring: u32 = plasma.rhi.pack_rgba(142u8, 240u8, 255u8, 235u8)
 
     if spawn_entity(mut s) is .Some(ent) {
-        s.transforms.insert(ent, plasma.render_2d.Transform2D.new(0.0f32, 0.0f32))
+        s.transforms.insert(ent, plasma.math.Transform2D.new(0.0f32, 0.0f32))
         s.quads.insert(ent, plasma.render_2d.Quad.circle(34.0f32, core_glow).with_layer(0))
     }
     if spawn_entity(mut s) is .Some(ent) {
-        s.transforms.insert(ent, plasma.render_2d.Transform2D.new(0.0f32, 0.0f32))
+        s.transforms.insert(ent, plasma.math.Transform2D.new(0.0f32, 0.0f32))
         s.quads.insert(ent, plasma.render_2d.Quad.rounded_rect(46.0f32, 46.0f32, 10.0f32, core_diamond).with_layer(0))
         s.orbiters.insert(
             ent,
@@ -174,7 +174,7 @@ priv fn populate_initial_scene(mut s: Render2DSession) needs {} {
         )
     }
     if spawn_entity(mut s) is .Some(ent) {
-        s.transforms.insert(ent, plasma.render_2d.Transform2D.new(0.0f32, 0.0f32))
+        s.transforms.insert(ent, plasma.math.Transform2D.new(0.0f32, 0.0f32))
         s.quads.insert(ent, plasma.render_2d.Quad.ring(48.0f32, 3.0f32, core_ring).with_layer(0))
     }
 
@@ -201,7 +201,7 @@ priv fn populate_initial_scene(mut s: Render2DSession) needs {} {
         }
 
         if spawn_entity(mut s) is .Some(ent) {
-            s.transforms.insert(ent, plasma.render_2d.Transform2D.from_xy_rot_scale(px, py, angle, 1.0f32, 1.0f32))
+            s.transforms.insert(ent, plasma.math.Transform2D.from_xy_rot_scale(px, py, angle, 1.0f32, 1.0f32))
             s.quads.insert(ent, quad)
             s.orbiters.insert(
                 ent,
@@ -231,7 +231,7 @@ priv fn populate_initial_scene(mut s: Render2DSession) needs {} {
         let px: f32 = ca * orbit_r
         let py: f32 = sa * orbit_r
         let tint: u32 = if si % 4u64 == 0u64 {
-            plasma.render_2d.pack_rgba(255u8, 255u8, 255u8, 255u8)
+            plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8)
         } else {
             palette_color(si.to_u32())
         }
@@ -246,7 +246,7 @@ priv fn populate_initial_scene(mut s: Render2DSession) needs {} {
         ).with_layer(10)
 
         if spawn_entity(mut s) is .Some(ent) {
-            s.transforms.insert(ent, plasma.render_2d.Transform2D.from_xy_rot_scale(px, py, angle * 0.5f32, 1.0f32, 1.0f32))
+            s.transforms.insert(ent, plasma.math.Transform2D.from_xy_rot_scale(px, py, angle * 0.5f32, 1.0f32, 1.0f32))
             s.sprites.insert(ent, sprite)
             s.orbiters.insert(
                 ent,
@@ -268,7 +268,7 @@ priv fn populate_initial_scene(mut s: Render2DSession) needs {} {
     for bi in 0..4 {
         let col: u32 = palette_color(bi.to_u32())
         if spawn_entity(mut s) is .Some(ent) {
-            s.transforms.insert(ent, plasma.render_2d.Transform2D.new(beacon_xs[bi], beacon_ys[bi]))
+            s.transforms.insert(ent, plasma.math.Transform2D.new(beacon_xs[bi], beacon_ys[bi]))
             s.quads.insert(ent, plasma.render_2d.Quad.rounded_rect(72.0f32, 72.0f32, 16.0f32, col).with_layer(20))
             s.orbiters.insert(
                 ent,
@@ -297,7 +297,7 @@ priv fn spawn_click_entity(mut s: Render2DSession, world_x: f32, world_y: f32) n
     let dir: f32 = if idx % 2u32 == 0u32 { 1.0f32 } else { -1.0f32 }
     let col: u32 = palette_color(idx)
 
-    s.transforms.insert(ent, plasma.render_2d.Transform2D.new(world_x, world_y))
+    s.transforms.insert(ent, plasma.math.Transform2D.new(world_x, world_y))
     s.orbiters.insert(
         ent,
         Orbiter {
@@ -386,7 +386,7 @@ pub fn Render2DSession.resize(mut s: Render2DSession, width_px: u32, height_px: 
 
 /// Translates and ingests a numeric browser keyboard event into `Render2DSession`.
 pub fn Render2DSession.push_key(mut s: Render2DSession, key_code: u32, phase: u32, mods: u32) -> bool needs {} {
-    if plasma.render.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
+    if plasma.platform.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
         s.kbm.ingest(ev)
         s.dirty = true
         true
@@ -404,7 +404,7 @@ pub fn Render2DSession.push_mouse(
     mouse_y: i32,
     mods: u32,
 ) -> bool needs {} {
-    if plasma.render.web.translate_mouse_event(kind, button, mouse_x, mouse_y, mods) is .Some(ev) {
+    if plasma.platform.web.translate_mouse_event(kind, button, mouse_x, mouse_y, mods) is .Some(ev) {
         s.kbm.ingest(ev)
         s.dirty = true
         true
@@ -415,7 +415,7 @@ pub fn Render2DSession.push_mouse(
 
 /// Handles browser focus transitions, releasing held keys on blur.
 pub fn Render2DSession.push_focus(mut s: Render2DSession, gained: bool) needs {} {
-    s.kbm.ingest(plasma.render.web.translate_focus_event(gained))
+    s.kbm.ingest(plasma.platform.web.translate_focus_event(gained))
     s.dirty = true
 }
 
@@ -499,7 +499,7 @@ priv fn step_input_phase(mut s: Render2DSession) needs {} {
 
     // Left mouse press spawns a new orbiting Sprite/Quad at screen_to_world(x, y).
     if s.kbm.mouse_just_pressed(.Left) {
-        let world_pos: plasma.render_2d.Vec2 = s.camera.screen_to_world(
+        let world_pos: plasma.math.Vec2 = s.camera.screen_to_world(
             s.kbm.mouse_x.to_f32(),
             s.kbm.mouse_y.to_f32(),
         )
@@ -578,7 +578,7 @@ priv struct WasmRender2DHost {
 
 priv fn sync_draw_list_buffer(mut host: WasmRender2DHost) needs { WasmAlloc, std.Unsafe } {
     let needed: u64 = host.session.draw_list.total_bytes()
-    let align: u64 = plasma.render_2d.WEBGPU_ROW_ALIGN.to_u64()
+    let align: u64 = plasma.rhi.WEBGPU_ROW_ALIGN.to_u64()
     if host.export_ptr.is_null() || host.export_bytes < needed {
         if !host.export_ptr.is_null() {
             WasmAlloc.free(host.export_ptr, std.ffi.CSize.from_u64(host.export_bytes))
@@ -597,17 +597,17 @@ priv fn sync_draw_list_buffer(mut host: WasmRender2DHost) needs { WasmAlloc, std
     }
 
     let base_addr: u64 = host.export_ptr.raw()
-    let header: plasma.render_2d.DrawListHeader = host.session.draw_list.header()
-    let hdr_ptr: std.ffi.MutPtr<plasma.render_2d.DrawListHeader> = std.ffi.MutPtr.from_raw<plasma.render_2d.DrawListHeader>(base_addr)
+    let header: plasma.rhi.webgpu.DrawListHeader = host.session.draw_list.header()
+    let hdr_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.DrawListHeader> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.DrawListHeader>(base_addr)
     hdr_ptr.write(header)
 
     let uniforms_addr: u64 = base_addr + header.uniform_offset_bytes.to_u64()
-    let uniforms_ptr: std.ffi.MutPtr<plasma.render_2d.SceneUniforms> = std.ffi.MutPtr.from_raw<plasma.render_2d.SceneUniforms>(uniforms_addr)
+    let uniforms_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.SceneUniforms> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.SceneUniforms>(uniforms_addr)
     uniforms_ptr.write(host.session.draw_list.uniforms())
 
     let inst_addr: u64 = base_addr + header.instance_offset_bytes.to_u64()
-    let inst_ptr: std.ffi.MutPtr<plasma.render_2d.Instance2D> = std.ffi.MutPtr.from_raw<plasma.render_2d.Instance2D>(inst_addr)
-    let instances: [plasma.render_2d.Instance2D] = host.session.draw_list.instances_view()
+    let inst_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.Instance2D> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.Instance2D>(inst_addr)
+    let instances: [plasma.rhi.webgpu.Instance2D] = host.session.draw_list.instances_view()
     for i in 0..instances.len() {
         inst_ptr.write_at(i, instances[i])
     }

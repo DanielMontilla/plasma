@@ -1,0 +1,97 @@
+namespace plasma.rhi.webgpu
+
+// --- WebGPU Draw-List ABI Constants (`needs {}`) ---
+
+/// ASCII "PL2G" magic tag validating `DrawListHeader` in linear memory.
+pub const DRAW_LIST_MAGIC: u32 = 0x504C_3247
+/// Binary layout version for `DrawListHeader` + `SceneUniforms` + `Instance2D[]`.
+pub const DRAW_LIST_VERSION: u32 = 1u32
+
+/// Byte size of `DrawListHeader` (`16 * 4 = 64` bytes).
+pub const DRAW_LIST_HEADER_BYTES: u32 = 64u32
+/// Byte size of `SceneUniforms` (`16 * 4 = 64` bytes).
+pub const SCENE_UNIFORMS_BYTES: u32 = 64u32
+/// Byte stride of `Instance2D` (`16 * 4 = 64` bytes).
+pub const INSTANCE_2D_BYTES: u32 = 64u32
+
+/// Byte offset of `SceneUniforms` within the draw-list buffer (aligned to `plasma.rhi.WEBGPU_ROW_ALIGN`).
+pub const UNIFORM_OFFSET_BYTES: u32 = 256u32
+/// Byte offset of `Instance2D[]` within the draw-list buffer (aligned to `plasma.rhi.WEBGPU_ROW_ALIGN`).
+pub const INSTANCE_OFFSET_BYTES: u32 = 512u32
+
+/// Instance primitive kind for a solid or rounded rectangle.
+pub const INSTANCE_KIND_RECT: u32 = 0u32
+/// Instance primitive kind for a filled circle.
+pub const INSTANCE_KIND_CIRCLE: u32 = 1u32
+/// Instance primitive kind for a stroked ring.
+pub const INSTANCE_KIND_RING: u32 = 2u32
+/// Instance primitive kind for a textured sprite quad.
+pub const INSTANCE_KIND_SPRITE: u32 = 3u32
+
+// --- `@repr(C)` Linear-Memory Draw-List Structures (`needs {}`) ---
+
+/// Stable 64-byte `@repr(C)` header describing a GPU-aligned 2D draw list in linear memory.
+@repr(C)
+@derive(Copy, Eq, Hash, Show)
+pub struct DrawListHeader {
+    pub magic: u32
+    pub version: u32
+    pub revision: u32
+    pub flags: u32
+    pub viewport_width: u32
+    pub viewport_height: u32
+    pub clear_rgba: u32
+    pub uniform_offset_bytes: u32
+    pub uniform_bytes: u32
+    pub instance_offset_bytes: u32
+    pub instance_count: u32
+    pub instance_stride_bytes: u32
+    pub culled_count: u32
+    pub total_bytes: u32
+    pub pad0: u32
+    pub pad1: u32
+}
+
+/// Stable 64-byte `@repr(C)` per-frame uniform block matching WGSL `vec4` alignment.
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct SceneUniforms {
+    pub viewport_w: f32
+    pub viewport_h: f32
+    pub cam_x: f32
+    pub cam_y: f32
+    pub cam_zoom: f32
+    pub cam_cos: f32
+    pub cam_sin: f32
+    pub time_sec: f32
+    pub clear_r: f32
+    pub clear_g: f32
+    pub clear_b: f32
+    pub clear_a: f32
+    pub instance_count: u32
+    pub revision: u32
+    pub pad0: u32
+    pub pad1: u32
+}
+
+/// Stable 64-byte `@repr(C)` per-instance GPU record matching WGSL storage-buffer layout.
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct Instance2D {
+    pub pos_x: f32
+    pub pos_y: f32
+    pub half_w: f32
+    pub half_h: f32
+    pub cos_rot: f32
+    pub sin_rot: f32
+    pub corner_radius: f32
+    pub stroke_width: f32
+    pub uv_x: f32
+    pub uv_y: f32
+    pub uv_w: f32
+    pub uv_h: f32
+    pub rgba: u32
+    pub kind: u32
+    pub atlas_id: u32
+    pub flags: u32
+}

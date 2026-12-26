@@ -1,0 +1,8 @@
+/// `plasma.platform.web`: pure numeric browser keyboard, mouse, and focus input translation over `plasma.input` (`caps: []`).
+Package {
+    name: "plasma.platform.web"
+    caps: []
+    deps: [
+        Dep { name: "plasma.input" }
+    ]
+}

@@ -1,0 +1,8 @@
+/// `plasma.rhi.canvas2d`: pure `@repr(C)` 2D canvas quad surface export ABI (`caps: []`).
+Package {
+    name: "plasma.rhi.canvas2d"
+    caps: []
+    deps: [
+        Dep { name: "plasma.rhi" }
+    ]
+}

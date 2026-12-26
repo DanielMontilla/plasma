@@ -1,35 +1,4 @@
-namespace plasma.render.web
-
-test "CanvasHeader and CanvasQuad C-ABI layout sizes and alignments match JS contract" {
-    assert std.mem.size_of<CanvasHeader>() == CANVAS_HEADER_BYTES.to_u64()
-    assert std.mem.align_of<CanvasHeader>() == 4
-    assert std.mem.size_of<CanvasQuad>() == CANVAS_QUAD_BYTES.to_u64()
-    assert std.mem.align_of<CanvasQuad>() == 4
-}
-
-test "WebCanvasSurface records rects, circles, and strokes with deterministic header layout" {
-    let s: WebCanvasSurface = WebCanvasSurface.new(960u32, 600u32, pack_rgba(12u8, 16u8, 24u8, 255u8))
-    assert s.header().revision == 0u32
-    s.begin_frame(pack_rgba(12u8, 16u8, 24u8, 255u8))
-    s.push_rect(20.0f32, 100.0f32, 14.0f32, 90.0f32, 6.0f32, pack_rgba(82u8, 228u8, 248u8, 255u8))
-    s.push_circle(480.0f32, 300.0f32, 9.0f32, pack_rgba(255u8, 255u8, 255u8, 255u8))
-    s.push_stroke_rect(10.0f32, 10.0f32, 940.0f32, 580.0f32, 2.0f32, pack_rgba(60u8, 70u8, 90u8, 255u8))
-    s.finish_frame()
-
-    let h: CanvasHeader = s.header()
-    assert h.magic == WEB_CANVAS_MAGIC
-    assert h.version == WEB_CANVAS_VERSION
-    assert h.width_px == 960u32
-    assert h.height_px == 600u32
-    assert h.quad_count == 3u32
-    assert h.quad_stride_bytes == CANVAS_QUAD_BYTES
-    assert h.quads_offset_bytes == CANVAS_HEADER_BYTES
-    assert h.revision == 1u32
-    assert s.total_bytes() == 40u64 + 3u64 * 32u64
-    assert s.quads_view()[0].kind == QUAD_KIND_FILL_RECT
-    assert s.quads_view()[1].kind == QUAD_KIND_CIRCLE
-    assert s.quads_view()[2].kind == QUAD_KIND_STROKE_RECT
-}
+namespace plasma.platform.web
 
 test "translate_key_event decodes special keys, normalized chars, Ctrl+C, and rejects invalid inputs" {
     let up: Option<plasma.input.KbmEvent> = translate_key_event(KEY_ARROW_UP, KEY_PHASE_PRESS, 0u32)

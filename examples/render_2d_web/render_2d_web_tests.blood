@@ -2,23 +2,23 @@ namespace examples.render_2d_web
 
 test "initial scene builds valid GPU-aligned draw list with quads, sprites, and culled corner beacons" {
     let s: Render2DSession = Render2DSession.new(960u32, 600u32, 42u64)
-    let hdr: plasma.render_2d.DrawListHeader = s.draw_list.header()
+    let hdr: plasma.rhi.webgpu.DrawListHeader = s.draw_list.header()
 
-    assert hdr.magic == plasma.render_2d.DRAW_LIST_MAGIC
-    assert hdr.version == plasma.render_2d.DRAW_LIST_VERSION
+    assert hdr.magic == plasma.rhi.webgpu.DRAW_LIST_MAGIC
+    assert hdr.version == plasma.rhi.webgpu.DRAW_LIST_VERSION
     assert hdr.viewport_width == 960u32
     assert hdr.viewport_height == 600u32
     assert hdr.instance_count > 0u32
     assert hdr.culled_count > 0u32
-    assert hdr.total_bytes % plasma.render_2d.WEBGPU_ROW_ALIGN == 0u32
-    assert hdr.uniform_offset_bytes == plasma.render_2d.UNIFORM_OFFSET_BYTES
-    assert hdr.instance_offset_bytes == plasma.render_2d.INSTANCE_OFFSET_BYTES
+    assert hdr.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert hdr.uniform_offset_bytes == plasma.rhi.webgpu.UNIFORM_OFFSET_BYTES
+    assert hdr.instance_offset_bytes == plasma.rhi.webgpu.INSTANCE_OFFSET_BYTES
 
-    let instances: [plasma.render_2d.Instance2D] = s.draw_list.instances_view()
+    let instances: [plasma.rhi.webgpu.Instance2D] = s.draw_list.instances_view()
     let quad_count: u32 = 0u32
     let sprite_count: u32 = 0u32
     for i in 0..instances.len() {
-        if instances[i].kind == plasma.render_2d.INSTANCE_KIND_SPRITE {
+        if instances[i].kind == plasma.rhi.webgpu.INSTANCE_KIND_SPRITE {
             sprite_count += 1u32
         } else {
             quad_count += 1u32
@@ -34,34 +34,34 @@ test "keyboard pan, zoom, rotate, and pause update camera and state deterministi
     let _ = s.step(now)
 
     // Hold D to pan right.
-    assert s.push_key('d', plasma.render.web.KEY_PHASE_PRESS, 0u32)
+    assert s.push_key('d', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
     for i in 1..11 {
         let _ = s.step(now + i * TICK_INTERVAL_NS)
     }
-    assert s.push_key('d', plasma.render.web.KEY_PHASE_RELEASE, 0u32)
+    assert s.push_key('d', plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
     assert s.camera.x > 0.0f32
 
     // Hold Z to zoom in.
     let zoom0: f32 = s.camera.zoom
-    assert s.push_key('z', plasma.render.web.KEY_PHASE_PRESS, 0u32)
+    assert s.push_key('z', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
     for i in 11..21 {
         let _ = s.step(now + i * TICK_INTERVAL_NS)
     }
-    assert s.push_key('z', plasma.render.web.KEY_PHASE_RELEASE, 0u32)
+    assert s.push_key('z', plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
     assert s.camera.zoom > zoom0
 
     // Hold E to rotate CW.
     let rot0: f32 = s.camera.rotation
-    assert s.push_key('e', plasma.render.web.KEY_PHASE_PRESS, 0u32)
+    assert s.push_key('e', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
     for i in 21..31 {
         let _ = s.step(now + i * TICK_INTERVAL_NS)
     }
-    assert s.push_key('e', plasma.render.web.KEY_PHASE_RELEASE, 0u32)
+    assert s.push_key('e', plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
     assert s.camera.rotation > rot0
 
     // Press Space to toggle pause; sim_time_sec must freeze while paused.
     assert !s.paused
-    assert s.push_key(' ', plasma.render.web.KEY_PHASE_PRESS, 0u32)
+    assert s.push_key(' ', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
     let _ = s.step(now + 31u64 * TICK_INTERVAL_NS)
     assert s.paused
     let frozen_time: f32 = s.sim_time_sec
@@ -82,13 +82,13 @@ test "mouse left-click spawns a new entity at screen_to_world and increases enti
 
     let click_x: i32 = 520
     let click_y: i32 = 260
-    let expected_world: plasma.render_2d.Vec2 = s.camera.screen_to_world(click_x.to_f32(), click_y.to_f32())
+    let expected_world: plasma.math.Vec2 = s.camera.screen_to_world(click_x.to_f32(), click_y.to_f32())
 
     // Pause first so the spawned orbiter remains at its exact initial world position after the tick.
     s.paused = true
     assert s.push_mouse(
-        plasma.render.web.MOUSE_KIND_PRESS,
-        plasma.render.web.MOUSE_BUTTON_LEFT,
+        plasma.platform.web.MOUSE_KIND_PRESS,
+        plasma.platform.web.MOUSE_BUTTON_LEFT,
         click_x,
         click_y,
         0u32,
@@ -118,28 +118,28 @@ test "pressing R resets camera transform and restores initial entity count" {
     let _ = s.step(now)
 
     // Pan, zoom, rotate, and spawn 3 extra entities.
-    assert s.push_key('d', plasma.render.web.KEY_PHASE_PRESS, 0u32)
-    assert s.push_key('z', plasma.render.web.KEY_PHASE_PRESS, 0u32)
-    assert s.push_key('e', plasma.render.web.KEY_PHASE_PRESS, 0u32)
+    assert s.push_key('d', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    assert s.push_key('z', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    assert s.push_key('e', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
     for i in 1..6 {
         let _ = s.step(now + i * TICK_INTERVAL_NS)
     }
-    assert s.push_key('d', plasma.render.web.KEY_PHASE_RELEASE, 0u32)
-    assert s.push_key('z', plasma.render.web.KEY_PHASE_RELEASE, 0u32)
-    assert s.push_key('e', plasma.render.web.KEY_PHASE_RELEASE, 0u32)
+    assert s.push_key('d', plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
+    assert s.push_key('z', plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
+    assert s.push_key('e', plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
 
     for c in 0..3 {
         assert s.push_mouse(
-            plasma.render.web.MOUSE_KIND_PRESS,
-            plasma.render.web.MOUSE_BUTTON_LEFT,
+            plasma.platform.web.MOUSE_KIND_PRESS,
+            plasma.platform.web.MOUSE_BUTTON_LEFT,
             480 + c.to_i32() * 10,
             300,
             0u32,
         )
         let _ = s.step(now + (6u64 + c * 2u64) * TICK_INTERVAL_NS)
         assert s.push_mouse(
-            plasma.render.web.MOUSE_KIND_RELEASE,
-            plasma.render.web.MOUSE_BUTTON_LEFT,
+            plasma.platform.web.MOUSE_KIND_RELEASE,
+            plasma.platform.web.MOUSE_BUTTON_LEFT,
             480 + c.to_i32() * 10,
             300,
             0u32,
@@ -153,7 +153,7 @@ test "pressing R resets camera transform and restores initial entity count" {
     assert s.camera.rotation != 0.0f32
 
     // Press R to reset everything.
-    assert s.push_key('r', plasma.render.web.KEY_PHASE_PRESS, 0u32)
+    assert s.push_key('r', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
     let _ = s.step(now + 13u64 * TICK_INTERVAL_NS)
 
     assert s.entities.alive_count() == initial_entities

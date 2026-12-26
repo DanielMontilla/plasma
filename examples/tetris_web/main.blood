@@ -64,7 +64,7 @@ pub fn WebSession.resize(mut s: WebSession, cols: u32, rows: u32) -> bool needs 
 
 /// Translates and queues a numeric browser keyboard event. Returns `true` if recognized.
 pub fn WebSession.push_key(mut s: WebSession, key_code: u32, phase: u32, mods: u32) -> bool needs {} {
-    if plasma.render.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
+    if plasma.platform.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
         s.kbm.ingest(ev)
         if examples.tetris_core.map_kbm_event_to_action(ev) is .Some(act) {
             s.actions.push(act)
@@ -85,7 +85,7 @@ pub fn WebSession.push_mouse(
     mouse_y: i32,
     mods: u32,
 ) -> bool needs {} {
-    if plasma.render.web.translate_mouse_event(kind, button, mouse_x, mouse_y, mods) is .Some(ev) {
+    if plasma.platform.web.translate_mouse_event(kind, button, mouse_x, mouse_y, mods) is .Some(ev) {
         s.kbm.ingest(ev)
         true
     } else {
@@ -95,7 +95,7 @@ pub fn WebSession.push_mouse(
 
 /// Ingests a browser window focus transition.
 pub fn WebSession.push_focus(mut s: WebSession, gained: bool) needs {} {
-    s.kbm.ingest(plasma.render.web.translate_focus_event(gained))
+    s.kbm.ingest(plasma.platform.web.translate_focus_event(gained))
 }
 
 /// Advances fixed simulation ticks up to monotonic `now_ns` and refreshes `s.surface` when changed.
