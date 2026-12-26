@@ -1,0 +1,255 @@
+/// Native Blood HTTP static-asset server for all Plasma web examples.
+namespace examples.web_server
+
+pub const DEFAULT_PORT: u16 = 8080u16
+
+/// Returns `true` when `name` is one of the allowed Plasma web example directories.
+pub fn is_allowed_example(name: str) -> bool {
+    name == "dino_run_webgpu"
+        || name == "render_2d_web"
+        || name == "pong_web"
+        || name == "tetris_web"
+}
+
+/// Returns `true` when `name` is a single safe static filename segment with no path traversal.
+pub fn is_safe_filename(name: str) -> bool {
+    let n: u64 = name.len()
+    if n == 0u64 || name == "." || name == ".." || name.contains("..") {
+        return false
+    }
+    for i in 0..n {
+        let b: u8 = name.byte(i)
+        if b == '/' || b == '\\' || b == '%' || b < 0x20u8 || b == 0x7fu8 {
+            return false
+        }
+    }
+    true
+}
+
+/// Maps a static asset filename to its HTTP `Content-Type`.
+pub fn mime_type_for(filename: str) -> str {
+    if filename.ends_with(".html") {
+        "text/html; charset=utf-8"
+    } else if filename.ends_with(".js") {
+        "text/javascript; charset=utf-8"
+    } else if filename.ends_with(".wasm") {
+        "application/wasm"
+    } else if filename.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if filename.ends_with(".wgsl") {
+        "text/plain; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+/// Parses an optional CLI port argument, defaulting to [[DEFAULT_PORT]].
+pub fn parse_port_arg(args: [str]) -> Option<u16> {
+    if args.len() == 0u64 {
+        return .Some(DEFAULT_PORT)
+    }
+    let parsed: u64 = try {
+        std.num.parse_u64(args[0u64])?
+    } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if parsed == 0u64 || parsed > 65535u64 {
+        return .None
+    }
+    .Some(parsed.to_u16())
+}
+
+/// Dark-themed HTML landing page linking to all 4 Plasma web examples.
+pub fn landing_page_html() -> str {
+    """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Plasma Web Examples</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0f17;
+      --card: #131a26;
+      --border: #243047;
+      --text: #e6edf7;
+      --muted: #93a4bd;
+      --accent: #66d9ef;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(circle at top, #141e30 0%, var(--bg) 65%);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2rem;
+    }
+    main {
+      width: 100%;
+      max-width: 720px;
+    }
+    h1 {
+      margin: 0 0 0.5rem;
+      font-size: 2rem;
+      letter-spacing: -0.02em;
+    }
+    p.subtitle {
+      margin: 0 0 1.75rem;
+      color: var(--muted);
+    }
+    ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      gap: 0.9rem;
+    }
+    a.card {
+      display: block;
+      padding: 1.1rem 1.25rem;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      text-decoration: none;
+      color: inherit;
+      transition: border-color 120ms ease, transform 120ms ease;
+    }
+    a.card:hover {
+      border-color: var(--accent);
+      transform: translateY(-1px);
+    }
+    .title {
+      display: block;
+      font-weight: 600;
+      font-size: 1.05rem;
+      color: var(--accent);
+      margin-bottom: 0.25rem;
+    }
+    .desc {
+      display: block;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Plasma Web Examples</h1>
+    <p class="subtitle">Pure Blood ECS simulations compiled to WASM32 and served natively by Blood.</p>
+    <ul>
+      <li>
+        <a class="card" href="/dino_run_webgpu/">
+          <span class="title">Dino Run</span>
+          <span class="desc">WebGPU + Canvas 2D fallback</span>
+        </a>
+      </li>
+      <li>
+        <a class="card" href="/render_2d_web/">
+          <span class="title">2D Draw-List Renderer Showcase</span>
+          <span class="desc">WebGPU + Canvas 2D fallback</span>
+        </a>
+      </li>
+      <li>
+        <a class="card" href="/pong_web/">
+          <span class="title">Pong</span>
+          <span class="desc">Canvas 2D vector quads</span>
+        </a>
+      </li>
+      <li>
+        <a class="card" href="/tetris_web/">
+          <span class="title">Tetris</span>
+          <span class="desc">Canvas 2D character grid</span>
+        </a>
+      </li>
+    </ul>
+  </main>
+</body>
+</html>
+"""
+}
+
+priv fn serve_example_file(example: str, filename: str) -> http.Response needs { std.sys.Fs } {
+    if !is_allowed_example(example) {
+        return http.Response.status(404u16)
+    }
+    if !is_safe_filename(filename) {
+        return http.Response.status(400u16)
+    }
+    let path: str = "examples/${example}/web/${filename}"
+    try {
+        let bytes: Vec<u8> = std.sys.Fs.read(path)?
+        http.Response.bytes(200u16, move bytes).with_content_type(mime_type_for(filename))
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound {
+                http.Response.status(404u16)
+            } else {
+                http.Response.status(500u16)
+            }
+        },
+    }
+}
+
+/// Static-asset HTTP application serving `/` and `examples/<example>/web/<file>`.
+pub layer WebServerApp: http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0u32)?
+        b.add(.Get, "/{example}", 1u32)?
+        b.add(.Get, "/{example}/", 2u32)?
+        b.add(.Get, "/{example}/{file}", 3u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) {
+            return answer
+        }
+        match req.route_id() {
+            0u32 => http.Response.text(200u16, landing_page_html())
+                .with_content_type("text/html; charset=utf-8"),
+            1u32 => {
+                let example: str = req.param(0u64) ?? ""
+                if !is_allowed_example(example) {
+                    return http.Response.status(404u16)
+                }
+                http.Response.empty(302u16).with_header("Location", "/${example}/")
+            },
+            2u32 => {
+                let example: str = req.param(0u64) ?? ""
+                serve_example_file(example, "index.html")
+            },
+            3u32 => {
+                let example: str = req.param(0u64) ?? ""
+                let filename: str = req.param(1u64) ?? ""
+                serve_example_file(example, filename)
+            },
+            _ => http.Response.status(404u16),
+        }
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, WebServerApp } {
+        let args: Vec<str> = std.os.args()
+        let port: u16 = match parse_port_arg(args.view_of()) {
+            .Some(p) => p,
+            .None => {
+                std.sys.Stdio.eprintln("usage: blood run examples/web_server -- [port]")
+                return 2u8
+            },
+        }
+        let listener = http.listen(port)?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { signals.close() ?? () }
+        std.sys.Stdio.eprintln("Serving Plasma web examples at http://127.0.0.1:${port}/")
+        http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+        0u8
+    }
+}
