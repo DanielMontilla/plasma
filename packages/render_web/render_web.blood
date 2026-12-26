@@ -21,6 +21,22 @@ pub const CELL_FLAG_FG_DEFAULT: u32 = 1
 /// `WebCell.flags` bit indicating the background color uses the host theme default.
 pub const CELL_FLAG_BG_DEFAULT: u32 = 2
 
+// --- 2D Vector/Quad Canvas Export ABI Constants (`needs {}`) ---
+
+/// ASCII "PL2D" magic tag validating `CanvasHeader` in WASM linear memory.
+pub const WEB_CANVAS_MAGIC: u32 = 0x504C_3244
+/// Binary layout version for `CanvasHeader` + contiguous `CanvasQuad` instances.
+pub const WEB_CANVAS_VERSION: u32 = 1
+
+/// Byte size of `CanvasHeader` (`10 * 4 = 40` bytes).
+pub const CANVAS_HEADER_BYTES: u32 = 40
+/// Byte stride of each `CanvasQuad` (`8 * 4 = 32` bytes).
+pub const CANVAS_QUAD_BYTES: u32 = 32
+
+pub const QUAD_KIND_FILL_RECT: u32 = 0
+pub const QUAD_KIND_CIRCLE: u32 = 1
+pub const QUAD_KIND_STROKE_RECT: u32 = 2
+
 // --- Numeric Browser Input ABI Constants (`needs {}`) ---
 
 pub const KEY_PHASE_RELEASE: u32 = 0
@@ -95,6 +111,164 @@ pub struct WebCell {
 pub struct WebFrameSurface {
     priv header: FrameHeader
     priv cells: Vec<WebCell>
+}
+
+/// Stable `@repr(C)` header for a flat 2D quad/shape frame in WASM linear memory.
+/// Quads begin at `header_ptr + quads_offset_bytes` and occupy `quad_count * quad_stride_bytes` bytes.
+@repr(C)
+@derive(Copy, Eq, Hash, Show)
+pub struct CanvasHeader {
+    pub magic: u32
+    pub version: u32
+    pub width_px: u32
+    pub height_px: u32
+    pub clear_rgba: u32
+    pub quad_count: u32
+    pub quad_stride_bytes: u32
+    pub quads_offset_bytes: u32
+    pub revision: u32
+    pub flags: u32
+}
+
+/// Stable `@repr(C)` 32-byte 2D graphical primitive readable zero-copy by Canvas 2D, WebGL2, or WebGPU.
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct CanvasQuad {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub radius: f32
+    pub rgba: u32
+    pub kind: u32
+    pub flags: u32
+}
+
+/// Pure retained 2D graphical canvas scene buffer (`caps: []`, `needs {}`).
+@derive(Eq)
+pub struct WebCanvasSurface {
+    priv header: CanvasHeader
+    priv quads: Vec<CanvasQuad>
+}
+
+/// Constructs an empty `WebCanvasSurface` with logical viewport `(width_px, height_px)`.
+pub fn WebCanvasSurface.new(width_px: u32, height_px: u32, clear_rgba: u32) -> WebCanvasSurface needs {} {
+    WebCanvasSurface {
+        header: CanvasHeader {
+            magic: WEB_CANVAS_MAGIC,
+            version: WEB_CANVAS_VERSION,
+            width_px,
+            height_px,
+            clear_rgba,
+            quad_count: 0u32,
+            quad_stride_bytes: CANVAS_QUAD_BYTES,
+            quads_offset_bytes: CANVAS_HEADER_BYTES,
+            revision: 0u32,
+            flags: 0u32,
+        },
+        quads: Vec.with_capacity(128),
+    }
+}
+
+/// Updates logical viewport dimensions.
+pub fn WebCanvasSurface.resize(mut surface: WebCanvasSurface, width_px: u32, height_px: u32) needs {} {
+    surface.header.width_px = width_px
+    surface.header.height_px = height_px
+}
+
+/// Clears all queued quads for a new frame while retaining buffer capacity.
+pub fn WebCanvasSurface.begin_frame(mut surface: WebCanvasSurface, clear_rgba: u32) needs {} {
+    surface.header.clear_rgba = clear_rgba
+    surface.quads.clear()
+}
+
+/// Appends a filled rectangle (rounded when `radius > 0.0`).
+pub fn WebCanvasSurface.push_rect(
+    mut surface: WebCanvasSurface,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    rgba: u32,
+) needs {} {
+    surface.quads.push(CanvasQuad {
+        x,
+        y,
+        w,
+        h,
+        radius,
+        rgba,
+        kind: QUAD_KIND_FILL_RECT,
+        flags: 0u32,
+    })
+}
+
+/// Appends a filled circle centered at `(cx, cy)` with radius `r`.
+pub fn WebCanvasSurface.push_circle(
+    mut surface: WebCanvasSurface,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    rgba: u32,
+) needs {} {
+    surface.quads.push(CanvasQuad {
+        x: cx - r,
+        y: cy - r,
+        w: r * 2.0f32,
+        h: r * 2.0f32,
+        radius: r,
+        rgba,
+        kind: QUAD_KIND_CIRCLE,
+        flags: 0u32,
+    })
+}
+
+/// Appends a stroked rectangle outline.
+pub fn WebCanvasSurface.push_stroke_rect(
+    mut surface: WebCanvasSurface,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    stroke_width: f32,
+    rgba: u32,
+) needs {} {
+    surface.quads.push(CanvasQuad {
+        x,
+        y,
+        w,
+        h,
+        radius: stroke_width,
+        rgba,
+        kind: QUAD_KIND_STROKE_RECT,
+        flags: 0u32,
+    })
+}
+
+/// Finalizes the current frame, syncing `quad_count` and bumping `revision`.
+pub fn WebCanvasSurface.finish_frame(mut surface: WebCanvasSurface) needs {} {
+    surface.header.magic = WEB_CANVAS_MAGIC
+    surface.header.version = WEB_CANVAS_VERSION
+    surface.header.quad_count = surface.quads.len().to_u32()
+    surface.header.quad_stride_bytes = CANVAS_QUAD_BYTES
+    surface.header.quads_offset_bytes = CANVAS_HEADER_BYTES
+    surface.header.revision += 1u32
+}
+
+/// Returns the current `CanvasHeader`.
+pub fn WebCanvasSurface.header(surface: WebCanvasSurface) -> CanvasHeader needs {} {
+    surface.header
+}
+
+/// Borrows the contiguous `CanvasQuad` slice.
+pub fn WebCanvasSurface.quads_view(surface: WebCanvasSurface) -> [CanvasQuad] needs {} {
+    surface.quads.view_of()
+}
+
+/// Returns total byte size of `[CanvasHeader | CanvasQuad[]]`.
+pub fn WebCanvasSurface.total_bytes(surface: WebCanvasSurface) -> u64 needs {} {
+    CANVAS_HEADER_BYTES.to_u64() + surface.quads.len() * CANVAS_QUAD_BYTES.to_u64()
 }
 
 // --- Pure Color & Cell Packing (`needs {}`) ---
