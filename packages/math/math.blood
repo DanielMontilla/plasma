@@ -44,3 +44,341 @@ pub fn Transform2D.from_xy_rot_scale(
 pub fn Transform2D.identity() -> Transform2D needs {} {
     Transform2D { x: 0.0f32, y: 0.0f32, rotation: 0.0f32, scale_x: 1.0f32, scale_y: 1.0f32 }
 }
+
+// --- Pure 3D Vector, Matrix & Transform Primitives (`needs {}`) ---
+
+/// 3D floating-point vector.
+@derive(Copy, Eq, Show)
+pub struct Vec3 {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+}
+
+/// Constructs a `Vec3` from `(x, y, z)`.
+pub fn Vec3.new(x: f32, y: f32, z: f32) -> Vec3 needs {} {
+    Vec3 { x, y, z }
+}
+
+/// Returns the zero vector `(0, 0, 0)`.
+pub fn Vec3.zero() -> Vec3 needs {} {
+    Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+}
+
+/// Returns the unit-filled vector `(1, 1, 1)`.
+pub fn Vec3.one() -> Vec3 needs {} {
+    Vec3 { x: 1.0f32, y: 1.0f32, z: 1.0f32 }
+}
+
+/// Returns the `+X` basis vector `(1, 0, 0)`.
+pub fn Vec3.unit_x() -> Vec3 needs {} {
+    Vec3 { x: 1.0f32, y: 0.0f32, z: 0.0f32 }
+}
+
+/// Returns the `+Y` basis vector `(0, 1, 0)`.
+pub fn Vec3.unit_y() -> Vec3 needs {} {
+    Vec3 { x: 0.0f32, y: 1.0f32, z: 0.0f32 }
+}
+
+/// Returns the `+Z` basis vector `(0, 0, 1)`.
+pub fn Vec3.unit_z() -> Vec3 needs {} {
+    Vec3 { x: 0.0f32, y: 0.0f32, z: 1.0f32 }
+}
+
+/// Component-wise vector addition `a + b`.
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 needs {} {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+/// Component-wise vector subtraction `a - b`.
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 needs {} {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+/// Scales `v` by scalar `s`.
+pub fn Vec3.scale(v: Vec3, s: f32) -> Vec3 needs {} {
+    Vec3 { x: v.x * s, y: v.y * s, z: v.z * s }
+}
+
+/// Negates all components of `v`.
+pub fn Vec3.neg(v: Vec3) -> Vec3 needs {} {
+    Vec3 { x: -v.x, y: -v.y, z: -v.z }
+}
+
+/// Dot product of `a` and `b`.
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f32 needs {} {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+/// Right-handed cross product `a x b`.
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 needs {} {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x,
+    }
+}
+
+/// Squared Euclidean length of `v`.
+pub fn Vec3.length_squared(v: Vec3) -> f32 needs {} {
+    v.x * v.x + v.y * v.y + v.z * v.z
+}
+
+/// Euclidean length of `v`.
+pub fn Vec3.length(v: Vec3) -> f32 needs {} {
+    std.f32.sqrt(Vec3.length_squared(v))
+}
+
+/// Returns the unit vector in the direction of `v`, or `Vec3.zero()` when `length(v) <= 1e-6`.
+pub fn Vec3.normalize(v: Vec3) -> Vec3 needs {} {
+    let len: f32 = Vec3.length(v)
+    if !std.f32.is_finite(len) || len <= 1.0e-6f32 {
+        return Vec3.zero()
+    }
+    let inv: f32 = 1.0f32 / len
+    Vec3 { x: v.x * inv, y: v.y * inv, z: v.z * inv }
+}
+
+/// Linearly interpolates between `a` (`t = 0`) and `b` (`t = 1`).
+pub fn Vec3.lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 needs {} {
+    Vec3 {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+        z: a.z + (b.z - a.z) * t,
+    }
+}
+
+/// Column-major 4x4 floating-point matrix (`m[col * 4 + row]`), matching WGSL `mat4x4<f32>`.
+@derive(Copy, Eq, Show)
+pub struct Mat4 {
+    pub m: [f32; 16]
+}
+
+/// Returns the 4x4 identity matrix.
+pub fn Mat4.identity() -> Mat4 needs {} {
+    Mat4 {
+        m: [
+            1.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 1.0f32, 0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        ],
+    }
+}
+
+/// Multiplies two column-major 4x4 matrices (`a * b`).
+pub fn Mat4.mul(a: Mat4, b: Mat4) -> Mat4 needs {} {
+    let out: [f32; 16] = [
+        0.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32,
+    ]
+    for col in 0..4u64 {
+        let b0: f32 = b.m[col * 4u64]
+        let b1: f32 = b.m[col * 4u64 + 1u64]
+        let b2: f32 = b.m[col * 4u64 + 2u64]
+        let b3: f32 = b.m[col * 4u64 + 3u64]
+        for row in 0..4u64 {
+            let sum: f32 = a.m[row] * b0 + a.m[4u64 + row] * b1 + a.m[8u64 + row] * b2 + a.m[12u64 + row] * b3
+            out[col * 4u64 + row] = sum
+        }
+    }
+    Mat4 { m: out }
+}
+
+/// Transforms a 3D point `p` with homogeneous `w = 1`, applying perspective divide when `|w| > 1e-6`.
+pub fn Mat4.transform_point(mat: Mat4, p: Vec3) -> Vec3 needs {} {
+    let x: f32 = mat.m[0] * p.x + mat.m[4] * p.y + mat.m[8] * p.z + mat.m[12]
+    let y: f32 = mat.m[1] * p.x + mat.m[5] * p.y + mat.m[9] * p.z + mat.m[13]
+    let z: f32 = mat.m[2] * p.x + mat.m[6] * p.y + mat.m[10] * p.z + mat.m[14]
+    let w: f32 = mat.m[3] * p.x + mat.m[7] * p.y + mat.m[11] * p.z + mat.m[15]
+    if std.f32.abs(w) > 1.0e-6f32 {
+        let inv_w: f32 = 1.0f32 / w
+        Vec3 { x: x * inv_w, y: y * inv_w, z: z * inv_w }
+    } else {
+        Vec3 { x, y, z }
+    }
+}
+
+/// Transforms a 3D direction vector `v` with homogeneous `w = 0` (ignoring translation).
+pub fn Mat4.transform_vec(mat: Mat4, v: Vec3) -> Vec3 needs {} {
+    Vec3 {
+        x: mat.m[0] * v.x + mat.m[4] * v.y + mat.m[8] * v.z,
+        y: mat.m[1] * v.x + mat.m[5] * v.y + mat.m[9] * v.z,
+        z: mat.m[2] * v.x + mat.m[6] * v.y + mat.m[10] * v.z,
+    }
+}
+
+/// Constructs a translation matrix for offset `t`.
+pub fn Mat4.translation(t: Vec3) -> Mat4 needs {} {
+    Mat4 {
+        m: [
+            1.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 1.0f32, 0.0f32,
+            t.x,    t.y,    t.z,    1.0f32,
+        ],
+    }
+}
+
+/// Constructs a non-uniform scale matrix for factors `s`.
+pub fn Mat4.scale(s: Vec3) -> Mat4 needs {} {
+    Mat4 {
+        m: [
+            s.x,    0.0f32, 0.0f32, 0.0f32,
+            0.0f32, s.y,    0.0f32, 0.0f32,
+            0.0f32, 0.0f32, s.z,    0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        ],
+    }
+}
+
+/// Constructs a right-handed rotation matrix around the `+X` axis by `radians`.
+pub fn Mat4.rotation_x(radians: f32) -> Mat4 needs {} {
+    let (s, c): (f32, f32) = std.f32.sin_cos(radians)
+    Mat4 {
+        m: [
+            1.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, c,      s,      0.0f32,
+            0.0f32, -s,     c,      0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        ],
+    }
+}
+
+/// Constructs a right-handed rotation matrix around the `+Y` axis by `radians`.
+pub fn Mat4.rotation_y(radians: f32) -> Mat4 needs {} {
+    let (s, c): (f32, f32) = std.f32.sin_cos(radians)
+    Mat4 {
+        m: [
+            c,      0.0f32, -s,     0.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32,
+            s,      0.0f32, c,      0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        ],
+    }
+}
+
+/// Constructs a right-handed rotation matrix around the `+Z` axis by `radians`.
+pub fn Mat4.rotation_z(radians: f32) -> Mat4 needs {} {
+    let (s, c): (f32, f32) = std.f32.sin_cos(radians)
+    Mat4 {
+        m: [
+            c,      s,      0.0f32, 0.0f32,
+            -s,     c,      0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 1.0f32, 0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        ],
+    }
+}
+
+/// Composes a model matrix from `position`, Euler XYZ `rotation` (radians), and `scale` (`T * Rz * Ry * Rx * S`).
+pub fn Mat4.from_trs(position: Vec3, rotation: Vec3, scale: Vec3) -> Mat4 needs {} {
+    let t: Mat4 = Mat4.translation(position)
+    let rz: Mat4 = Mat4.rotation_z(rotation.z)
+    let ry: Mat4 = Mat4.rotation_y(rotation.y)
+    let rx: Mat4 = Mat4.rotation_x(rotation.x)
+    let s: Mat4 = Mat4.scale(scale)
+    Mat4.mul(t, Mat4.mul(rz, Mat4.mul(ry, Mat4.mul(rx, s))))
+}
+
+/// Constructs a right-handed view matrix looking from `eye` toward `target` (camera forward is `-Z`).
+pub fn Mat4.look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 needs {} {
+    let f_raw: Vec3 = Vec3.normalize(Vec3.sub(target, eye))
+    let f: Vec3 = if Vec3.length_squared(f_raw) > 0.5f32 {
+        f_raw
+    } else {
+        Vec3.new(0.0f32, 0.0f32, -1.0f32)
+    }
+    let r_raw: Vec3 = Vec3.normalize(Vec3.cross(f, up))
+    let r: Vec3 = if Vec3.length_squared(r_raw) > 0.5f32 {
+        r_raw
+    } else {
+        let fallback_up: Vec3 = if std.f32.abs(f.y) < 0.999f32 {
+            Vec3.unit_y()
+        } else {
+            Vec3.unit_z()
+        }
+        Vec3.normalize(Vec3.cross(f, fallback_up))
+    }
+    let u: Vec3 = Vec3.cross(r, f)
+    Mat4 {
+        m: [
+            r.x,                  u.x,                  -f.x,                 0.0f32,
+            r.y,                  u.y,                  -f.y,                 0.0f32,
+            r.z,                  u.z,                  -f.z,                 0.0f32,
+            -Vec3.dot(r, eye),    -Vec3.dot(u, eye),    Vec3.dot(f, eye),     1.0f32,
+        ],
+    }
+}
+
+/// Constructs a right-handed perspective projection matrix for WebGPU clip-space depth `Z in [0, 1]`.
+/// Guards degenerate `fov_y_rad`, `aspect`, `near`, and `far` inputs safely.
+pub fn Mat4.perspective(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> Mat4 needs {} {
+    let safe_fov: f32 = if std.f32.is_finite(fov_y_rad)
+        && fov_y_rad > 1.0e-4f32
+        && fov_y_rad < std.f32.PI - 1.0e-4f32 {
+        fov_y_rad
+    } else {
+        std.f32.HALF_PI * 0.5f32
+    }
+    let safe_aspect: f32 = if std.f32.is_finite(aspect) && aspect > 1.0e-6f32 {
+        aspect
+    } else {
+        1.0f32
+    }
+    let safe_near: f32 = if std.f32.is_finite(near) && near > 1.0e-6f32 {
+        near
+    } else {
+        0.1f32
+    }
+    let safe_far: f32 = if std.f32.is_finite(far) && far > safe_near + 1.0e-6f32 {
+        far
+    } else {
+        safe_near + 100.0f32
+    }
+    let f: f32 = 1.0f32 / std.f32.tan(safe_fov * 0.5f32)
+    let denom: f32 = safe_near - safe_far
+    Mat4 {
+        m: [
+            f / safe_aspect, 0.0f32, 0.0f32,                           0.0f32,
+            0.0f32,          f,      0.0f32,                           0.0f32,
+            0.0f32,          0.0f32, safe_far / denom,                 -1.0f32,
+            0.0f32,          0.0f32, (safe_far * safe_near) / denom,   0.0f32,
+        ],
+    }
+}
+
+/// 3D world-space transform component with position, Euler XYZ rotation (radians), and scale.
+@derive(Copy, Eq, Show)
+pub struct Transform3D {
+    pub position: Vec3
+    pub rotation: Vec3
+    pub scale: Vec3
+}
+
+/// Returns the identity `Transform3D` at origin with zero rotation and unit scale.
+pub fn Transform3D.identity() -> Transform3D needs {} {
+    Transform3D { position: Vec3.zero(), rotation: Vec3.zero(), scale: Vec3.one() }
+}
+
+/// Constructs a `Transform3D` at `position` with zero rotation and unit scale.
+pub fn Transform3D.new(position: Vec3) -> Transform3D needs {} {
+    Transform3D { position, rotation: Vec3.zero(), scale: Vec3.one() }
+}
+
+/// Constructs a `Transform3D` at `(x, y, z)` with zero rotation and unit scale.
+pub fn Transform3D.from_xyz(x: f32, y: f32, z: f32) -> Transform3D needs {} {
+    Transform3D { position: Vec3.new(x, y, z), rotation: Vec3.zero(), scale: Vec3.one() }
+}
+
+/// Constructs a `Transform3D` with explicit `position`, `rotation` (radians), and `scale`.
+pub fn Transform3D.from_trs(position: Vec3, rotation: Vec3, scale: Vec3) -> Transform3D needs {} {
+    Transform3D { position, rotation, scale }
+}
+
+/// Converts `t` into a column-major 4x4 model matrix (`T * Rz * Ry * Rx * S`).
+pub fn Transform3D.to_mat4(t: Transform3D) -> Mat4 needs {} {
+    Mat4.from_trs(t.position, t.rotation, t.scale)
+}
