@@ -1,0 +1,125 @@
+namespace examples.dino_run_webgpu
+
+test "initial Ready state builds valid 256B-aligned draw list with parallax scenery and dino" {
+    let s: DinoSession = DinoSession.new(960u32, 420u32, 42u64)
+    let hdr: ecs.render_2d.DrawListHeader = s.draw_list.header()
+
+    assert s.state == STATE_READY
+    assert s.dino_y == GROUND_Y
+    assert hdr.magic == ecs.render_2d.DRAW_LIST_MAGIC
+    assert hdr.version == ecs.render_2d.DRAW_LIST_VERSION
+    assert hdr.viewport_width == 960u32
+    assert hdr.viewport_height == 420u32
+    assert hdr.instance_count > 10u32
+    assert hdr.total_bytes % ecs.render_2d.WEBGPU_ROW_ALIGN == 0u32
+    assert hdr.uniform_offset_bytes == ecs.render_2d.UNIFORM_OFFSET_BYTES
+    assert hdr.instance_offset_bytes == ecs.render_2d.INSTANCE_OFFSET_BYTES
+}
+
+test "pressing Space transitions Ready to Playing, jumps upward, lands on ground, and advances score" {
+    let s: DinoSession = DinoSession.new(960u32, 420u32, 7u64)
+    let now: u64 = 1_000_000_000u64
+    let _ = s.step(now)
+
+    assert s.state == STATE_READY
+    assert s.push_key(' ', ecs.render.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s.step(now + TICK_INTERVAL_NS)
+
+    assert s.state == STATE_PLAYING
+    assert s.dino_y < GROUND_Y
+
+    // Keep Space held for a few ticks then release so dino completes jump arc and lands.
+    for i in 2..12 {
+        let _ = s.step(now + i * TICK_INTERVAL_NS)
+    }
+    assert s.push_key(' ', ecs.render.web.KEY_PHASE_RELEASE, 0u32)
+
+    let min_y: f32 = s.dino_y
+    for i in 12..60 {
+        let _ = s.step(now + i * TICK_INTERVAL_NS)
+        if s.dino_y < min_y {
+            min_y = s.dino_y
+        }
+    }
+
+    assert min_y < GROUND_Y - 60.0f32
+    assert s.dino_y == GROUND_Y
+    assert s.score > 0u32
+}
+
+test "holding ArrowDown ducks on ground and Space after GameOver resets while preserving high_score" {
+    let s: DinoSession = DinoSession.new(960u32, 420u32, 99u64)
+    let now: u64 = 2_000_000_000u64
+    let _ = s.step(now)
+
+    // Start game via Space, then wait until dino lands on ground.
+    assert s.push_key(' ', ecs.render.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s.step(now + TICK_INTERVAL_NS)
+    assert s.push_key(' ', ecs.render.web.KEY_PHASE_RELEASE, 0u32)
+
+    for i in 2..50 {
+        let _ = s.step(now + i * TICK_INTERVAL_NS)
+    }
+    assert s.state == STATE_PLAYING
+    assert s.dino_y == GROUND_Y
+
+    // Hold ArrowDown on ground to duck.
+    assert s.push_key(ecs.render.web.KEY_ARROW_DOWN, ecs.render.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s.step(now + 50u64 * TICK_INTERVAL_NS)
+    assert s.dino_ducking
+    if s.sprites.get_view(s.dino_entity) is .Some(sp) {
+        assert sp.height == DINO_DUCK_H
+        assert sp.width == DINO_DUCK_W
+    } else {
+        assert false
+    }
+    assert s.push_key(ecs.render.web.KEY_ARROW_DOWN, ecs.render.web.KEY_PHASE_RELEASE, 0u32)
+    let _ = s.step(now + 51u64 * TICK_INTERVAL_NS)
+    assert !s.dino_ducking
+
+    // Trigger GameOver via a cactus right on top of the dino, record high_score.
+    let _ = s.spawn_obstacle_at(.CactusSmall, DINO_X + 6.0f32, GROUND_Y - 26.0f32)
+    let _ = s.step(now + 52u64 * TICK_INTERVAL_NS)
+    assert s.state == STATE_GAME_OVER
+    let recorded_high: u32 = s.high_score
+    assert recorded_high > 0u32
+
+    // Press Space to restart cleanly while preserving high_score.
+    assert s.push_key(' ', ecs.render.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s.step(now + 53u64 * TICK_INTERVAL_NS)
+    assert s.state == STATE_PLAYING
+    assert s.score == 0u32
+    assert s.high_score == recorded_high
+    assert s.obstacles.len() == 0u32
+}
+
+test "collision with a placed cactus triggers STATE_GAME_OVER and switches dino to crashed sprite" {
+    let s: DinoSession = DinoSession.new(960u32, 420u32, 123u64)
+    let now: u64 = 3_000_000_000u64
+    let _ = s.step(now)
+
+    // Enter Playing and let dino land on ground.
+    assert s.push_key(' ', ecs.render.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s.step(now + TICK_INTERVAL_NS)
+    assert s.push_key(' ', ecs.render.web.KEY_PHASE_RELEASE, 0u32)
+    for i in 2..45 {
+        let _ = s.step(now + i * TICK_INTERVAL_NS)
+    }
+    assert s.state == STATE_PLAYING
+    assert s.dino_y == GROUND_Y
+
+    // Place a cactus directly in front of the dino so the next tick collides.
+    let placed: Option<ecs.entity.EntityId> = s.spawn_obstacle_at(.CactusTall, DINO_X + 4.0f32, GROUND_Y - 36.0f32)
+    assert placed.is_some()
+
+    let _ = s.step(now + 45u64 * TICK_INTERVAL_NS)
+    assert s.state == STATE_GAME_OVER
+
+    // Crashed sprite is atlas tile (1, 1) in a 4x4 grid -> uv_x = 0.25, uv_y = 0.25.
+    if s.sprites.get_view(s.dino_entity) is .Some(sp) {
+        assert std.f32.abs(sp.uv_x - 0.25f32) < 0.001f32
+        assert std.f32.abs(sp.uv_y - 0.25f32) < 0.001f32
+    } else {
+        assert false
+    }
+}

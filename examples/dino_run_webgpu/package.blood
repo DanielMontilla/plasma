@@ -1,0 +1,16 @@
+/// `examples.dino_run_webgpu`: endless-runner 2D ECS game compiling to zero-import WASM32.
+Package {
+    name: "examples.dino_run_webgpu"
+    caps: []
+    ffi: Ffi {
+        symbols: ["dino_*", "blood_alloc", "blood_free"]
+    }
+    deps: [
+        Dep { name: "ecs.entity" }
+        Dep { name: "ecs.storage" }
+        Dep { name: "ecs.schedule" }
+        Dep { name: "ecs.kbm" }
+        Dep { name: "ecs.render_2d" }
+        Dep { name: "ecs.render.web" }
+    ]
+}
