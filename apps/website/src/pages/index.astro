@@ -1,79 +1,155 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
----
 
-<BaseLayout
-  title="Plasma — Pure Blood ECS Game Engine"
-  description="Modular Entity Component System and game engine written in Blood with caps: [] purity, zero FFI, and target-agnostic builds."
-  activeNav="home"
->
-  <div class="landing-container">
-    <section class="hero">
-      <span class="hero-badge">caps: [] &middot; zero FFI &middot; Blood ECS</span>
-      <h1>Deterministic game architecture in pure Blood.</h1>
-      <p class="hero-lead">
-        Plasma is a modular Entity Component System and game engine built on the
-        <code>anomalyco/blood</code> toolchain. Core math, sparse-set storage, scheduling, input,
-        and 2D/3D draw-list builders run pure with zero host imports, while thin targets handle
-        WebGPU, Canvas 2D, and TUI presentation.
-      </p>
-      <div class="hero-actions">
-        <a class="btn btn-primary" href="/docs/">Read the Docs</a>
-        <a
-          class="btn btn-secondary"
-          href="https://github.com/DanielMontilla/plasma"
-          target="_blank"
-          rel="noreferrer"
-        >
-          GitHub
-        </a>
-      </div>
-    </section>
+const GITHUB_URL = "https://github.com/DanielMontilla/plasma";
+const BLOOD_URL = "https://blood-lang.org/";
 
-    <section class="quickstart-section" aria-label="Quickstart">
-      <div class="quickstart-card">
-        <div class="quickstart-header">
-          <span>Quickstart with plsm</span>
-          <span>bash</span>
-        </div>
-        <pre><code>cd games
+const AGENTIC_PROMPT = `Set up Plasma from ${GITHUB_URL}, read its AGENTS.md and skills, and scaffold a new game with plsm.`;
+
+const MANUAL_COMMANDS = `cd games
 plsm new my_game
 cd my_game
 plsm dev --target web
-plsm play --target web</code></pre>
+plsm play --target web`;
+---
+
+<BaseLayout title="Plasma — Game engine for Blood" description="Game engine for Blood.">
+  <main class="landing">
+    <header class="hero">
+      <h1 class="title">Plasma</h1>
+      <p class="subtitle">
+        <span>Game engine for</span>
+        <a
+          class="blood-wordmark"
+          href={BLOOD_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Blood programming language"
+        >
+          <svg class="blood-drop" viewBox="0 0 316 450.54" fill="currentColor" aria-hidden="true">
+            <path d="M158 0C158 0 0 185.6 0 292.54C0 379.8 70.74 450.54 158 450.54C245.26 450.54 316 379.8 316 292.54C316 185.6 158 0 158 0Z" />
+          </svg>
+          <span>BLOOD</span>
+        </a>
+      </p>
+    </header>
+
+    <section class="quickstart" aria-label="Quickstart">
+      <div class="quickstart-bar">
+        <div class="quickstart-left">
+          <span class="quickstart-label">Quickstart</span>
+          <div class="tabs" role="tablist" aria-label="Quickstart mode">
+            <button
+              type="button"
+              class="tab-btn"
+              role="tab"
+              id="tab-agentic"
+              aria-selected="true"
+              aria-controls="panel-agentic"
+              data-tab="agentic"
+            >
+              Agentic
+            </button>
+            <button
+              type="button"
+              class="tab-btn"
+              role="tab"
+              id="tab-manual"
+              aria-selected="false"
+              aria-controls="panel-manual"
+              tabindex="-1"
+              data-tab="manual"
+            >
+              Manual
+            </button>
+          </div>
+        </div>
+        <button type="button" class="copy-btn" id="copy-quickstart" aria-label="Copy quickstart">
+          Copy
+        </button>
       </div>
+
+      <pre
+        class="quickstart-panel"
+        id="panel-agentic"
+        role="tabpanel"
+        aria-labelledby="tab-agentic"
+        data-panel="agentic"
+      ><code>{AGENTIC_PROMPT}</code></pre>
+
+      <pre
+        class="quickstart-panel"
+        id="panel-manual"
+        role="tabpanel"
+        aria-labelledby="tab-manual"
+        data-panel="manual"
+        hidden
+      ><code>{MANUAL_COMMANDS}</code></pre>
     </section>
 
-    <section class="pillars-section" aria-labelledby="pillars-heading">
-      <h2 id="pillars-heading" class="section-heading">Architecture</h2>
-      <div class="pillars-grid">
-        <div class="pillar-card">
-          <h3>Pure Blood ECS</h3>
-          <p>
-            Explicit, flat signatures over statically typed <code>SparseSet&lt;T&gt;</code> columns,
-            generational <code>EntityId</code> handles, and deterministic fixed-timestep phases with
-            <code>caps: []</code> and zero type erasure.
-          </p>
-        </div>
+    <div class="actions">
+      <a class="github-btn" href={GITHUB_URL} target="_blank" rel="noopener noreferrer">
+        <svg class="github-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+        </svg>
+        <span>GitHub</span>
+      </a>
+    </div>
+  </main>
 
-        <div class="pillar-card">
-          <h3>Zero-Import WASM32 &amp; TUI Targets</h3>
-          <p>
-            Compile game simulations to zero-import WASM32 libraries paired with WebGPU or Canvas 2D
-            hosts, or drive terminal views through <code>plasma.render.tui</code> without leaking
-            host effects into gameplay code.
-          </p>
-        </div>
+  <script>
+    const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-tab]"));
+    const panels = Array.from(document.querySelectorAll<HTMLElement>("[data-panel]"));
+    const copyBtn = document.getElementById("copy-quickstart");
 
-        <div class="pillar-card">
-          <h3>Test-Verified Cookbook</h3>
-          <p>
-            Every core pattern&mdash;lane movement, 3D AABB collision, buffered input, visibility
-            toggling, and orphan-free multi-column despawn&mdash;lives in
-            <code>docs/cookbook/</code> and is verified directly by <code>blood test</code>.
-          </p>
-        </div>
-      </div>
-    </section>
-  </div>
+    let activeTab = "agentic";
+    let resetTimer: number | undefined;
+
+    function selectTab(next: string) {
+      activeTab = next;
+      for (const tab of tabs) {
+        const selected = tab.dataset.tab === next;
+        tab.setAttribute("aria-selected", String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+      }
+      for (const panel of panels) {
+        panel.hidden = panel.dataset.panel !== next;
+      }
+    }
+
+    for (const tab of tabs) {
+      tab.addEventListener("click", () => {
+        if (tab.dataset.tab) selectTab(tab.dataset.tab);
+      });
+      tab.addEventListener("keydown", (event) => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        const index = tabs.indexOf(tab);
+        const nextIndex = (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+        const nextTab = tabs[nextIndex];
+        if (nextTab?.dataset.tab) {
+          selectTab(nextTab.dataset.tab);
+          nextTab.focus();
+        }
+      });
+    }
+
+    copyBtn?.addEventListener("click", async () => {
+      const panel = panels.find((p) => p.dataset.panel === activeTab);
+      const text = panel?.textContent?.trim();
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        copyBtn.textContent = "Copied";
+        copyBtn.setAttribute("data-copied", "true");
+        window.clearTimeout(resetTimer);
+        resetTimer = window.setTimeout(() => {
+          copyBtn.textContent = "Copy";
+          copyBtn.removeAttribute("data-copied");
+        }, 1600);
+      } catch {
+        // Ignore clipboard errors in restricted contexts.
+      }
+    });
+  </script>
 </BaseLayout>
