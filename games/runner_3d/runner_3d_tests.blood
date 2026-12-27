@@ -1,0 +1,255 @@
+namespace games.runner_3d
+
+test "initial scene builds valid 256B-aligned DrawList3D with box primitives and 3 lanes" {
+    let s: Runner3DSession = Runner3DSession.new(1280u32, 720u32)
+    let hdr: plasma.rhi.webgpu.DrawList3DHeader = s.draw_list.header()
+    let instances: [plasma.rhi.webgpu.Instance3D] = s.draw_list.instances_view()
+
+    assert hdr.magic == plasma.rhi.webgpu.DRAW_LIST_3D_MAGIC
+    assert hdr.version == plasma.rhi.webgpu.DRAW_LIST_3D_VERSION
+    assert hdr.viewport_width == 1280u32
+    assert hdr.viewport_height == 720u32
+    assert hdr.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert hdr.uniform_offset_bytes == plasma.rhi.webgpu.UNIFORM_3D_OFFSET_BYTES
+    assert hdr.instance_offset_bytes == plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES
+    assert s.active_lanes == 3u32
+    assert s.target_lane == 1i32
+    assert !s.game_over
+
+    // Player + track + 2 curbs + 2 active lane dividers * 10 rows = 24 box instances.
+    assert hdr.instance_count == 24u32
+    for i in 0..instances.len() {
+        assert instances[i].mesh_kind == plasma.rhi.webgpu.MESH_KIND_BOX
+    }
+}
+
+test "lane switching moves left and right within 3 lanes and clamps at edges" {
+    let s: Runner3DSession = Runner3DSession.new(1280u32, 720u32)
+    let now: u64 = 1_000_000_000u64
+    let _ = s.step(now)
+
+    // Move left from center (lane 1 -> lane 0).
+    assert s.push_key('a', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s.step(now + TICK_INTERVAL_NS)
+    assert s.target_lane == 0i32
+    assert s.push_key('a', plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
+
+    // Pressing left again stays clamped at lane 0.
+    assert s.push_key(plasma.platform.web.KEY_ARROW_LEFT, plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s.step(now + 2u64 * TICK_INTERVAL_NS)
+    assert s.target_lane == 0i32
+
+    // Step forward so player_x interpolates smoothly to lane 0 center.
+    for i in 3..40 {
+        let _ = s.step(now + i * TICK_INTERVAL_NS)
+    }
+    assert std.f32.abs(s.player_x - lane_center_x(0i32, 3u32)) < 0.05f32
+
+    // Move right twice (lane 0 -> lane 1 -> lane 2).
+    assert s.push_key('d', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s.step(now + 40u64 * TICK_INTERVAL_NS)
+    assert s.target_lane == 1i32
+    assert s.push_key('d', plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
+
+    assert s.push_key(plasma.platform.web.KEY_ARROW_RIGHT, plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s.step(now + 41u64 * TICK_INTERVAL_NS)
+    assert s.target_lane == 2i32
+
+    // Clamps at rightmost lane 2.
+    assert s.push_key(plasma.platform.web.KEY_ARROW_RIGHT, plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
+    assert s.push_key('d', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s.step(now + 42u64 * TICK_INTERVAL_NS)
+    assert s.target_lane == 2i32
+}
+
+test "map supports expanding up to 7 lanes symmetrically and via manual set_lane_count" {
+    let s: Runner3DSession = Runner3DSession.new(1280u32, 720u32)
+    assert s.active_lanes == 3u32
+    assert s.target_lane == 1i32
+
+    // Symmetric 3 -> 5 expansion keeps center world X = 0.0 at lane 2.
+    s.set_lane_count(5u32)
+    assert s.active_lanes == 5u32
+    assert s.target_lane == 2i32
+    assert std.f32.abs(lane_center_x(s.target_lane, s.active_lanes)) < 0.001f32
+
+    // Symmetric 5 -> 7 expansion keeps center world X = 0.0 at lane 3.
+    s.set_lane_count(7u32)
+    assert s.active_lanes == 7u32
+    assert s.target_lane == 3i32
+    assert std.f32.abs(lane_center_x(s.target_lane, s.active_lanes)) < 0.001f32
+
+    // Clamps above MAX_LANES (7) and below MIN_LANES (3).
+    s.set_lane_count(12u32)
+    assert s.active_lanes == MAX_LANES
+    s.set_lane_count(1u32)
+    assert s.active_lanes == MIN_LANES
+
+    // Re-expand to 7 and verify lane switching reaches lane 0 and lane 6.
+    s.set_lane_count(7u32)
+    let now: u64 = 2_000_000_000u64
+    let _ = s.step(now)
+    for step_idx in 1..6 {
+        let t_press: u64 = now + (step_idx * 2u64 - 1u64) * TICK_INTERVAL_NS
+        let t_rel: u64 = now + (step_idx * 2u64) * TICK_INTERVAL_NS
+        assert s.push_key('d', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+        let _ = s.step(t_press)
+        assert s.push_key('d', plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
+        let _ = s.step(t_rel)
+    }
+    assert s.target_lane == 6i32
+}
+
+test "jump clears low obstacle while standing collides with low obstacle" {
+    // Standing collision check.
+    let s_hit: Runner3DSession = Runner3DSession.new(1280u32, 720u32)
+    s_hit.auto_expand_lanes = false
+    let _ = s_hit.spawn_obstacle(1i32, .Low, -4.0f32)
+    let now: u64 = 3_000_000_000u64
+    let _ = s_hit.step(now)
+    for i in 1..30 {
+        let _ = s_hit.step(now + i * TICK_INTERVAL_NS)
+        if s_hit.game_over {
+            break
+        }
+    }
+    assert s_hit.game_over
+
+    // Jumping over low obstacle avoids collision.
+    let s_jump: Runner3DSession = Runner3DSession.new(1280u32, 720u32)
+    s_jump.auto_expand_lanes = false
+    let _ = s_jump.spawn_obstacle(1i32, .Low, -5.5f32)
+    let _ = s_jump.step(now)
+    assert s_jump.push_key(' ', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    let max_y: f32 = 0.0f32
+    for i in 1..55 {
+        let _ = s_jump.step(now + i * TICK_INTERVAL_NS)
+        if s_jump.player_y > max_y {
+            max_y = s_jump.player_y
+        }
+    }
+    assert max_y > LOW_OBSTACLE_H + 0.5f32
+    assert !s_jump.game_over
+    assert s_jump.player_y == 0.0f32
+}
+
+test "slide passes under overhead obstacle while standing collides" {
+    let now: u64 = 4_000_000_000u64
+
+    // Standing hits overhead beam.
+    let s_hit: Runner3DSession = Runner3DSession.new(1280u32, 720u32)
+    s_hit.auto_expand_lanes = false
+    let _ = s_hit.spawn_obstacle(1i32, .Overhead, -4.0f32)
+    let _ = s_hit.step(now)
+    for i in 1..30 {
+        let _ = s_hit.step(now + i * TICK_INTERVAL_NS)
+        if s_hit.game_over {
+            break
+        }
+    }
+    assert s_hit.game_over
+
+    // Sliding ducks under overhead beam cleanly.
+    let s_slide: Runner3DSession = Runner3DSession.new(1280u32, 720u32)
+    s_slide.auto_expand_lanes = false
+    let _ = s_slide.spawn_obstacle(1i32, .Overhead, -4.5f32)
+    let _ = s_slide.step(now)
+    assert s_slide.push_key('s', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s_slide.step(now + TICK_INTERVAL_NS)
+    assert s_slide.is_sliding()
+    let (_pw, ph, _pd): (f32, f32, f32) = s_slide.player_dimensions()
+    assert ph < OVERHEAD_BOTTOM_Y
+
+    for i in 2..32 {
+        let _ = s_slide.step(now + i * TICK_INTERVAL_NS)
+    }
+    assert !s_slide.game_over
+}
+
+test "mid-air slide triggers fast-fall and enters slide on landing, and jump cancels slide" {
+    let s: Runner3DSession = Runner3DSession.new(1280u32, 720u32)
+    let now: u64 = 5_000_000_000u64
+    let _ = s.step(now)
+
+    // Jump first.
+    assert s.push_key('w', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    for i in 1..8 {
+        let _ = s.step(now + i * TICK_INTERVAL_NS)
+    }
+    assert s.player_y > 1.0f32
+
+    // Press slide mid-air -> fast-fall slam.
+    assert s.push_key(plasma.platform.web.KEY_ARROW_DOWN, plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s.step(now + 8u64 * TICK_INTERVAL_NS)
+    assert s.player_vy <= FAST_FALL_VELOCITY + 0.01f32
+
+    // Lands quickly and automatically enters slide.
+    let landed_sliding: bool = false
+    for i in 9..25 {
+        let _ = s.step(now + i * TICK_INTERVAL_NS)
+        if s.is_sliding() {
+            landed_sliding = true
+            break
+        }
+    }
+    assert landed_sliding
+
+    // Pressing jump cancels slide immediately.
+    assert s.push_key('w', plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
+    assert s.push_key('w', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s.step(now + 26u64 * TICK_INTERVAL_NS)
+    assert !s.is_sliding()
+    assert s.player_vy > 0.0f32
+}
+
+test "full block hits in same lane and is dodged by switching lanes, then R resets cleanly" {
+    let s: Runner3DSession = Runner3DSession.new(1280u32, 720u32)
+    s.auto_expand_lanes = false
+    let now: u64 = 6_000_000_000u64
+    let _ = s.spawn_obstacle(1i32, .Full, -6.0f32)
+    let _ = s.step(now)
+
+    // Dodge right into lane 2.
+    assert s.push_key('d', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    for i in 1..35 {
+        let _ = s.step(now + i * TICK_INTERVAL_NS)
+    }
+    assert !s.game_over
+    assert s.score > 0u32
+
+    // Now collide with a full block in lane 2 and verify reset preserves best_score.
+    let _ = s.spawn_obstacle(2i32, .Full, -3.5f32)
+    let hit_tick: u64 = 35u64
+    for i in 35..65 {
+        hit_tick = i
+        let _ = s.step(now + i * TICK_INTERVAL_NS)
+        if s.game_over {
+            break
+        }
+    }
+    assert s.game_over
+    let saved_best: u32 = s.best_score
+    assert saved_best > 0u32
+
+    assert s.push_key('r', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s.step(now + (hit_tick + 1u64) * TICK_INTERVAL_NS)
+    assert !s.game_over
+    assert s.score == 0u32
+    assert s.best_score == saved_best
+    assert s.active_lanes == MIN_LANES
+    assert s.target_lane == 1i32
+}
+
+test "distance progression automatically expands track from 3 to 5 to 7 lanes" {
+    let s: Runner3DSession = Runner3DSession.new(1280u32, 720u32)
+    let now: u64 = 7_000_000_000u64
+    let _ = s.step(now)
+
+    s.distance_m = LANE_EXPAND_5_DISTANCE + 1.0f32
+    let _ = s.step(now + TICK_INTERVAL_NS)
+    assert s.active_lanes == 5u32
+
+    s.distance_m = LANE_EXPAND_7_DISTANCE + 1.0f32
+    let _ = s.step(now + 2u64 * TICK_INTERVAL_NS)
+    assert s.active_lanes == 7u32
+}

@@ -3,13 +3,24 @@ namespace examples.web_server
 
 pub const DEFAULT_PORT: u16 = 8080u16
 
-/// Returns `true` when `name` is one of the allowed Plasma web example directories.
+/// Returns `true` when `name` is one of the allowed Plasma web example or game directories.
 pub fn is_allowed_example(name: str) -> bool {
-    name == "dino_run_webgpu"
+    name == "runner_3d"
+        || name == "dino_run_webgpu"
         || name == "render_2d_web"
         || name == "pong_web"
         || name == "tetris_web"
         || name == "paddle_3d_webgpu"
+}
+
+priv fn web_root_for(name: str) -> Option<str> {
+    if name == "runner_3d" {
+        .Some("games/runner_3d/web")
+    } else if is_allowed_example(name) {
+        .Some("examples/${name}/web")
+    } else {
+        .None
+    }
 }
 
 /// Returns `true` when `name` is a single safe static filename segment with no path traversal.
@@ -146,6 +157,12 @@ pub fn landing_page_html() -> str {
     <p class="subtitle">Pure Blood ECS simulations compiled to WASM32 and served natively by Blood.</p>
     <ul>
       <li>
+        <a class="card" href="/runner_3d/">
+          <span class="title">3D Infinite Runner</span>
+          <span class="desc">WebGPU 3D lane runner (3–7 lanes, jump &amp; slide)</span>
+        </a>
+      </li>
+      <li>
         <a class="card" href="/paddle_3d_webgpu/">
           <span class="title">Paddle 3D</span>
           <span class="desc">WebGPU 3D renderer + depth buffer</span>
@@ -183,13 +200,13 @@ pub fn landing_page_html() -> str {
 }
 
 priv fn serve_example_file(example: str, filename: str) -> http.Response needs { std.sys.Fs } {
-    if !is_allowed_example(example) {
+    let .Some(root) = web_root_for(example) else {
         return http.Response.status(404u16)
     }
     if !is_safe_filename(filename) {
         return http.Response.status(400u16)
     }
-    let path: str = "examples/${example}/web/${filename}"
+    let path: str = "${root}/${filename}"
     try {
         let bytes: Vec<u8> = std.sys.Fs.read(path)?
         http.Response.bytes(200u16, move bytes).with_content_type(mime_type_for(filename))
