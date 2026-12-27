@@ -1,0 +1,167 @@
+namespace plasma.cookbook
+
+// Cookbook: Safe iteration-and-removal and orphan-free multi-column despawn.
+//
+// Combines:
+// - `plasma.storage.SparseSet.retain_mut` to decrement timers and drop expired entries in one pass.
+// - `plasma.storage.SparseSet.retain` to filter out components past a cutoff in one pass.
+// - `plasma.storage.despawn_2` and `plasma.storage.despawn_3` to despawn an entity and remove
+//   all of its components atomically without leaving orphaned entries.
+
+/// Countdown timer component in fixed ticks.
+@derive(Copy, Eq, Show)
+pub struct Lifetime {
+    pub ticks_left: u32
+}
+
+/// 1D track position along the forward Z axis.
+@derive(Copy, Eq, Show)
+pub struct TrackZ {
+    pub z: f32
+}
+
+/// 1D velocity along the Z axis.
+@derive(Copy, Eq, Show)
+pub struct SpeedZ {
+    pub vz: f32
+}
+
+/// Decrements every `Lifetime` in place and removes entries that reach zero in a single pass.
+pub fn tick_and_prune_lifetimes(mut lifetimes: plasma.storage.SparseSet<Lifetime>) needs {} {
+    lifetimes.retain_mut { _id, mut life =>
+        if life.ticks_left <= 1u32 {
+            life.ticks_left = 0u32
+            false
+        } else {
+            life.ticks_left -= 1u32
+            true
+        }
+    }
+}
+
+/// Removes every `TrackZ` entry that has passed behind `min_z`.
+pub fn prune_passed_track_z(
+    mut positions: plasma.storage.SparseSet<TrackZ>,
+    min_z: f32,
+) needs {} {
+    positions.retain { _id, pos => pos.z >= min_z }
+}
+
+/// Despawns every entity whose `TrackZ` is behind `min_z` across all three columns (`despawn_3`).
+pub fn despawn_passed_obstacles(
+    mut entities: plasma.entity.EntityAllocator,
+    mut positions: plasma.storage.SparseSet<TrackZ>,
+    mut speeds: plasma.storage.SparseSet<SpeedZ>,
+    mut lifetimes: plasma.storage.SparseSet<Lifetime>,
+    min_z: f32,
+) -> u32 needs {} {
+    let to_despawn: Vec<plasma.entity.EntityId> = []
+    plasma.storage.query_1(positions) { id, pos =>
+        if pos.z < min_z {
+            to_despawn.push(id)
+        }
+    }
+    let removed: u32 = 0u32
+    for i in 0..to_despawn.len() {
+        if plasma.storage.despawn_3(
+            mut entities,
+            to_despawn[i],
+            mut positions,
+            mut speeds,
+            mut lifetimes,
+        ) {
+            removed += 1u32
+        }
+    }
+    removed
+}
+
+test "cookbook: SparseSet.retain and retain_mut safely filter in place" {
+    let entities: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let lifetimes: plasma.storage.SparseSet<Lifetime> = plasma.storage.SparseSet.new()
+    let positions: plasma.storage.SparseSet<TrackZ> = plasma.storage.SparseSet.new()
+
+    let e1: plasma.entity.EntityId = entities.spawn()?
+    let e2: plasma.entity.EntityId = entities.spawn()?
+    let e3: plasma.entity.EntityId = entities.spawn()?
+
+    lifetimes.insert(e1, Lifetime { ticks_left: 1u32 })
+    lifetimes.insert(e2, Lifetime { ticks_left: 3u32 })
+    lifetimes.insert(e3, Lifetime { ticks_left: 2u32 })
+
+    tick_and_prune_lifetimes(mut lifetimes)
+    assert !lifetimes.contains(e1)
+    assert lifetimes.len() == 2u32
+    assert lifetimes.check_invariants()
+    if lifetimes.get_view(e2) is .Some(l2) {
+        assert l2.ticks_left == 2u32
+    } else {
+        assert false
+    }
+
+    positions.insert(e1, TrackZ { z: -12.0f32 })
+    positions.insert(e2, TrackZ { z: 4.0f32 })
+    positions.insert(e3, TrackZ { z: -1.0f32 })
+
+    prune_passed_track_z(mut positions, -5.0f32)
+    assert !positions.contains(e1)
+    assert positions.contains(e2)
+    assert positions.contains(e3)
+    assert positions.len() == 2u32
+    assert positions.check_invariants()
+}
+
+test "cookbook: orphan-free multi-column removal with despawn_2 and despawn_3" {
+    let entities: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let positions: plasma.storage.SparseSet<TrackZ> = plasma.storage.SparseSet.new()
+    let speeds: plasma.storage.SparseSet<SpeedZ> = plasma.storage.SparseSet.new()
+    let lifetimes: plasma.storage.SparseSet<Lifetime> = plasma.storage.SparseSet.new()
+
+    let prop: plasma.entity.EntityId = entities.spawn()?
+    let passed: plasma.entity.EntityId = entities.spawn()?
+    let active: plasma.entity.EntityId = entities.spawn()?
+
+    // 2-column static prop (`TrackZ` + `Lifetime`).
+    positions.insert(prop, TrackZ { z: 10.0f32 })
+    lifetimes.insert(prop, Lifetime { ticks_left: 5u32 })
+
+    // 3-column moving obstacles (`TrackZ` + `SpeedZ` + `Lifetime`).
+    positions.insert(passed, TrackZ { z: -8.0f32 })
+    speeds.insert(passed, SpeedZ { vz: -15.0f32 })
+    lifetimes.insert(passed, Lifetime { ticks_left: 10u32 })
+
+    positions.insert(active, TrackZ { z: 20.0f32 })
+    speeds.insert(active, SpeedZ { vz: -15.0f32 })
+    lifetimes.insert(active, Lifetime { ticks_left: 10u32 })
+
+    // Despawn the 2-column prop atomically.
+    assert plasma.storage.despawn_2(mut entities, prop, mut positions, mut lifetimes)
+    assert !entities.is_alive(prop)
+    assert !positions.contains(prop)
+    assert !lifetimes.contains(prop)
+    // Repeating despawn on a stale EntityId is a safe no-op.
+    assert !plasma.storage.despawn_2(mut entities, prop, mut positions, mut lifetimes)
+
+    // Despawn passed 3-column obstacles with zero orphaned components.
+    let removed: u32 = despawn_passed_obstacles(
+        mut entities,
+        mut positions,
+        mut speeds,
+        mut lifetimes,
+        -5.0f32,
+    )
+    assert removed == 1u32
+    assert !entities.is_alive(passed)
+    assert !positions.contains(passed)
+    assert !speeds.contains(passed)
+    assert !lifetimes.contains(passed)
+
+    // The active obstacle remains intact across all three columns.
+    assert entities.is_alive(active)
+    assert positions.contains(active)
+    assert speeds.contains(active)
+    assert lifetimes.contains(active)
+    assert positions.check_invariants()
+    assert speeds.check_invariants()
+    assert lifetimes.check_invariants()
+}
