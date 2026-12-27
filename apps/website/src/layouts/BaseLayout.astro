@@ -1,0 +1,80 @@
+---
+import "../styles/global.css";
+
+interface Props {
+  title: string;
+  description?: string;
+  activeNav?: "home" | "docs";
+}
+
+const {
+  title,
+  description = "Pure Blood ECS game engine with deterministic simulation, zero-import WASM32, and TUI targets.",
+  activeNav = "home",
+} = Astro.props;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content={description} />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>{title}</title>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="/">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span>Plasma</span>
+        </a>
+        <nav class="header-nav" aria-label="Primary">
+          <a href="/docs/" aria-current={activeNav === "docs" ? "page" : undefined}>Docs</a>
+          <a
+            href="https://github.com/DanielMontilla/plasma/tree/main/docs/cookbook"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Cookbook
+          </a>
+          <a
+            href="https://github.com/DanielMontilla/plasma"
+            target="_blank"
+            rel="noreferrer"
+          >
+            GitHub
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="site-main">
+      <slot />
+    </main>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <span>Plasma &mdash; Pure Blood ECS game engine</span>
+        <div class="footer-links">
+          <a href="/docs/">Docs</a>
+          <a
+            href="https://github.com/DanielMontilla/plasma/tree/main/docs/cookbook"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Cookbook
+          </a>
+          <a
+            href="https://github.com/DanielMontilla/plasma"
+            target="_blank"
+            rel="noreferrer"
+          >
+            GitHub
+          </a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

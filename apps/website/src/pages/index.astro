@@ -1,0 +1,79 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+---
+
+<BaseLayout
+  title="Plasma — Pure Blood ECS Game Engine"
+  description="Modular Entity Component System and game engine written in Blood with caps: [] purity, zero FFI, and target-agnostic builds."
+  activeNav="home"
+>
+  <div class="landing-container">
+    <section class="hero">
+      <span class="hero-badge">caps: [] &middot; zero FFI &middot; Blood ECS</span>
+      <h1>Deterministic game architecture in pure Blood.</h1>
+      <p class="hero-lead">
+        Plasma is a modular Entity Component System and game engine built on the
+        <code>anomalyco/blood</code> toolchain. Core math, sparse-set storage, scheduling, input,
+        and 2D/3D draw-list builders run pure with zero host imports, while thin targets handle
+        WebGPU, Canvas 2D, and TUI presentation.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="/docs/">Read the Docs</a>
+        <a
+          class="btn btn-secondary"
+          href="https://github.com/DanielMontilla/plasma"
+          target="_blank"
+          rel="noreferrer"
+        >
+          GitHub
+        </a>
+      </div>
+    </section>
+
+    <section class="quickstart-section" aria-label="Quickstart">
+      <div class="quickstart-card">
+        <div class="quickstart-header">
+          <span>Quickstart with plsm</span>
+          <span>bash</span>
+        </div>
+        <pre><code>cd games
+plsm new my_game
+cd my_game
+plsm dev --target web
+plsm play --target web</code></pre>
+      </div>
+    </section>
+
+    <section class="pillars-section" aria-labelledby="pillars-heading">
+      <h2 id="pillars-heading" class="section-heading">Architecture</h2>
+      <div class="pillars-grid">
+        <div class="pillar-card">
+          <h3>Pure Blood ECS</h3>
+          <p>
+            Explicit, flat signatures over statically typed <code>SparseSet&lt;T&gt;</code> columns,
+            generational <code>EntityId</code> handles, and deterministic fixed-timestep phases with
+            <code>caps: []</code> and zero type erasure.
+          </p>
+        </div>
+
+        <div class="pillar-card">
+          <h3>Zero-Import WASM32 &amp; TUI Targets</h3>
+          <p>
+            Compile game simulations to zero-import WASM32 libraries paired with WebGPU or Canvas 2D
+            hosts, or drive terminal views through <code>plasma.render.tui</code> without leaking
+            host effects into gameplay code.
+          </p>
+        </div>
+
+        <div class="pillar-card">
+          <h3>Test-Verified Cookbook</h3>
+          <p>
+            Every core pattern&mdash;lane movement, 3D AABB collision, buffered input, visibility
+            toggling, and orphan-free multi-column despawn&mdash;lives in
+            <code>docs/cookbook/</code> and is verified directly by <code>blood test</code>.
+          </p>
+        </div>
+      </div>
+    </section>
+  </div>
+</BaseLayout>

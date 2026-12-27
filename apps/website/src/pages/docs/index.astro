@@ -1,0 +1,17 @@
+---
+import { getCollection, render } from "astro:content";
+import DocsLayout from "../../layouts/DocsLayout.astro";
+
+const docs = (await getCollection("docs")).sort((a, b) => a.data.order - b.data.order);
+const firstDoc = docs[0];
+
+if (!firstDoc) {
+  throw new Error("No documentation pages found in src/content/docs.");
+}
+
+const { Content } = await render(firstDoc);
+---
+
+<DocsLayout doc={firstDoc} docs={docs}>
+  <Content />
+</DocsLayout>
