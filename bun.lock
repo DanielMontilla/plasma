@@ -4,17 +4,17 @@
   "workspaces": {
     "": {
       "devDependencies": {
-        "@montflow/cli": "1.1.1",
-        "@montflow/mode": "^1.1.1",
-        "@montflow/playbooks": "^1.1.1",
-        "@montflow/principles": "^1.1.1",
-        "@montflow/profiles": "^1.1.1",
-        "@montflow/prompts": "^1.1.1",
-        "@montflow/references": "^1.1.1",
-        "@montflow/skills": "^1.1.1",
-        "@montflow/traits": "^1.1.1",
-        "@montflow/wiki": "^1.1.1",
-        "@montflow/worktree": "^1.1.1",
+        "@montflow/cli": "1.1.2",
+        "@montflow/mode": "^1.1.2",
+        "@montflow/playbooks": "^1.1.2",
+        "@montflow/principles": "^1.1.2",
+        "@montflow/profiles": "^1.1.2",
+        "@montflow/prompts": "^1.1.2",
+        "@montflow/references": "^1.1.2",
+        "@montflow/skills": "^1.1.2",
+        "@montflow/traits": "^1.1.2",
+        "@montflow/wiki": "^1.1.2",
+        "@montflow/worktree": "^1.1.2",
         "@plasma/cli": "workspace:*",
         "effect": "4.0.1",
       },
@@ -265,27 +265,27 @@
 
     "@jridgewell/sourcemap-codec": ["@jridgewell/sourcemap-codec@1.6.0", "", {}, "sha512-T7jf+5zgsZHwNJ4lvQ7/aezbyk0nNX+zJVWpmHA7VYsEx7a7qr5Rg5IbtJFqkgze5Y2sruq1RUY8Q837Od7iFw=="],
 
-    "@montflow/cli": ["@montflow/cli@1.1.1", "", { "dependencies": { "@effect/platform-node": "4.0.1", "effect": "4.0.1" }, "bin": { "mf": "dist/mf.js" } }, "sha512-XwCIdbcFkrD9cKRET2KOdJ3NexFh1XMyagwG9oemcNn/bAFwschOcvpg2jn9YE4IQZzjvdJVKcE9HevPh3u3mw=="],
+    "@montflow/cli": ["@montflow/cli@1.1.2", "", { "dependencies": { "@effect/platform-node": "4.0.1", "effect": "4.0.1" }, "bin": { "mf": "dist/mf.js" } }, "sha512-nJONT513t7xKpFFjBmzVU4JBp6Un8+2YoxUIzhkxhs8sPuXLFfVD1o8W7O1/ECYz5giozxq1Zisn5XXfn1qU4w=="],
 
-    "@montflow/mode": ["@montflow/mode@1.1.1", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.1" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-c+wBfNx7K8gtZ6sdLznNFSjRKurqzUKC2DUg2HJi3T29sRxeBgOa3A6xqqakeIvYf5JO1AfMkn+jYuOsbPTnFQ=="],
+    "@montflow/mode": ["@montflow/mode@1.1.2", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.2" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-3uBV6FaRY7kXMtPwLJlt7xfg1yVKGw9FIDgdj1/5U0ss77Cksci9NcEMI1OpeYLuT/LGD6/FSfrEksCZwB7j1g=="],
 
-    "@montflow/playbooks": ["@montflow/playbooks@1.1.1", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.1" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-ixhpqxyamjFj9Ct5HoRi9O9ElBUXyISW1oy+eTwLXUjjbmRFCrRLFQF0uLYcaKrfaktn+KKf6IzKg1+WxTKBCw=="],
+    "@montflow/playbooks": ["@montflow/playbooks@1.1.2", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.2" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-qbA4wrVSrZPKeUZpLd1+Rr/NcT6L304wDwq+aooistKhRopEe36xMCcF1PMYhR45X8muNNfrKoDllhIuqVClIg=="],
 
-    "@montflow/principles": ["@montflow/principles@1.1.1", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.1" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-XtdKqzIlTwOV9uMIpd7Nloju/6peii0EeB9Uyu1qtmzSbN1poCarGOxoOohIrMeA/PzbXHoLPZk4cWGzRePBDA=="],
+    "@montflow/principles": ["@montflow/principles@1.1.2", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.2" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-A8eAl2ywlNC8WmddQhoGxBbAZdT5SP1LkfMS5MdNbUlB5CBsKQuCo46lvGMxgmn52SyUl7mZNceDQOZudtJYYA=="],
 
-    "@montflow/profiles": ["@montflow/profiles@1.1.1", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.1", "@montflow/skills": "1.1.1", "@opencode/plugin": "2.1.4", "@opencode/schema": "2.1.4", "@types/json-schema": "^7.0.15" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-GZh+hQiAvKsZGiGZiWV9oRLihK74gAy5EIrpaUsEb6SI6oUy+bjR77iWqyFr6tBugezbedQSH99nez6u/Nm0nQ=="],
+    "@montflow/profiles": ["@montflow/profiles@1.1.2", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.2", "@montflow/skills": "1.1.2", "@opencode/plugin": "2.1.4", "@opencode/schema": "2.1.4", "@types/json-schema": "^7.0.15" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-jd2jFuh0nk466snwVU0NAH3J72C6pSCJnLRPULGD0yTThoT9Bt1OuNwfWrni7g5tw5K99qL+AgvIE+/TZAzk1w=="],
 
-    "@montflow/prompts": ["@montflow/prompts@1.1.1", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.1", "@opencode/plugin": "2.1.4", "@opencode/schema": "2.1.4", "@types/json-schema": "^7.0.15", "handlebars": "4.7.9" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-d25FJvH0w+iX/ECRKbGttGMernodyzTxW1GQVp1yBsNA77w+qkB+ouZaB1XdVIhYJqA/22bjgvmzO0NDvpdqXw=="],
+    "@montflow/prompts": ["@montflow/prompts@1.1.2", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.2", "@opencode/plugin": "2.1.4", "@opencode/schema": "2.1.4", "@types/json-schema": "^7.0.15", "handlebars": "4.7.9" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-hfTYztJc035n1EZTCmfBkvTxvEjIfNKCw5RjWDwaH+wpk2eRM42H18yxw4bnQoI5RWLDpqJ5AQ3Dk+nXki11mQ=="],
 
-    "@montflow/references": ["@montflow/references@1.1.1", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.1", "@montflow/skills": "1.1.1", "@opencode/plugin": "2.1.4", "@opencode/schema": "2.1.4", "@types/json-schema": "^7.0.15" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-6omvoCZ+4vMEIScwXLZQTOaNt+rI+X2rvgwLQRogmQshhoSekiVsprirG6cTrA+CjS5dYaEHDEQooBM+lmWE7A=="],
+    "@montflow/references": ["@montflow/references@1.1.2", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.2", "@montflow/skills": "1.1.2", "@opencode/plugin": "2.1.4", "@opencode/schema": "2.1.4", "@types/json-schema": "^7.0.15" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-Ugo08VvPe8RJUOlfkWkYPHpirBAcz9QbhO2sMEYLnQoeIWO+YyurqvbzSxLAI3RIXD6DeVui9lWSkn1YRNKhFQ=="],
 
-    "@montflow/skills": ["@montflow/skills@1.1.1", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.1", "@opencode/plugin": "2.1.4", "@opencode/schema": "2.1.4", "@types/json-schema": "^7.0.15" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-AHg4tmCTVBfksb/DcZmOD9GU5SXiHhVGIQPwSCn5f+2gj1DXfaFnlCt20sGYKNytadfPERkH6DG1w5L8ziYmqA=="],
+    "@montflow/skills": ["@montflow/skills@1.1.2", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.2", "@opencode/plugin": "2.1.4", "@opencode/schema": "2.1.4", "@types/json-schema": "^7.0.15" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-PEjZ5+JbuFPl/tW/rDm3zBZlMDooCeZfv5kCJKuHjOnypaQhLvvuNW0iWtxlpint5Q+kVbvP+4MNHZLn7NsxrQ=="],
 
-    "@montflow/traits": ["@montflow/traits@1.1.1", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.1", "yaml": "^2.8.2" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-t4Vl0+wNbJeZNHYZRbRZkyVk1SZAwmtGaAZTiAyZKZM5Q8HGaS0jnxPzzd63rWgoQyFPvsvioXrojyhurck1AA=="],
+    "@montflow/traits": ["@montflow/traits@1.1.2", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.2", "yaml": "^2.8.2" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-Twc4tlGOnXxbQA7IvKwiQa0UziEYbNtMBMXdI8HpNTtAUMmemXx0iCFy9NAFgZfbkeTcHtjWs1XYj+J5qXZXgg=="],
 
-    "@montflow/wiki": ["@montflow/wiki@1.1.1", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.1" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-1itaTR10QS5RvUCVMf8xjBVXPpkVYl1ysMJo95+jt4XYgLq9WrZRSlrPG/JuQaYUFQhqUSiELszM98AX2wQMAg=="],
+    "@montflow/wiki": ["@montflow/wiki@1.1.2", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.2" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-BNVPThP1eh1jRakTd/12WQvWZ0O098cXoccY1+CRKlIveQYhHbFOhyfDgQCBlj3TRXnJruBwcgoybxc8w6D47A=="],
 
-    "@montflow/worktree": ["@montflow/worktree@1.1.1", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.1" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-KFIvM3/14E1HttEFD6EI49W/OLE9Ex9qtJkTg17VBmoEPwtShpEia2ULLmtDTiHYLNUZdwey3Z8NtlKTUTNQ5A=="],
+    "@montflow/worktree": ["@montflow/worktree@1.1.2", "", { "dependencies": { "@effect/platform-node": "4.0.1", "@montflow/cli": "1.1.2" }, "peerDependencies": { "effect": "4.0.1" } }, "sha512-hfX91VkPzz0sS0FxA2aB8jB75dsDBURxXj3i/OcYx2Gt13odDcwo5Z/DMrC7DzxOT8RWq97BYR2IeEPjMLvqlw=="],
 
     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.2.7", "", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3", "@emnapi/runtime": "^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3" } }, "sha512-zJccwplOAbgfZju95IUHazLnx9RAPtPN2YGJXI6UbrgeaR9QfPjGrQL6ERkSAtnVCA4Q+83ApGyaX5zdpCaKkQ=="],
 
