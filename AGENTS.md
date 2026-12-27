@@ -31,7 +31,7 @@ The root [workspace.blood](workspace.blood) declares segregated library packages
 
 | Path | Namespace | Responsibility | Allowed Internal Dependencies |
 |---|---|---|---|
-| `engine/packages/math` | `plasma.math` | Pure 2D/3D vector, matrix, quaternion, AABB, RNG, and transform primitives (`Vec2`, `Transform2D`, `Vec3`, `Mat4`, `Quat`, `Transform3D`, `Aabb3D`, `Rng`; `caps: []`) | None |
+| `engine/packages/math` | `plasma.math` | Pure 2D/3D vector, matrix, quaternion, AABB, plane/frustum culling, RNG, and transform primitives (`Vec2`, `Transform2D`, `Vec3`, `Mat4`, `Quat`, `Transform3D`, `Aabb3D`, `Plane`, `Frustum`, `Rng`; `caps: []`) | None |
 | `engine/packages/core/entity` | `plasma.entity` | Generational `EntityId`, `EntityError`, and free-list `EntityAllocator` (`caps: []`) | None |
 | `engine/packages/core/storage` | `plasma.storage` | Typed sparse-set component columns (`SparseSet<T>`, `retain`, `retain_mut`, `delete_all`; `caps: []`) | `plasma.entity` |
 | `engine/packages/core/command` | `plasma.command` | Deterministic deferred command queues (`caps: []`) | `plasma.entity` |
@@ -44,7 +44,8 @@ The root [workspace.blood](workspace.blood) declares segregated library packages
 | `engine/packages/rhi/drawlist` | `plasma.rhi.drawlist` | Pure `@repr(C)` backend-neutral 2D/3D draw-list ABI with `@derive(abi.C, abi.Wgsl)` layout checks (`DrawListHeader`, `SceneUniforms`, `Instance2D`, `DRAW_LIST_*`, `INSTANCE_KIND_*`, `DrawList3DHeader`, `SceneUniforms3D`, `Instance3D`, `DRAW_LIST_3D_*`, `MESH_KIND_*`; `caps: []`, zero FFI) | `plasma.rhi` (plus `abi` from `.Blood`) |
 | `engine/packages/rhi/canvas2d` | `plasma.rhi.canvas2d` | Pure `@repr(C)` 2D canvas quad surface export ABI (`CanvasHeader`, `CanvasQuad`, `WebCanvasSurface`; `caps: []`, zero FFI) | `plasma.rhi` |
 | `engine/packages/renderer/2d` | `plasma.render_2d` | Pure 2D ECS render components and systems (`Quad`, `Sprite`, `Camera2D`, `DrawList2D`, `sys_collect_quads`, `sys_collect_sprites`, `sys_build_draw_list`; `caps: []`, zero FFI) | `plasma.entity`, `plasma.storage`, `plasma.math`, `plasma.rhi`, `plasma.rhi.drawlist` |
-| `engine/packages/renderer/3d` | `plasma.render_3d` | Pure 3D ECS render components and draw-list systems (`Mesh3D`, `Camera3D`, `DrawList3D`, `sys_build_draw_list_3d`; `caps: []`, zero FFI) | `plasma.entity`, `plasma.storage`, `plasma.math`, `plasma.rhi`, `plasma.rhi.drawlist` |
+| `engine/packages/renderer/3d` | `plasma.render_3d` | Pure 3D ECS render components, frustum-culled draw-list systems, and pure input-driven camera controllers (`Mesh3D`, `Camera3D`, `PitchOptions`, `CameraController`, `DrawList3D`, `sys_build_draw_list_3d`, `sys_update_camera_controllers`; `caps: []`, zero FFI) | `plasma.entity`, `plasma.storage`, `plasma.math`, `plasma.input`, `plasma.rhi`, `plasma.rhi.drawlist` |
+| `engine/packages/app` | `plasma.app` | Target-agnostic pure application harness composing ECS columns, unified 2D/3D `Camera`, input, fixed-step clock, and draw-list builders (`App`, `AppConfig`, `Camera`, `sys_update_app_cameras`; `caps: []`, zero FFI) | `plasma.entity`, `plasma.storage`, `plasma.math`, `plasma.schedule`, `plasma.input`, `plasma.rhi`, `plasma.rhi.drawlist`, `plasma.render_2d`, `plasma.render_3d` |
 | `engine/packages/targets/tui` | `plasma.render.tui` | Terminal TUI presenter and input adapter (`InputEvent`, `translate_terminal_event`, and thin effectful `TuiPresenter` over Blood's `tui`; `caps: [.Env]`, `ffi: Ffi {}`) | `plasma.input` (plus `tui` from `.Blood`) |
 | `engine/examples/*` (e.g., `engine/examples/tetris_core`, `engine/examples/tetris_tui`, `engine/examples/tetris_web`, `engine/examples/pong_web`, `engine/examples/render_2d_web`, `engine/examples/dino_run_webgpu`, `engine/examples/paddle_3d_webgpu`, `engine/examples/web_server`) | `examples.*` | Shared pure example simulations (`examples.tetris_core`, `caps: []`), runnable target frontends (`examples.tetris_tui` with `caps: [.Env, .Stdio]`, `examples.pong_web`, `examples.tetris_web`, `examples.render_2d_web`, `examples.dino_run_webgpu`, and `examples.paddle_3d_webgpu` WASM32 cdylibs with `caps: []` and zero WASM imports + HTML/JS WebGPU/Canvas 2D hosts), and the native Blood `http` dev server (`examples.web_server`) hosting engine web examples locally | `plasma.*` (and `http` if needed) |
 | `games/*` (e.g., `games/runner_3d`) | `games.*` | Standalone games built on Plasma and run via `plsm` from inside each game directory | `plasma.*` |
@@ -56,12 +57,13 @@ The root [workspace.blood](workspace.blood) declares segregated library packages
 plasma.math ────────────────────────────────────────────┬─────────────┐
 plasma.rhi ─────────┬── plasma.rhi.canvas2d ────────────┼─────────────┤
                     └── plasma.rhi.drawlist ─┬──────────┤             │
-plasma.entity                                ▼          ▼             ├──▶ plasma.simulation / engine/examples/* / games/*
+plasma.entity                                ▼          ▼             ├──▶ plasma.app / plasma.simulation / engine/examples/* / games/*
 ├── plasma.storage ──────────────────┬─▶ plasma.render_2d ────────────┤
 │                                    └─▶ plasma.render_3d ────────────┤
 ├── plasma.command ──┴── plasma.schedule ─────────────────────────────┤
 └─────────────────────────────────────────────────────────────────────┤
-plasma.input ───────┬── plasma.platform.web ──────────────────────────┤
+plasma.input ───────┬── plasma.render_3d ─────────────────────────────┤
+                    ├── plasma.platform.web ──────────────────────────┤
                     └── plasma.render.tui ────────────────────────────┘
 ```
 

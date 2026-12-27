@@ -181,3 +181,64 @@ test "paddle_orientation matches Ry(yaw) * Rz(roll) * Rx(pitch) around 360 degre
         }
     }
 }
+
+test "frustum culling reports 0 culled initially and > 0 when ball orbits behind camera" {
+    let s: Paddle3DSession = Paddle3DSession.new(1280u32, 720u32)
+    assert s.draw_list.header().instance_count == 3u32
+    assert s.draw_list.header().culled_count == 0u32
+
+    let now: u64 = 5_000_000_000u64
+    let _ = s.step(now)
+
+    assert s.push_key(plasma.platform.web.KEY_ARROW_RIGHT, plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    let saw_culled: bool = false
+    for i in 1..200 {
+        let _ = s.step(now + i * TICK_INTERVAL_NS)
+        if s.draw_list.header().culled_count > 0u32 {
+            saw_culled = true
+            break
+        }
+    }
+    assert saw_culled
+}
+
+test "pressing c cycles Follow -> Orbit -> Free -> Follow camera controllers driven by input" {
+    let s: Paddle3DSession = Paddle3DSession.new(1280u32, 720u32)
+    let now: u64 = 6_000_000_000u64
+    let _ = s.step(now)
+    assert s.camera_view_mode == .Follow
+
+    // Press 'c' -> Orbit mode.
+    assert s.push_key('c', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s.step(now + 1u64 * TICK_INTERVAL_NS)
+    assert s.push_key('c', plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
+    assert s.camera_view_mode == .Orbit
+
+    // Mouse drag in Orbit mode moves camera around target.
+    let before_orbit: plasma.math.Vec3 = s.camera.position
+    assert s.push_mouse(plasma.platform.web.MOUSE_KIND_PRESS, plasma.platform.web.MOUSE_BUTTON_LEFT, 100, 100, 0u32)
+    assert s.push_mouse(plasma.platform.web.MOUSE_KIND_MOVE, plasma.platform.web.MOUSE_BUTTON_LEFT, 180, 100, 0u32)
+    let _ = s.step(now + 2u64 * TICK_INTERVAL_NS)
+    assert s.push_mouse(plasma.platform.web.MOUSE_KIND_RELEASE, plasma.platform.web.MOUSE_BUTTON_LEFT, 180, 100, 0u32)
+    assert s.camera.position != before_orbit
+
+    // Press 'c' -> Free mode.
+    assert s.push_key('c', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s.step(now + 3u64 * TICK_INTERVAL_NS)
+    assert s.push_key('c', plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
+    assert s.camera_view_mode == .Free
+
+    // Hold 'w' in Free mode moves camera forward along its view direction.
+    let before_free: plasma.math.Vec3 = s.camera.position
+    assert s.push_key('w', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    for i in 4..10 {
+        let _ = s.step(now + i * TICK_INTERVAL_NS)
+    }
+    assert s.push_key('w', plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
+    assert s.camera.position != before_free
+
+    // Press 'c' -> returns to Follow mode.
+    assert s.push_key('c', plasma.platform.web.KEY_PHASE_PRESS, 0u32)
+    let _ = s.step(now + 11u64 * TICK_INTERVAL_NS)
+    assert s.camera_view_mode == .Follow
+}
