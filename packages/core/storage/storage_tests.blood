@@ -259,6 +259,236 @@ test "multi-component queries iterate shortest column and mutate in place" {
     assert tags.get(e3)? == Tag { weight: 8 }
 }
 
+test "retain removes first, middle, last, all, and none while preserving invariants" {
+    let e0: plasma.entity.EntityId = plasma.entity.EntityId.new(0, 0)
+    let e1: plasma.entity.EntityId = plasma.entity.EntityId.new(1, 0)
+    let e2: plasma.entity.EntityId = plasma.entity.EntityId.new(2, 0)
+    let e3: plasma.entity.EntityId = plasma.entity.EntityId.new(3, 0)
+    let e4: plasma.entity.EntityId = plasma.entity.EntityId.new(4, 0)
+
+    // Keep none -> all removed.
+    let s_all: SparseSet<i64> = SparseSet.new()
+    s_all.insert(e0, 10)
+    s_all.insert(e1, 20)
+    s_all.insert(e2, 30)
+    s_all.retain { _id, _v => false }
+    assert s_all.is_empty()
+    assert s_all.check_invariants()
+
+    // Keep all -> none removed.
+    let s_none: SparseSet<i64> = SparseSet.new()
+    s_none.insert(e0, 10)
+    s_none.insert(e1, 20)
+    s_none.insert(e2, 30)
+    s_none.retain { _id, _v => true }
+    assert s_none.len() == 3
+    assert s_none.get(e0)? == 10
+    assert s_none.get(e1)? == 20
+    assert s_none.get(e2)? == 30
+    assert s_none.check_invariants()
+
+    // Remove first (e0), middle (e2), and last (e4) in separate and combined passes.
+    let set: SparseSet<i64> = SparseSet.new()
+    set.insert(e0, 1)
+    set.insert(e1, 2)
+    set.insert(e2, 3)
+    set.insert(e3, 4)
+    set.insert(e4, 5)
+
+    // Remove first.
+    set.retain { id, _v => id != e0 }
+    assert set.len() == 4
+    assert !set.contains(e0)
+    assert set.contains(e1) && set.contains(e2) && set.contains(e3) && set.contains(e4)
+    assert set.check_invariants()
+
+    // Remove middle (value == 3 -> e2).
+    set.retain { _id, v => v != 3 }
+    assert set.len() == 3
+    assert !set.contains(e2)
+    assert set.get(e1)? == 2
+    assert set.get(e3)? == 4
+    assert set.get(e4)? == 5
+    assert set.check_invariants()
+
+    // Remove last remaining dense entry.
+    let last_ent: plasma.entity.EntityId = set.entities()[set.len().to_u64() - 1]
+    set.retain { id, _v => id != last_ent }
+    assert set.len() == 2
+    assert !set.contains(last_ent)
+    assert set.check_invariants()
+
+    // Combined pass removing multiple adjacent/swapped entries (odd values).
+    let s_mix: SparseSet<i64> = SparseSet.new()
+    s_mix.insert(e0, 1)
+    s_mix.insert(e1, 2)
+    s_mix.insert(e2, 3)
+    s_mix.insert(e3, 4)
+    s_mix.insert(e4, 5)
+    s_mix.retain { _id, v => v % 2 == 0 }
+    assert s_mix.len() == 2
+    assert !s_mix.contains(e0)
+    assert s_mix.get(e1)? == 2
+    assert !s_mix.contains(e2)
+    assert s_mix.get(e3)? == 4
+    assert !s_mix.contains(e4)
+    assert s_mix.check_invariants()
+}
+
+test "retain_mut mutates surviving components and drops expired ones in one pass" {
+    let set: SparseSet<i64> = SparseSet.new()
+    let e0: plasma.entity.EntityId = plasma.entity.EntityId.new(0, 0)
+    let e1: plasma.entity.EntityId = plasma.entity.EntityId.new(1, 0)
+    let e2: plasma.entity.EntityId = plasma.entity.EntityId.new(2, 0)
+    let e3: plasma.entity.EntityId = plasma.entity.EntityId.new(3, 0)
+
+    set.insert(e0, 1)
+    set.insert(e1, 3)
+    set.insert(e2, 1)
+    set.insert(e3, 2)
+
+    // Pass 1: decrement lifetimes, keep > 0. e0 and e2 expire.
+    set.retain_mut { _id, mut life =>
+        life -= 1
+        life > 0
+    }
+    assert set.len() == 2
+    assert !set.contains(e0)
+    assert !set.contains(e2)
+    assert set.get(e1)? == 2
+    assert set.get(e3)? == 1
+    assert set.check_invariants()
+
+    // Pass 2: e3 expires, e1 drops to 1.
+    set.retain_mut { _id, mut life =>
+        life -= 1
+        life > 0
+    }
+    assert set.len() == 1
+    assert !set.contains(e3)
+    assert set.get(e1)? == 1
+    assert set.check_invariants()
+
+    // Pass 3: e1 expires, set becomes empty.
+    set.retain_mut { _id, mut life =>
+        life -= 1
+        life > 0
+    }
+    assert set.is_empty()
+    assert set.check_invariants()
+}
+
+test "delete_all removes present entities and ignores absent, duplicate, and stale ones" {
+    let set: SparseSet<i64> = SparseSet.new()
+    let e0_g1: plasma.entity.EntityId = plasma.entity.EntityId.new(0, 1)
+    let e0_stale: plasma.entity.EntityId = plasma.entity.EntityId.new(0, 0)
+    let e1: plasma.entity.EntityId = plasma.entity.EntityId.new(1, 0)
+    let e2: plasma.entity.EntityId = plasma.entity.EntityId.new(2, 0)
+    let absent: plasma.entity.EntityId = plasma.entity.EntityId.new(9, 0)
+
+    set.insert(e0_g1, 100)
+    set.insert(e1, 200)
+    set.insert(e2, 300)
+
+    let batch: Vec<plasma.entity.EntityId> = [e1, absent, e0_stale, e1, e2]
+    let removed: u32 = set.delete_all(batch.view_of())
+    assert removed == 2
+    assert set.len() == 1
+    assert set.get(e0_g1)? == 100
+    assert !set.contains(e1)
+    assert !set.contains(e2)
+    assert set.check_invariants()
+}
+
+test "despawn_1 through despawn_4 despawn live entities and ignore stale generations" {
+    // despawn_1
+    let alloc1: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let a1: SparseSet<Pos> = SparseSet.new()
+    let id1: plasma.entity.EntityId = alloc1.spawn()?
+    a1.insert(id1, Pos { x: 1, y: 2 })
+    assert despawn_1(mut alloc1, id1, mut a1)
+    assert !alloc1.is_alive(id1)
+    assert !a1.contains(id1)
+    assert a1.check_invariants()
+    // Recycle slot and verify stale id1 does not touch new generation.
+    let id1_new: plasma.entity.EntityId = alloc1.spawn()?
+    assert id1_new.index == id1.index && id1_new.generation == id1.generation + 1
+    a1.insert(id1_new, Pos { x: 10, y: 20 })
+    assert !despawn_1(mut alloc1, id1, mut a1)
+    assert alloc1.is_alive(id1_new)
+    assert a1.get(id1_new)? == Pos { x: 10, y: 20 }
+    assert a1.check_invariants()
+
+    // despawn_2
+    let alloc2: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let a2: SparseSet<Pos> = SparseSet.new()
+    let b2: SparseSet<Vel> = SparseSet.new()
+    let id2: plasma.entity.EntityId = alloc2.spawn()?
+    a2.insert(id2, Pos { x: 3, y: 4 })
+    b2.insert(id2, Vel { dx: 1, dy: -1 })
+    assert despawn_2(mut alloc2, id2, mut a2, mut b2)
+    assert !alloc2.is_alive(id2)
+    assert !a2.contains(id2) && !b2.contains(id2)
+    let id2_new: plasma.entity.EntityId = alloc2.spawn()?
+    a2.insert(id2_new, Pos { x: 30, y: 40 })
+    b2.insert(id2_new, Vel { dx: 2, dy: 2 })
+    assert !despawn_2(mut alloc2, id2, mut a2, mut b2)
+    assert alloc2.is_alive(id2_new)
+    assert a2.get(id2_new)? == Pos { x: 30, y: 40 }
+    assert b2.get(id2_new)? == Vel { dx: 2, dy: 2 }
+    assert a2.check_invariants() && b2.check_invariants()
+
+    // despawn_3
+    let alloc3: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let a3: SparseSet<Pos> = SparseSet.new()
+    let b3: SparseSet<Vel> = SparseSet.new()
+    let c3: SparseSet<Tag> = SparseSet.new()
+    let id3: plasma.entity.EntityId = alloc3.spawn()?
+    a3.insert(id3, Pos { x: 5, y: 6 })
+    b3.insert(id3, Vel { dx: 7, dy: 8 })
+    c3.insert(id3, Tag { weight: 9 })
+    assert despawn_3(mut alloc3, id3, mut a3, mut b3, mut c3)
+    assert !alloc3.is_alive(id3)
+    assert !a3.contains(id3) && !b3.contains(id3) && !c3.contains(id3)
+    let id3_new: plasma.entity.EntityId = alloc3.spawn()?
+    a3.insert(id3_new, Pos { x: 50, y: 60 })
+    b3.insert(id3_new, Vel { dx: 70, dy: 80 })
+    c3.insert(id3_new, Tag { weight: 90 })
+    assert !despawn_3(mut alloc3, id3, mut a3, mut b3, mut c3)
+    assert alloc3.is_alive(id3_new)
+    assert a3.get(id3_new)? == Pos { x: 50, y: 60 }
+    assert b3.get(id3_new)? == Vel { dx: 70, dy: 80 }
+    assert c3.get(id3_new)? == Tag { weight: 90 }
+    assert a3.check_invariants() && b3.check_invariants() && c3.check_invariants()
+
+    // despawn_4
+    let alloc4: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let a4: SparseSet<Pos> = SparseSet.new()
+    let b4: SparseSet<Vel> = SparseSet.new()
+    let c4: SparseSet<Tag> = SparseSet.new()
+    let d4: SparseSet<i64> = SparseSet.new()
+    let id4: plasma.entity.EntityId = alloc4.spawn()?
+    a4.insert(id4, Pos { x: 1, y: 1 })
+    b4.insert(id4, Vel { dx: 2, dy: 2 })
+    c4.insert(id4, Tag { weight: 3 })
+    d4.insert(id4, 4)
+    assert despawn_4(mut alloc4, id4, mut a4, mut b4, mut c4, mut d4)
+    assert !alloc4.is_alive(id4)
+    assert !a4.contains(id4) && !b4.contains(id4) && !c4.contains(id4) && !d4.contains(id4)
+    let id4_new: plasma.entity.EntityId = alloc4.spawn()?
+    a4.insert(id4_new, Pos { x: 11, y: 11 })
+    b4.insert(id4_new, Vel { dx: 22, dy: 22 })
+    c4.insert(id4_new, Tag { weight: 33 })
+    d4.insert(id4_new, 44)
+    assert !despawn_4(mut alloc4, id4, mut a4, mut b4, mut c4, mut d4)
+    assert alloc4.is_alive(id4_new)
+    assert a4.get(id4_new)? == Pos { x: 11, y: 11 }
+    assert b4.get(id4_new)? == Vel { dx: 22, dy: 22 }
+    assert c4.get(id4_new)? == Tag { weight: 33 }
+    assert d4.get(id4_new)? == 44
+    assert a4.check_invariants() && b4.check_invariants() && c4.check_invariants() && d4.check_invariants()
+}
+
 // --- Property-based tests (`std.Tape`) ---
 
 priv fn run_sparse_set_oracle(mut t: std.Tape, max_slots: u32, max_ops: u64) -> bool {
