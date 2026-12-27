@@ -183,3 +183,282 @@ test "Transform3D constructors and to_mat4" {
     let expected: Mat4 = Mat4.from_trs(full.position, full.rotation, full.scale)
     assert m == expected
 }
+
+priv fn mat4_approx_eq(a: Mat4, b: Mat4, eps: f32) -> bool needs {} {
+    for i in 0..16u64 {
+        if !approx_eq(a.m[i], b.m[i], eps) {
+            return false
+        }
+    }
+    true
+}
+
+test "scalar constants, clamp helpers, lerp, and frame-rate independent damp" {
+    assert PI == std.f32.PI
+    assert TAU == std.f32.TAU
+    assert approx_eq(180.0f32 * DEG_TO_RAD, PI, 1.0e-5f32)
+    assert approx_eq(360.0f32 * DEG_TO_RAD, TAU, 1.0e-5f32)
+    assert approx_eq(PI * RAD_TO_DEG, 180.0f32, 1.0e-4f32)
+    assert approx_eq(TAU * RAD_TO_DEG, 360.0f32, 1.0e-4f32)
+
+    assert clamp_f32(-2.0f32, 0.0f32, 10.0f32) == 0.0f32
+    assert clamp_f32(5.5f32, 0.0f32, 10.0f32) == 5.5f32
+    assert clamp_f32(12.0f32, 0.0f32, 10.0f32) == 10.0f32
+    assert clamp_f32(5.0f32, 10.0f32, 0.0f32) == 5.0f32
+    assert clamp_f32(-1.0f32, 10.0f32, 0.0f32) == 0.0f32
+
+    assert clamp_i32(-10i32, -5i32, 5i32) == -5i32
+    assert clamp_i32(0i32, -5i32, 5i32) == 0i32
+    assert clamp_i32(99i32, -5i32, 5i32) == 5i32
+    assert clamp_i32(99i32, 5i32, -5i32) == 5i32
+
+    assert clamp_u32(1u32, 5u32, 10u32) == 5u32
+    assert clamp_u32(7u32, 5u32, 10u32) == 7u32
+    assert clamp_u32(20u32, 5u32, 10u32) == 10u32
+    assert clamp_u32(1u32, 10u32, 5u32) == 5u32
+
+    assert approx_eq(lerp(2.0f32, 10.0f32, 0.0f32), 2.0f32, 1.0e-6f32)
+    assert approx_eq(lerp(2.0f32, 10.0f32, 1.0f32), 10.0f32, 1.0e-6f32)
+    assert approx_eq(lerp(2.0f32, 10.0f32, 0.25f32), 4.0f32, 1.0e-6f32)
+
+    // Non-positive lambda or dt leaves current unchanged.
+    assert damp(3.0f32, 10.0f32, 0.0f32, 0.016f32) == 3.0f32
+    assert damp(3.0f32, 10.0f32, -4.0f32, 0.016f32) == 3.0f32
+    assert damp(3.0f32, 10.0f32, 5.0f32, 0.0f32) == 3.0f32
+    assert damp(3.0f32, 10.0f32, 5.0f32, -0.1f32) == 3.0f32
+
+    // Frame-rate independence: one 0.5s step matches 5x0.1s and 50x0.01s.
+    let single: f32 = damp(0.0f32, 100.0f32, 4.0f32, 0.5f32)
+    let five: f32 = 0.0f32
+    for _ in 0..5u64 {
+        five = damp(five, 100.0f32, 4.0f32, 0.1f32)
+    }
+    let fifty: f32 = 0.0f32
+    for _ in 0..50u64 {
+        fifty = damp(fifty, 100.0f32, 4.0f32, 0.01f32)
+    }
+    assert single > 0.0f32 && single < 100.0f32
+    assert approx_eq(single, five, 1.0e-4f32)
+    assert approx_eq(single, fifty, 1.0e-4f32)
+}
+
+test "Aabb3D constructors, queries, intersection, containment, and expansion" {
+    // Negative half-extents are normalized via abs so min <= max.
+    let b: Aabb3D = Aabb3D.from_center_half_extents(
+        Vec3.new(2.0f32, -3.0f32, 4.0f32),
+        Vec3.new(-1.0f32, 2.5f32, -0.5f32),
+    )
+    assert vec3_approx_eq(b.min, Vec3.new(1.0f32, -5.5f32, 3.5f32), 1.0e-6f32)
+    assert vec3_approx_eq(b.max, Vec3.new(3.0f32, -0.5f32, 4.5f32), 1.0e-6f32)
+    assert vec3_approx_eq(Aabb3D.center(b), Vec3.new(2.0f32, -3.0f32, 4.0f32), 1.0e-6f32)
+    assert vec3_approx_eq(Aabb3D.half_extents(b), Vec3.new(1.0f32, 2.5f32, 0.5f32), 1.0e-6f32)
+
+    // Degenerate zero half-extents form a valid point box.
+    let pt: Aabb3D = Aabb3D.from_center_half_extents(Vec3.new(1.0f32, 2.0f32, 3.0f32), Vec3.zero())
+    assert pt.min == Vec3.new(1.0f32, 2.0f32, 3.0f32)
+    assert pt.max == Vec3.new(1.0f32, 2.0f32, 3.0f32)
+    assert Aabb3D.contains_point(pt, Vec3.new(1.0f32, 2.0f32, 3.0f32))
+    assert !Aabb3D.contains_point(pt, Vec3.new(1.1f32, 2.0f32, 3.0f32))
+
+    // from_min_max normalizes inverted axes.
+    let norm: Aabb3D = Aabb3D.from_min_max(
+        Vec3.new(5.0f32, -2.0f32, 9.0f32),
+        Vec3.new(-1.0f32, 4.0f32, 3.0f32),
+    )
+    assert norm.min == Vec3.new(-1.0f32, -2.0f32, 3.0f32)
+    assert norm.max == Vec3.new(5.0f32, 4.0f32, 9.0f32)
+
+    // Containment: interior, boundary, and exterior.
+    assert Aabb3D.contains_point(norm, Vec3.new(2.0f32, 1.0f32, 6.0f32))
+    assert Aabb3D.contains_point(norm, norm.min)
+    assert Aabb3D.contains_point(norm, norm.max)
+    assert !Aabb3D.contains_point(norm, Vec3.new(-1.1f32, 1.0f32, 6.0f32))
+    assert !Aabb3D.contains_point(norm, Vec3.new(2.0f32, 4.1f32, 6.0f32))
+    assert !Aabb3D.contains_point(norm, Vec3.new(2.0f32, 1.0f32, 2.9f32))
+
+    // Intersections: overlapping, touching, and disjoint on each axis.
+    let a: Aabb3D = Aabb3D.from_min_max(Vec3.new(0.0f32, 0.0f32, 0.0f32), Vec3.new(2.0f32, 2.0f32, 2.0f32))
+    let overlap: Aabb3D = Aabb3D.from_min_max(Vec3.new(1.0f32, 1.0f32, 1.0f32), Vec3.new(3.0f32, 3.0f32, 3.0f32))
+    let touching: Aabb3D = Aabb3D.from_min_max(Vec3.new(2.0f32, 0.0f32, 0.0f32), Vec3.new(4.0f32, 2.0f32, 2.0f32))
+    let sep_x: Aabb3D = Aabb3D.from_min_max(Vec3.new(2.1f32, 0.0f32, 0.0f32), Vec3.new(4.0f32, 2.0f32, 2.0f32))
+    let sep_y: Aabb3D = Aabb3D.from_min_max(Vec3.new(0.0f32, -3.0f32, 0.0f32), Vec3.new(2.0f32, -0.1f32, 2.0f32))
+    let sep_z: Aabb3D = Aabb3D.from_min_max(Vec3.new(0.0f32, 0.0f32, 2.5f32), Vec3.new(2.0f32, 2.0f32, 5.0f32))
+    assert Aabb3D.intersects(a, overlap)
+    assert Aabb3D.intersects(a, touching)
+    assert !Aabb3D.intersects(a, sep_x)
+    assert !Aabb3D.intersects(a, sep_y)
+    assert !Aabb3D.intersects(a, sep_z)
+
+    // Expansion with positive and negative margins.
+    let grown: Aabb3D = Aabb3D.expand(a, Vec3.new(0.5f32, 1.0f32, 2.0f32))
+    assert grown.min == Vec3.new(-0.5f32, -1.0f32, -2.0f32)
+    assert grown.max == Vec3.new(2.5f32, 3.0f32, 4.0f32)
+
+    let shrunk: Aabb3D = Aabb3D.expand(a, Vec3.new(-0.5f32, -5.0f32, 0.0f32))
+    assert shrunk.min == Vec3.new(0.5f32, 1.0f32, 0.0f32)
+    assert shrunk.max == Vec3.new(1.5f32, 1.0f32, 2.0f32)
+}
+
+test "Rng is deterministic, bounded, and handles edge cases" {
+    let r1: Rng = Rng.new(123456789u64)
+    let r2: Rng = Rng.new(123456789u64)
+    let r3: Rng = Rng.new(987654321u64)
+    assert r1 == r2
+    assert r1 != r3
+
+    let diff_count: u32 = 0u32
+    for _ in 0..32u64 {
+        let a: u32 = Rng.next_u32(mut r1)
+        let b: u32 = Rng.next_u32(mut r2)
+        let c: u32 = Rng.next_u32(mut r3)
+        assert a == b
+        if a != c {
+            diff_count += 1u32
+        }
+    }
+    assert diff_count > 20u32
+
+    // range_u32 edge cases and bounds.
+    let rr: Rng = Rng.new(42u64)
+    assert Rng.range_u32(mut rr, 0u32) == 0u32
+    assert Rng.range_u32(mut rr, 1u32) == 0u32
+    let seen: [bool; 7] = [false, false, false, false, false, false, false]
+    for _ in 0..200u64 {
+        let v: u32 = Rng.range_u32(mut rr, 7u32)
+        assert v < 7u32
+        seen[v.to_u64()] = true
+    }
+    for i in 0..7u64 {
+        assert seen[i]
+    }
+
+    // next_f32 stays strictly within [0.0, 1.0).
+    let sum: f32 = 0.0f32
+    for _ in 0..256u64 {
+        let f: f32 = Rng.next_f32(mut rr)
+        assert f >= 0.0f32 && f < 1.0f32
+        sum += f
+    }
+    let mean: f32 = sum / 256.0f32
+    assert mean > 0.35f32 && mean < 0.65f32
+
+    // chance boundary conditions and probabilistic behavior.
+    for _ in 0..16u64 {
+        assert !Rng.chance(mut rr, 0.0f32)
+        assert !Rng.chance(mut rr, -0.5f32)
+        assert !Rng.chance(mut rr, std.f32.NAN)
+        assert Rng.chance(mut rr, 1.0f32)
+        assert Rng.chance(mut rr, 2.0f32)
+    }
+    let hits: u32 = 0u32
+    for _ in 0..200u64 {
+        if Rng.chance(mut rr, 0.5f32) {
+            hits += 1u32
+        }
+    }
+    assert hits > 60u32 && hits < 140u32
+}
+
+test "Quat identity, axis-angle, yaw-pitch-roll, mul, normalize, rotate_vec3, and to_mat4" {
+    let id: Quat = Quat.identity()
+    assert mat4_approx_eq(Quat.to_mat4(id), Mat4.identity(), 1.0e-5f32)
+    assert vec3_approx_eq(Quat.rotate_vec3(id, Vec3.new(1.0f32, 2.0f32, 3.0f32)), Vec3.new(1.0f32, 2.0f32, 3.0f32), 1.0e-5f32)
+
+    // Zero-length axis and degenerate normalize fall back safely to identity.
+    assert Quat.from_axis_angle(Vec3.zero(), 1.23f32) == Quat.identity()
+    assert Quat.normalize(Quat { x: 0.0f32, y: 0.0f32, z: 0.0f32, w: 0.0f32 }) == Quat.identity()
+
+    // Cardinal 90-degree rotations match Mat4.rotation_{x,y,z}.
+    let qx: Quat = Quat.from_axis_angle(Vec3.new(3.0f32, 0.0f32, 0.0f32), std.f32.HALF_PI)
+    assert mat4_approx_eq(Quat.to_mat4(qx), Mat4.rotation_x(std.f32.HALF_PI), 1.0e-5f32)
+    assert vec3_approx_eq(Quat.rotate_vec3(qx, Vec3.unit_y()), Vec3.unit_z(), 1.0e-5f32)
+
+    let qy: Quat = Quat.from_axis_angle(Vec3.unit_y(), std.f32.HALF_PI)
+    assert mat4_approx_eq(Quat.to_mat4(qy), Mat4.rotation_y(std.f32.HALF_PI), 1.0e-5f32)
+    assert vec3_approx_eq(Quat.rotate_vec3(qy, Vec3.unit_z()), Vec3.unit_x(), 1.0e-5f32)
+
+    let qz: Quat = Quat.from_axis_angle(Vec3.unit_z(), std.f32.HALF_PI)
+    assert mat4_approx_eq(Quat.to_mat4(qz), Mat4.rotation_z(std.f32.HALF_PI), 1.0e-5f32)
+    assert vec3_approx_eq(Quat.rotate_vec3(qz, Vec3.unit_x()), Vec3.unit_y(), 1.0e-5f32)
+
+    // Quat.mul matches Mat4.mul and rotate_vec3 matches Mat4.transform_vec.
+    let q_comp: Quat = Quat.mul(qy, qx)
+    let m_comp: Mat4 = Mat4.mul(Mat4.rotation_y(std.f32.HALF_PI), Mat4.rotation_x(std.f32.HALF_PI))
+    assert mat4_approx_eq(Quat.to_mat4(q_comp), m_comp, 1.0e-5f32)
+    let v: Vec3 = Vec3.new(1.5f32, -2.0f32, 3.25f32)
+    assert vec3_approx_eq(Quat.rotate_vec3(q_comp, v), Mat4.transform_vec(m_comp, v), 1.0e-5f32)
+
+    // from_yaw_pitch_roll matches intrinsic Ry(yaw) * Rx(pitch) * Rz(roll).
+    let yaw: f32 = 0.7f32
+    let pitch: f32 = -0.45f32
+    let roll: f32 = 1.1f32
+    let q_ypr: Quat = Quat.from_yaw_pitch_roll(yaw, pitch, roll)
+    let m_ypr: Mat4 = Mat4.mul(
+        Mat4.rotation_y(yaw),
+        Mat4.mul(Mat4.rotation_x(pitch), Mat4.rotation_z(roll)),
+    )
+    assert mat4_approx_eq(Quat.to_mat4(q_ypr), m_ypr, 1.0e-5f32)
+    assert vec3_approx_eq(Quat.rotate_vec3(q_ypr, v), Mat4.transform_vec(m_ypr, v), 1.0e-5f32)
+}
+
+test "Quat.to_euler_xyz matches Quat.to_mat4 across angles and gimbal lock" {
+    let cases: [(f32, f32, f32); 10] = [
+        (0.0f32, 0.0f32, 0.0f32),
+        (0.4f32, -0.3f32, 0.8f32),
+        (-1.2f32, 0.6f32, -2.4f32),
+        (2.8f32, -1.1f32, 1.9f32),
+        (0.0f32, std.f32.HALF_PI, 0.0f32),
+        (0.7f32, std.f32.HALF_PI, 0.0f32),
+        (0.7f32, std.f32.HALF_PI, -0.5f32),
+        (0.0f32, -std.f32.HALF_PI, 0.0f32),
+        (-0.9f32, -std.f32.HALF_PI, 0.4f32),
+        (PI, 0.0f32, -PI),
+    ]
+    for i in 0..10u64 {
+        let (rx, ry, rz): (f32, f32, f32) = cases[i]
+        let q: Quat = Quat.mul(
+            Quat.from_axis_angle(Vec3.unit_z(), rz),
+            Quat.mul(
+                Quat.from_axis_angle(Vec3.unit_y(), ry),
+                Quat.from_axis_angle(Vec3.unit_x(), rx),
+            ),
+        )
+        let euler: Vec3 = Quat.to_euler_xyz(q)
+        let m_from_euler: Mat4 = Mat4.from_trs(Vec3.zero(), euler, Vec3.one())
+        let m_from_quat: Mat4 = Quat.to_mat4(q)
+        assert mat4_approx_eq(m_from_euler, m_from_quat, 1.0e-4f32)
+    }
+}
+
+test "Transform3D yaw-pitch-roll and quat helpers match matrix composition" {
+    let pos: Vec3 = Vec3.new(3.0f32, -4.0f32, 5.0f32)
+    let scale: Vec3 = Vec3.new(2.0f32, 0.5f32, 1.5f32)
+    let yaw: f32 = 0.6f32
+    let pitch: f32 = -0.35f32
+    let roll: f32 = 0.9f32
+
+    let t1: Transform3D = Transform3D.from_yaw_pitch_roll(pos, yaw, pitch, roll, scale)
+    assert t1.position == pos
+    assert t1.scale == scale
+
+    let q: Quat = Quat.from_yaw_pitch_roll(yaw, pitch, roll)
+    let expected: Mat4 = Mat4.mul(
+        Mat4.translation(pos),
+        Mat4.mul(Quat.to_mat4(q), Mat4.scale(scale)),
+    )
+    assert mat4_approx_eq(Transform3D.to_mat4(t1), expected, 1.0e-4f32)
+
+    let base: Transform3D = Transform3D.from_trs(pos, Vec3.zero(), scale)
+    let t2: Transform3D = Transform3D.with_yaw_pitch_roll(base, yaw, pitch, roll)
+    assert t2 == t1
+
+    let q_axis: Quat = Quat.from_axis_angle(Vec3.new(1.0f32, 2.0f32, -1.0f32), 1.3f32)
+    let t3: Transform3D = Transform3D.with_quat(base, q_axis)
+    assert t3.position == pos
+    assert t3.scale == scale
+    let expected3: Mat4 = Mat4.mul(
+        Mat4.translation(pos),
+        Mat4.mul(Quat.to_mat4(q_axis), Mat4.scale(scale)),
+    )
+    assert mat4_approx_eq(Transform3D.to_mat4(t3), expected3, 1.0e-4f32)
+}
