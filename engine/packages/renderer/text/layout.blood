@@ -423,7 +423,7 @@ pub fn layout_text(
             .Center => (box_w - lw) * 0.5f32,
             .Right => box_w - lw,
         }
-        let baseline_y: f32 = li.to_f32() * line_step + atlas.ascent
+        let baseline_y: f32 = std.f32.round(li.to_f32() * line_step + atlas.ascent)
         let pen_x: f32 = start_x
         let n: u64 = shaped_lines[li].len()
 
@@ -437,8 +437,8 @@ pub fn layout_text(
                     glyphs.push(PositionedGlyph {
                         glyph_id: gid,
                         line_index: li.to_u32(),
-                        x: pen_x + m.bearing_x,
-                        y: baseline_y - m.bearing_y,
+                        x: std.f32.round(pen_x + m.bearing_x),
+                        y: std.f32.round(baseline_y - m.bearing_y),
                         width: m.width,
                         height: m.height,
                         uv_x: m.uv_x,

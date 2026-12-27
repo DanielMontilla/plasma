@@ -195,7 +195,7 @@ priv fn flatten_quad(
     let my: f32 = 0.5f32 * (y0 + y1)
     let dx: f32 = cx - mx
     let dy: f32 = cy - my
-    if depth >= 6u32 || (dx * dx + dy * dy) <= 0.12f32 {
+    if depth >= 7u32 || (dx * dx + dy * dy) <= 0.04f32 {
         push_edge(mut edges, x0, y0, x1, y1)
         return
     }
@@ -226,7 +226,7 @@ priv fn flatten_cubic(
     let d2x: f32 = 3.0f32 * cx1 - x0 - 2.0f32 * x1
     let d2y: f32 = 3.0f32 * cy1 - y0 - 2.0f32 * y1
     let err: f32 = std.f32.max(d1x * d1x + d1y * d1y, d2x * d2x + d2y * d2y)
-    if depth >= 6u32 || err <= 0.5f32 {
+    if depth >= 7u32 || err <= 0.15f32 {
         push_edge(mut edges, x0, y0, x1, y1)
         return
     }
@@ -348,7 +348,7 @@ priv fn rasterize_glyph_outline(
     let alpha: Vec<u8> = Vec.filled(w_u64 * h_u64, 0u8)
     let row_cov: Vec<f32> = Vec.filled(w_u64, 0.0f32)
     let crossings: Vec<ScanCrossing> = []
-    let sub_samples: u32 = 4u32
+    let sub_samples: u32 = 8u32
     let sub_weight: f32 = 1.0f32 / sub_samples.to_f32()
     let wf: f32 = w.to_f32()
 
