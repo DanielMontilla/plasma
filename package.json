@@ -1,6 +1,9 @@
 {
   "name": "plasma",
   "private": true,
+  "workspaces": [
+    "apps/*"
+  ],
   "devDependencies": {
     "@montflow/cli": "1.1.1",
     "@montflow/mode": "^1.1.1",
@@ -13,6 +16,7 @@
     "@montflow/traits": "^1.1.1",
     "@montflow/wiki": "^1.1.1",
     "@montflow/worktree": "^1.1.1",
+    "@plasma/cli": "workspace:*",
     "effect": "4.0.1"
   },
   "scripts": {
@@ -23,6 +27,10 @@
     "verify": "blood test && blood check && blood lint",
     "build": "bun run scripts/cli.ts build",
     "dev": "bun run scripts/cli.ts dev",
-    "serve": "bun run scripts/cli.ts serve"
+    "serve": "bun run scripts/cli.ts serve",
+    "cli:test": "bun test apps/cli/src/cli.test.ts",
+    "website:dev": "bun run --cwd apps/website dev",
+    "website:check": "bun run --cwd apps/website check",
+    "website:build": "bun run --cwd apps/website build"
   }
 }
