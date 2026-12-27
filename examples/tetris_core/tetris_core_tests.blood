@@ -231,23 +231,23 @@ test "full-row line clear despawns cleared row entities via CommandBuffer and sh
     }
 }
 
-test "kbm event mapping, centered padded layout, small-terminal auto-pause, and minimal rendering" {
+test "keyboard event mapping, centered padded layout, small-terminal auto-pause, and minimal rendering" {
     let no_mods: plasma.input.Modifiers = plasma.input.Modifiers.none()
-    assert map_kbm_event_to_action(.Key { key: .ArrowLeft, phase: .Press, mods: no_mods }) == .Some(.MoveLeft)
-    assert map_kbm_event_to_action(.Key { key: .ArrowRight, phase: .Repeat, mods: no_mods }) == .Some(.MoveRight)
-    assert map_kbm_event_to_action(.Key { key: .ArrowRight, phase: .Release, mods: no_mods }) == .None
-    assert map_kbm_event_to_action(.Key { key: .Char(std.text.Char('a')), phase: .Press, mods: no_mods }) == .Some(.MoveLeft)
-    assert map_kbm_event_to_action(.Key { key: .Char(std.text.Char('d')), phase: .Press, mods: no_mods }) == .Some(.MoveRight)
-    assert map_kbm_event_to_action(.Key { key: .Char(std.text.Char('r')), phase: .Press, mods: no_mods }) == .Some(.Rotate)
-    assert map_kbm_event_to_action(.Key { key: .Char(std.text.Char('r')), phase: .Repeat, mods: no_mods }) == .None
-    assert map_kbm_event_to_action(.Key { key: .ArrowUp, phase: .Press, mods: no_mods }) == .Some(.Rotate)
-    assert map_kbm_event_to_action(.Key { key: .Space, phase: .Press, mods: no_mods }) == .Some(.HardDrop)
-    assert map_kbm_event_to_action(.Key { key: .Space, phase: .Repeat, mods: no_mods }) == .None
-    assert map_kbm_event_to_action(.Key { key: .ArrowDown, phase: .Press, mods: no_mods }) == .Some(.SoftDrop)
-    assert map_kbm_event_to_action(.Key { key: .Char(std.text.Char('s')), phase: .Press, mods: no_mods }) == .Some(.SoftDrop)
-    assert map_kbm_event_to_action(.Key { key: .Char(std.text.Char('q')), phase: .Press, mods: no_mods }) == .Some(.Quit)
-    assert map_kbm_event_to_action(.Key { key: .Escape, phase: .Press, mods: no_mods }) == .Some(.Quit)
-    assert map_kbm_event_to_action(.Key { key: .CtrlC, phase: .Press, mods: no_mods }) == .Some(.Quit)
+    assert map_keyboard_event_to_action(plasma.input.KeyboardEvent { key: .ArrowLeft, phase: .Press, mods: no_mods }) == .Some(.MoveLeft)
+    assert map_keyboard_event_to_action(plasma.input.KeyboardEvent { key: .ArrowRight, phase: .Repeat, mods: no_mods }) == .Some(.MoveRight)
+    assert map_keyboard_event_to_action(plasma.input.KeyboardEvent { key: .ArrowRight, phase: .Release, mods: no_mods }) == .None
+    assert map_keyboard_event_to_action(plasma.input.KeyboardEvent { key: .Char(std.text.Char('a')), phase: .Press, mods: no_mods }) == .Some(.MoveLeft)
+    assert map_keyboard_event_to_action(plasma.input.KeyboardEvent { key: .Char(std.text.Char('d')), phase: .Press, mods: no_mods }) == .Some(.MoveRight)
+    assert map_keyboard_event_to_action(plasma.input.KeyboardEvent { key: .Char(std.text.Char('r')), phase: .Press, mods: no_mods }) == .Some(.Rotate)
+    assert map_keyboard_event_to_action(plasma.input.KeyboardEvent { key: .Char(std.text.Char('r')), phase: .Repeat, mods: no_mods }) == .None
+    assert map_keyboard_event_to_action(plasma.input.KeyboardEvent { key: .ArrowUp, phase: .Press, mods: no_mods }) == .Some(.Rotate)
+    assert map_keyboard_event_to_action(plasma.input.KeyboardEvent { key: .Space, phase: .Press, mods: no_mods }) == .Some(.HardDrop)
+    assert map_keyboard_event_to_action(plasma.input.KeyboardEvent { key: .Space, phase: .Repeat, mods: no_mods }) == .None
+    assert map_keyboard_event_to_action(plasma.input.KeyboardEvent { key: .ArrowDown, phase: .Press, mods: no_mods }) == .Some(.SoftDrop)
+    assert map_keyboard_event_to_action(plasma.input.KeyboardEvent { key: .Char(std.text.Char('s')), phase: .Press, mods: no_mods }) == .Some(.SoftDrop)
+    assert map_keyboard_event_to_action(plasma.input.KeyboardEvent { key: .Char(std.text.Char('q')), phase: .Press, mods: no_mods }) == .Some(.Quit)
+    assert map_keyboard_event_to_action(plasma.input.KeyboardEvent { key: .Escape, phase: .Press, mods: no_mods }) == .Some(.Quit)
+    assert map_keyboard_event_to_action(plasma.input.KeyboardEvent { key: .CtrlC, phase: .Press, mods: no_mods }) == .Some(.Quit)
 
     let world: TetrisWorld = new_empty_world(2)
     let tick_state: plasma.schedule.TickState = plasma.schedule.TickState.new(FIXED_DELTA_SECONDS)

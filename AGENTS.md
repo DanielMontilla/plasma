@@ -35,9 +35,10 @@ The root [workspace.blood](workspace.blood) declares segregated library packages
 | `packages/core/entity` | `plasma.entity` | Generational `EntityId`, `EntityError`, and free-list `EntityAllocator` (`caps: []`) | None |
 | `packages/core/storage` | `plasma.storage` | Typed sparse-set component columns (`caps: []`) | `plasma.entity` |
 | `packages/core/command` | `plasma.command` | Deterministic deferred command queues (`caps: []`) | `plasma.entity` |
+| `packages/core/event` | `plasma.event` | Pure double-buffered typed event queues (`EventQueue<T>`, `EventCursor`; `caps: []`) | None |
 | `packages/core/schedule` | `plasma.schedule` | Explicit pipeline phases and deterministic system scheduling (`caps: []`) | `plasma.entity`, `plasma.command` |
 | `packages/core/simulation` | `plasma.simulation` | Top-level simulation harness composing all ECS layers (`caps: []`) | `plasma.entity`, `plasma.storage`, `plasma.command`, `plasma.schedule` |
-| `packages/platform/input` | `plasma.input` | Pure keyboard & mouse input state (`KeyCode`, `KbmEvent`, `KbmState` held/edge tracking, `DirectionalDas`, `HoldRepeat`; `caps: []`) | None |
+| `packages/platform/input` | `plasma.input` | Pure keyboard & mouse input state (`KeyCode`, `KeyboardEvent`, `MouseEvent`, `FocusEvent`, `KeyboardState` & `MouseState` held/edge tracking, `DirectionalDas`, `HoldRepeat`; `caps: []`) | None |
 | `packages/platform/web` | `plasma.platform.web` | Pure numeric browser input translator (`KEY_*`, `MOUSE_*`, `MOD_*`, `translate_key_event`, `translate_mouse_event`, `translate_focus_event`; `caps: []`, zero FFI) | `plasma.input` |
 | `packages/rhi/core` | `plasma.rhi` | Pure GPU alignment helpers (`WEBGPU_ROW_ALIGN`, `WEBGPU_COPY_ALIGN`, `align_up_*`) and color packing (`pack_rgba`, `unpack_rgba_f32`; `caps: []`) | None |
 | `packages/rhi/webgpu` | `plasma.rhi.webgpu` | Pure `@repr(C)` WebGPU 2D/3D draw-list ABI (`DrawListHeader`, `SceneUniforms`, `Instance2D`, `DRAW_LIST_*`, `INSTANCE_KIND_*`, `DrawList3DHeader`, `SceneUniforms3D`, `Instance3D`, `DRAW_LIST_3D_*`, `MESH_KIND_*`; `caps: []`, zero FFI) | `plasma.rhi` |

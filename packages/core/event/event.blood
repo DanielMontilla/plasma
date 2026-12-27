@@ -1,0 +1,175 @@
+namespace plasma.event
+
+/// Explicit per-reader cursor tracking the next unread sequence number in an `EventQueue<T>`.
+///
+/// Multiple independent systems can each hold their own `EventCursor` and read the same
+/// `EventQueue<T>` without consuming events from other readers.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct EventCursor {
+    pub next_seq: u64
+}
+
+/// Constructs a new `EventCursor` positioned at sequence `0`.
+pub fn EventCursor.new() -> EventCursor needs {} {
+    EventCursor { next_seq: 0u64 }
+}
+
+/// Resets `cursor` to sequence `0` so the next `read` starts from the oldest buffered event.
+pub fn EventCursor.reset(mut cursor: EventCursor) needs {} {
+    cursor.next_seq = 0u64
+}
+
+/// Double-buffered, strongly typed FIFO event queue modeled after Bevy's `Events<T>` with
+/// zero type erasure and explicit per-reader `EventCursor` tracking.
+///
+/// - Producers append events with `send`.
+/// - Consumers read unread events in FIFO order with `read(mut cursor) { ev => ... }`.
+/// - Call `swap()` once per tick (e.g., in `Phase.Flush`) to retire events from two ticks ago
+///   while retaining events from the previous tick so readers across phases never miss them.
+@derive(Eq, Hash)
+pub struct EventQueue<T> {
+    priv prev: Vec<T>
+    priv curr: Vec<T>
+    priv prev_start_seq: u64
+    priv curr_start_seq: u64
+}
+
+/// Creates an empty `EventQueue<T>`.
+pub fn EventQueue.new<T>() -> EventQueue<T> needs {}
+    ensures { q => q.prev.len() == 0 && q.curr.len() == 0 }
+{
+    EventQueue<T> {
+        prev: [],
+        curr: [],
+        prev_start_seq: 0u64,
+        curr_start_seq: 0u64,
+    }
+}
+
+/// Creates an empty `EventQueue<T>` with pre-allocated capacity in each backing buffer.
+pub fn EventQueue.with_capacity<T>(capacity: u64) -> EventQueue<T> needs {}
+    ensures { q => q.prev.len() == 0 && q.curr.len() == 0 }
+{
+    EventQueue<T> {
+        prev: Vec.with_capacity(capacity),
+        curr: Vec.with_capacity(capacity),
+        prev_start_seq: 0u64,
+        curr_start_seq: 0u64,
+    }
+}
+
+/// Appends `event` to the current tick's buffer and returns its monotonic sequence number.
+pub fn EventQueue.send<T>(mut queue: EventQueue<T>, move event: T) -> u64 needs {}
+    ensures { _ => queue.curr.len() > 0 }
+{
+    let seq: u64 = queue.curr_start_seq + queue.curr.len()
+    queue.curr.push(move event)
+    seq
+}
+
+/// Total number of events currently retained across both double buffers (`prev` + `curr`).
+pub fn EventQueue.len<T>(queue: EventQueue<T>) -> u64 needs {} {
+    queue.prev.len() + queue.curr.len()
+}
+
+/// Number of events sent since the last `swap()`.
+pub fn EventQueue.current_len<T>(queue: EventQueue<T>) -> u64 needs {} {
+    queue.curr.len()
+}
+
+/// Returns `true` when no events are retained in either buffer.
+pub fn EventQueue.is_empty<T>(queue: EventQueue<T>) -> bool needs {} {
+    queue.prev.is_empty() && queue.curr.is_empty()
+}
+
+/// Returns the total number of events ever sent to `queue` (the next sequence number to be assigned).
+pub fn EventQueue.total_sent<T>(queue: EventQueue<T>) -> u64 needs {} {
+    queue.curr_start_seq + queue.curr.len()
+}
+
+/// Returns the number of buffered events unread by `cursor`.
+pub fn EventQueue.unread_count<T>(queue: EventQueue<T>, cursor: EventCursor) -> u64 needs {} {
+    let end_seq: u64 = queue.curr_start_seq + queue.curr.len()
+    let start_seq: u64 = if cursor.next_seq < queue.prev_start_seq {
+        queue.prev_start_seq
+    } else {
+        cursor.next_seq
+    }
+    if start_seq >= end_seq {
+        0u64
+    } else {
+        end_seq - start_seq
+    }
+}
+
+/// Returns `true` if `queue` has at least one unread event for `cursor`.
+pub fn EventQueue.has_unread<T>(queue: EventQueue<T>, cursor: EventCursor) -> bool needs {} {
+    queue.unread_count(cursor) > 0u64
+}
+
+/// Advances `cursor` past all currently buffered events without visiting them.
+pub fn EventQueue.skip_unread<T>(queue: EventQueue<T>, mut cursor: EventCursor) needs {} {
+    let end_seq: u64 = queue.curr_start_seq + queue.curr.len()
+    if cursor.next_seq < end_seq {
+        cursor.next_seq = end_seq
+    }
+}
+
+/// Rotates buffers at a tick boundary: discards `prev` (retaining its allocation), moves `curr`
+/// into `prev`, and starts a fresh empty `curr` buffer.
+pub fn EventQueue.swap<T: Storable>(mut queue: EventQueue<T>) needs {}
+    ensures { _ => queue.curr.len() == 0 }
+{
+    queue.prev.clear()
+    let recycled: Vec<T> = std.mem.replace(mut queue.prev, [])
+    let promoted: Vec<T> = std.mem.replace(mut queue.curr, move recycled)
+    queue.prev = move promoted
+    queue.prev_start_seq = queue.curr_start_seq
+    queue.curr_start_seq = queue.prev_start_seq + queue.prev.len()
+}
+
+/// Discards all buffered events from both buffers while preserving monotonic sequence numbers.
+pub fn EventQueue.clear<T>(mut queue: EventQueue<T>) needs {}
+    ensures { _ => queue.prev.len() == 0 && queue.curr.len() == 0 }
+{
+    let end_seq: u64 = queue.curr_start_seq + queue.curr.len()
+    queue.prev.clear()
+    queue.curr.clear()
+    queue.prev_start_seq = end_seq
+    queue.curr_start_seq = end_seq
+}
+
+/// Visits all unread events for `cursor` in strict FIFO order across `prev` then `curr`,
+/// advancing `cursor.next_seq` for each event visited. Returns the number of events read.
+pub fn EventQueue.read<T>(
+    queue: EventQueue<T>,
+    mut cursor: EventCursor,
+    visitor: (T) -> () fails E,
+) -> u64 fails E {
+    let count: u64 = 0u64
+    if cursor.next_seq < queue.prev_start_seq {
+        cursor.next_seq = queue.prev_start_seq
+    }
+
+    let prev_end: u64 = queue.prev_start_seq + queue.prev.len()
+    if cursor.next_seq < prev_end {
+        let start_idx: u64 = cursor.next_seq - queue.prev_start_seq
+        for i in start_idx..queue.prev.len() {
+            visitor(queue.prev[i])?
+            cursor.next_seq += 1u64
+            count += 1u64
+        }
+    }
+
+    let curr_end: u64 = queue.curr_start_seq + queue.curr.len()
+    if cursor.next_seq < curr_end {
+        let start_idx: u64 = cursor.next_seq - queue.curr_start_seq
+        for i in start_idx..queue.curr.len() {
+            visitor(queue.curr[i])?
+            cursor.next_seq += 1u64
+            count += 1u64
+        }
+    }
+
+    count
+}

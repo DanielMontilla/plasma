@@ -3,10 +3,12 @@ namespace plasma.render.tui
 // --- Explicit Input Event Translation (`needs {}`) ---
 
 /// Game-agnostic input events decoded from Blood's `tui`/`terminal`:
-/// keyboard/mouse/focus events (`Kbm`) and terminal viewport resizes (`Resize`).
+/// keyboard, mouse, focus events, and terminal viewport resizes.
 @derive(Copy, Eq, Hash, Show)
 pub enum InputEvent {
-    Kbm(plasma.input.KbmEvent)
+    Keyboard(plasma.input.KeyboardEvent)
+    Mouse(plasma.input.MouseEvent)
+    Focus(plasma.input.FocusEvent)
     Resize { cols: u16, rows: u16 }
 }
 
@@ -58,7 +60,11 @@ pub fn translate_terminal_event(ev: terminal.Event) -> Option<InputEvent> needs 
             let effective_code: u32 = normalize_kitty_keypad(raw_code)
 
             if code == 3 || (mapped_mods.ctrl && (effective_code == 'c' || effective_code == 'C')) {
-                return .Some(.Kbm(.Key { key: .CtrlC, phase, mods: mapped_mods }))
+                return .Some(.Keyboard(plasma.input.KeyboardEvent {
+                    key: .CtrlC,
+                    phase,
+                    mods: mapped_mods,
+                }))
             }
             let mapped_key: Option<plasma.input.KeyCode> = if effective_code == terminal.KEY_UP {
                 .Some(.ArrowUp)
@@ -101,7 +107,7 @@ pub fn translate_terminal_event(ev: terminal.Event) -> Option<InputEvent> needs 
                 .None
             }
             if mapped_key is .Some(k) {
-                .Some(.Kbm(.Key { key: k, phase, mods: mapped_mods }))
+                .Some(.Keyboard(plasma.input.KeyboardEvent { key: k, phase, mods: mapped_mods }))
             } else {
                 .None
             }
@@ -125,7 +131,7 @@ pub fn translate_terminal_event(ev: terminal.Event) -> Option<InputEvent> needs 
             } else {
                 .Move
             }
-            .Some(.Kbm(.Mouse {
+            .Some(.Mouse(plasma.input.MouseEvent {
                 kind: mapped_kind,
                 x: col.to_i32(),
                 y: row.to_i32(),
@@ -133,7 +139,7 @@ pub fn translate_terminal_event(ev: terminal.Event) -> Option<InputEvent> needs 
             }))
         },
         terminal.Event.Focus { gained } => {
-            .Some(.Kbm(if gained { .FocusGained } else { .FocusLost }))
+            .Some(.Focus(if gained { .Gained } else { .Lost }))
         },
         terminal.Event.Resize { cols, rows, .. } => {
             let clamped_cols: u16 = if cols > 65535 { 65535u16 } else { cols.to_u16() }

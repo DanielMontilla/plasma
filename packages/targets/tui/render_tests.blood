@@ -7,13 +7,13 @@ test "translate_terminal_event converts key phases, Kitty releases, focus, mouse
         code: terminal.KEY_LEFT,
         mods: 0,
         kind: terminal.KEY_PRESS,
-    }) == .Some(.Kbm(.Key { key: .ArrowLeft, phase: .Press, mods: no_mods }))
+    }) == .Some(.Keyboard(plasma.input.KeyboardEvent { key: .ArrowLeft, phase: .Press, mods: no_mods }))
 
     assert translate_terminal_event(terminal.Event.Key {
         code: terminal.KEY_RIGHT,
         mods: 0,
         kind: terminal.KEY_REPEAT,
-    }) == .Some(.Kbm(.Key { key: .ArrowRight, phase: .Repeat, mods: no_mods }))
+    }) == .Some(.Keyboard(plasma.input.KeyboardEvent { key: .ArrowRight, phase: .Repeat, mods: no_mods }))
 
     // Kitty key-release with `code == 0` and unshifted `key == 'd'` preserves Release phase.
     assert translate_terminal_event(terminal.Event.Key {
@@ -21,7 +21,11 @@ test "translate_terminal_event converts key phases, Kitty releases, focus, mouse
         mods: 0,
         kind: terminal.KEY_RELEASE,
         key: 'd',
-    }) == .Some(.Kbm(.Key { key: .Char(std.text.Char('d')), phase: .Release, mods: no_mods }))
+    }) == .Some(.Keyboard(plasma.input.KeyboardEvent {
+        key: .Char(std.text.Char('d')),
+        phase: .Release,
+        mods: no_mods,
+    }))
 
     // Uppercase Shift+A normalizes to lowercase `'a'` so press and release match.
     assert translate_terminal_event(terminal.Event.Key {
@@ -29,7 +33,7 @@ test "translate_terminal_event converts key phases, Kitty releases, focus, mouse
         mods: terminal.MOD_SHIFT,
         kind: terminal.KEY_PRESS,
         key: 'a',
-    }) == .Some(.Kbm(.Key {
+    }) == .Some(.Keyboard(plasma.input.KeyboardEvent {
         key: .Char(std.text.Char('a')),
         phase: .Press,
         mods: plasma.input.Modifiers { shift: true, ctrl: false, alt: false, super_key: false },
@@ -39,26 +43,26 @@ test "translate_terminal_event converts key phases, Kitty releases, focus, mouse
         code: ' ',
         mods: 0,
         kind: terminal.KEY_PRESS,
-    }) == .Some(.Kbm(.Key { key: .Space, phase: .Press, mods: no_mods }))
+    }) == .Some(.Keyboard(plasma.input.KeyboardEvent { key: .Space, phase: .Press, mods: no_mods }))
 
     assert translate_terminal_event(terminal.Event.Key {
         code: terminal.KEY_ESCAPE,
         mods: 0,
         kind: terminal.KEY_PRESS,
-    }) == .Some(.Kbm(.Key { key: .Escape, phase: .Press, mods: no_mods }))
+    }) == .Some(.Keyboard(plasma.input.KeyboardEvent { key: .Escape, phase: .Press, mods: no_mods }))
 
     assert translate_terminal_event(terminal.Event.Key {
         code: 'c',
         mods: terminal.MOD_CTRL,
         kind: terminal.KEY_PRESS,
-    }) == .Some(.Kbm(.Key {
+    }) == .Some(.Keyboard(plasma.input.KeyboardEvent {
         key: .CtrlC,
         phase: .Press,
         mods: plasma.input.Modifiers { shift: false, ctrl: true, alt: false, super_key: false },
     }))
 
-    assert translate_terminal_event(terminal.Event.Focus { gained: false }) == .Some(.Kbm(.FocusLost))
-    assert translate_terminal_event(terminal.Event.Focus { gained: true }) == .Some(.Kbm(.FocusGained))
+    assert translate_terminal_event(terminal.Event.Focus { gained: false }) == .Some(.Focus(.Lost))
+    assert translate_terminal_event(terminal.Event.Focus { gained: true }) == .Some(.Focus(.Gained))
 
     assert translate_terminal_event(terminal.Event.Mouse {
         kind: terminal.MOUSE_PRESS,
@@ -66,7 +70,7 @@ test "translate_terminal_event converts key phases, Kitty releases, focus, mouse
         col: 12,
         row: 5,
         mods: 0,
-    }) == .Some(.Kbm(.Mouse { kind: .Press(.Left), x: 12, y: 5, mods: no_mods }))
+    }) == .Some(.Mouse(plasma.input.MouseEvent { kind: .Press(.Left), x: 12, y: 5, mods: no_mods }))
 
     assert translate_terminal_event(terminal.Event.Resize {
         cols: 80,
@@ -79,9 +83,9 @@ test "translate_terminal_event converts key phases, Kitty releases, focus, mouse
     assert translate_terminal_event(terminal.Event.DeviceAttrs) == .None
 }
 
-test "end-to-end Kitty byte stream decoding into KbmState releases all keys cleanly" {
+test "end-to-end Kitty byte stream decoding into KeyboardState releases all keys cleanly" {
     let app: tui.TestApp<u8> = tui.TestApp.new<u8>(40, 10)
-    let kbm: plasma.input.KbmState = plasma.input.KbmState.new(true)
+    let keyboard: plasma.input.KeyboardState = plasma.input.KeyboardState.new(true)
 
     // Press Right, repeat Right, press Up, release Up, release Right, then late repeat Right.
     let raw: Vec<terminal.Event> = app.feed_bytes(
@@ -89,24 +93,24 @@ test "end-to-end Kitty byte stream decoding into KbmState releases all keys clea
     )
     assert raw.len() == 6
     for i in 0..raw.len() {
-        if translate_terminal_event(raw[i]) is .Some(.Kbm(ev)) {
-            kbm.ingest(ev)
+        if translate_terminal_event(raw[i]) is .Some(.Keyboard(ev)) {
+            keyboard.ingest(ev)
         }
     }
-    assert !kbm.is_key_held(.ArrowRight)
-    assert !kbm.is_key_held(.ArrowUp)
+    assert !keyboard.is_held(.ArrowRight)
+    assert !keyboard.is_held(.ArrowUp)
 
     // Same for Kitty CSI u keys: press d, press w, release d, release w.
-    kbm.clear_edges()
+    keyboard.clear_edges()
     let raw_u: Vec<terminal.Event> = app.feed_bytes(
         b"\x1b[100;;100u\x1b[119;;119u\x1b[100;1:3u\x1b[119;1:3u",
     )
     assert raw_u.len() == 4
     for i in 0..raw_u.len() {
-        if translate_terminal_event(raw_u[i]) is .Some(.Kbm(ev)) {
-            kbm.ingest(ev)
+        if translate_terminal_event(raw_u[i]) is .Some(.Keyboard(ev)) {
+            keyboard.ingest(ev)
         }
     }
-    assert !kbm.is_key_held(.Char(std.text.Char('d')))
-    assert !kbm.is_key_held(.Char(std.text.Char('w')))
+    assert !keyboard.is_held(.Char(std.text.Char('d')))
+    assert !keyboard.is_held(.Char(std.text.Char('w')))
 }

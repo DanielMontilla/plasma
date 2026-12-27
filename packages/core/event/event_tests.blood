@@ -1,0 +1,120 @@
+namespace plasma.event
+
+@derive(Copy, Eq, Show)
+priv struct PingEvent {
+    id: u32
+    value: i32
+}
+
+@derive(Copy, Eq, Show)
+priv enum ReadErr {
+    StopEarly
+}
+
+test "EventQueue supports multiple independent cursors in FIFO order" {
+    let q: EventQueue<PingEvent> = EventQueue.with_capacity(8)
+    let c1: EventCursor = EventCursor.new()
+    let c2: EventCursor = EventCursor.new()
+
+    assert q.is_empty()
+    assert !q.has_unread(c1)
+    assert q.send(PingEvent { id: 1u32, value: 10 }) == 0u64
+    assert q.send(PingEvent { id: 2u32, value: 20 }) == 1u64
+    assert q.len() == 2u64
+    assert q.unread_count(c1) == 2u64
+    assert q.unread_count(c2) == 2u64
+
+    let sum1: i32 = 0
+    let read1: u64 = q.read(mut c1) { ev =>
+        sum1 += ev.value
+    }
+    assert read1 == 2u64
+    assert sum1 == 30
+    assert !q.has_unread(c1)
+    assert q.unread_count(c2) == 2u64
+
+    // Sending another event is seen by c1 (only the new one) and c2 (all three).
+    assert q.send(PingEvent { id: 3u32, value: 30 }) == 2u64
+    assert q.unread_count(c1) == 1u64
+    assert q.unread_count(c2) == 3u64
+
+    let seen1: Vec<u32> = []
+    let _ = q.read(mut c1) { ev => seen1.push(ev.id) }
+    assert seen1 == [3u32]
+
+    let seen2: Vec<u32> = []
+    let _ = q.read(mut c2) { ev => seen2.push(ev.id) }
+    assert seen2 == [1u32, 2u32, 3u32]
+}
+
+test "EventQueue double-buffering retains events across one swap and retires after two swaps" {
+    let q: EventQueue<u32> = EventQueue.new()
+    let early: EventCursor = EventCursor.new()
+    let late: EventCursor = EventCursor.new()
+
+    // Tick 1: send 10, 20.
+    let _ = q.send(10u32)
+    let _ = q.send(20u32)
+    let got_early: Vec<u32> = []
+    assert q.read(mut early) { v => got_early.push(v) } == 2u64
+    assert got_early == [10u32, 20u32]
+
+    // End of Tick 1: swap -> [10, 20] move to prev, curr is empty.
+    q.swap()
+    assert q.current_len() == 0u64
+    assert q.len() == 2u64
+    assert !q.has_unread(early)
+    assert q.unread_count(late) == 2u64
+
+    // Tick 2: send 30 -> late reader sees 10, 20 (from prev) and 30 (from curr).
+    let _ = q.send(30u32)
+    let got_late: Vec<u32> = []
+    assert q.read(mut late) { v => got_late.push(v) } == 3u64
+    assert got_late == [10u32, 20u32, 30u32]
+
+    // End of Tick 2: swap -> [10, 20] retired, [30] moves to prev.
+    q.swap()
+    assert q.len() == 1u64
+
+    // End of Tick 3: swap -> [30] retired, queue is empty.
+    q.swap()
+    assert q.is_empty()
+    assert q.total_sent() == 3u64
+
+    // A lagging cursor that never read before retirement skips cleanly to new events.
+    let lagging: EventCursor = EventCursor.new()
+    assert !q.has_unread(lagging)
+    let _ = q.send(40u32)
+    let got_lagging: Vec<u32> = []
+    assert q.read(mut lagging) { v => got_lagging.push(v) } == 1u64
+    assert got_lagging == [40u32]
+}
+
+test "EventQueue skip_unread, clear, and fallible visitor preserve cursor integrity" {
+    let q: EventQueue<u32> = EventQueue.new()
+    let c: EventCursor = EventCursor.new()
+
+    let _ = q.send(1u32)
+    let _ = q.send(2u32)
+    q.skip_unread(mut c)
+    assert !q.has_unread(c)
+
+    let _ = q.send(3u32)
+    let _ = q.send(4u32)
+
+    let seen: Vec<u32> = []
+    let res: Result<u64, ReadErr> = try q.read(mut c) { v =>
+        if v == 4u32 {
+            fail ReadErr.StopEarly
+        }
+        seen.push(v)
+    }
+    assert res == .Err(.StopEarly)
+    assert seen == [3u32]
+    // Cursor advanced past 3u32, so 4u32 remains unread.
+    assert q.unread_count(c) == 1u64
+
+    q.clear()
+    assert q.is_empty()
+    assert !q.has_unread(c)
+}

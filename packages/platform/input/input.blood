@@ -92,13 +92,28 @@ pub enum MouseEventKind {
     Leave
 }
 
-/// Backend-agnostic keyboard, mouse, and focus event consumed by `KbmState`.
+/// Backend-agnostic keyboard event consumed by `KeyboardState` or `EventQueue<KeyboardEvent>`.
 @derive(Copy, Eq, Hash, Show)
-pub enum KbmEvent {
-    Key { key: KeyCode, phase: KeyPhase, mods: Modifiers }
-    Mouse { kind: MouseEventKind, x: i32, y: i32, mods: Modifiers }
-    FocusGained
-    FocusLost
+pub struct KeyboardEvent {
+    pub key: KeyCode
+    pub phase: KeyPhase
+    pub mods: Modifiers
+}
+
+/// Backend-agnostic mouse event consumed by `MouseState` or `EventQueue<MouseEvent>`.
+@derive(Copy, Eq, Hash, Show)
+pub struct MouseEvent {
+    pub kind: MouseEventKind
+    pub x: i32
+    pub y: i32
+    pub mods: Modifiers
+}
+
+/// Backend-agnostic window or terminal focus transition event.
+@derive(Copy, Eq, Hash, Show)
+pub enum FocusEvent {
+    Gained
+    Lost
 }
 
 // --- Retained Keyboard & Mouse State (`needs {}`) ---
@@ -163,44 +178,30 @@ priv fn remove_button(mut list: Vec<MouseButton>, target: MouseButton) needs {} 
     }
 }
 
-/// Retained per-tick keyboard and mouse input state following the standard ECS `ButtonInput` model.
+/// Retained per-tick keyboard input state following the standard ECS `ButtonInput` model.
 ///
-/// - `is_key_held` persists across fixed ticks from `Press` until `Release` (or `FocusLost`) when
+/// - `is_held` persists across fixed ticks from `Press` until `Release` (or `FocusLost`) when
 ///   the backend reports key releases (`supports_key_release == true`).
-/// - `key_just_pressed`, `key_just_released`, and `key_repeated` reflect transitions observed in
+/// - `just_pressed`, `just_released`, and `repeated` reflect transitions observed in
 ///   the current tick and clear on `clear_edges()` at the end of each tick.
 @derive(Eq)
-pub struct KbmState {
+pub struct KeyboardState {
     priv keys_held: Vec<KeyCode>
     priv keys_just_pressed: Vec<KeyCode>
     priv keys_just_released: Vec<KeyCode>
     priv keys_repeated: Vec<KeyCode>
-    priv buttons_held: Vec<MouseButton>
-    priv buttons_just_pressed: Vec<MouseButton>
-    priv buttons_just_released: Vec<MouseButton>
-    pub mouse_x: i32
-    pub mouse_y: i32
-    pub scroll_dx: i32
-    pub scroll_dy: i32
     pub focused: bool
     pub supports_key_release: bool
 }
 
-/// Constructs an empty `KbmState`. Pass `supports_key_release: true` when the host reports real
-/// key-release events (e.g., Kitty keyboard protocol or native desktop windowing).
-pub fn KbmState.new(supports_key_release: bool) -> KbmState needs {} {
-    KbmState {
+/// Constructs an empty `KeyboardState`. Pass `supports_key_release: true` when the host reports
+/// real key-release events (e.g., Kitty keyboard protocol, browser DOM, or native windowing).
+pub fn KeyboardState.new(supports_key_release: bool) -> KeyboardState needs {} {
+    KeyboardState {
         keys_held: Vec.with_capacity(16),
         keys_just_pressed: Vec.with_capacity(16),
         keys_just_released: Vec.with_capacity(16),
         keys_repeated: Vec.with_capacity(16),
-        buttons_held: Vec.with_capacity(8),
-        buttons_just_pressed: Vec.with_capacity(8),
-        buttons_just_released: Vec.with_capacity(8),
-        mouse_x: 0,
-        mouse_y: 0,
-        scroll_dx: 0,
-        scroll_dy: 0,
         focused: true,
         supports_key_release,
     }
@@ -208,7 +209,7 @@ pub fn KbmState.new(supports_key_release: bool) -> KbmState needs {} {
 
 /// Updates whether the host backend reports real key-release events.
 /// Turning it off clears `keys_held` so no key can stay permanently stuck.
-pub fn KbmState.set_supports_key_release(mut state: KbmState, supported: bool) needs {} {
+pub fn KeyboardState.set_supports_key_release(mut state: KeyboardState, supported: bool) needs {} {
     if state.supports_key_release != supported {
         state.supports_key_release = supported
         if !supported {
@@ -217,123 +218,93 @@ pub fn KbmState.set_supports_key_release(mut state: KbmState, supported: bool) n
     }
 }
 
-/// Clears all held keys and mouse buttons (called automatically on `FocusLost`).
-pub fn KbmState.release_all(mut state: KbmState) needs {} {
+/// Clears all held keys (called automatically on `FocusLost`).
+pub fn KeyboardState.release_all(mut state: KeyboardState) needs {} {
     for i in 0..state.keys_held.len() {
         push_unique_key(mut state.keys_just_released, state.keys_held[i])
     }
     state.keys_held.clear()
-    for i in 0..state.buttons_held.len() {
-        push_unique_button(mut state.buttons_just_released, state.buttons_held[i])
-    }
-    state.buttons_held.clear()
 }
 
-/// Clears per-tick edge sets (`just_pressed`, `just_released`, `repeated`, scroll deltas) while
-/// preserving currently held keys and mouse buttons. Call once per fixed simulation tick.
-pub fn KbmState.clear_edges(mut state: KbmState) needs {} {
+/// Clears per-tick edge sets (`just_pressed`, `just_released`, `repeated`) while preserving
+/// currently held keys. Call once per fixed simulation tick.
+pub fn KeyboardState.clear_edges(mut state: KeyboardState) needs {} {
     state.keys_just_pressed.clear()
     state.keys_just_released.clear()
     state.keys_repeated.clear()
-    state.buttons_just_pressed.clear()
-    state.buttons_just_released.clear()
-    state.scroll_dx = 0
-    state.scroll_dy = 0
 }
 
-/// Applies a single `KbmEvent` to `state`.
-pub fn KbmState.ingest(mut state: KbmState, event: KbmEvent) needs {} {
+/// Applies a `KeyboardEvent` to `state`.
+pub fn KeyboardState.ingest(mut state: KeyboardState, event: KeyboardEvent) needs {} {
+    match event.phase {
+        .Press => {
+            if state.supports_key_release {
+                if !contains_key(state.keys_held, event.key) {
+                    state.keys_held.push(event.key)
+                    push_unique_key(mut state.keys_just_pressed, event.key)
+                }
+            } else {
+                push_unique_key(mut state.keys_just_pressed, event.key)
+            }
+        },
+        .Repeat => {
+            // Never re-insert into `keys_held` on `Repeat`: a late/in-flight repeat
+            // arriving after `Release` would otherwise permanently stick the key down.
+            push_unique_key(mut state.keys_repeated, event.key)
+        },
+        .Release => {
+            // Observing any real Release event proves the backend supports key releases.
+            state.supports_key_release = true
+            if contains_key(state.keys_held, event.key) {
+                remove_key(mut state.keys_held, event.key)
+                push_unique_key(mut state.keys_just_released, event.key)
+            }
+        },
+    }
+}
+
+/// Applies a slice of `KeyboardEvent` values to `state` in FIFO order.
+pub fn KeyboardState.ingest_all(mut state: KeyboardState, events: [KeyboardEvent]) needs {} {
+    for i in 0..events.len() {
+        state.ingest(events[i])
+    }
+}
+
+/// Applies a `FocusEvent` to `state`, releasing all held keys on `.Lost`.
+pub fn KeyboardState.ingest_focus(mut state: KeyboardState, event: FocusEvent) needs {} {
     match event {
-        .Key { key, phase, .. } => {
-            match phase {
-                .Press => {
-                    if state.supports_key_release {
-                        if !contains_key(state.keys_held, key) {
-                            state.keys_held.push(key)
-                            push_unique_key(mut state.keys_just_pressed, key)
-                        }
-                    } else {
-                        push_unique_key(mut state.keys_just_pressed, key)
-                    }
-                },
-                .Repeat => {
-                    // Never re-insert into `keys_held` on `Repeat`: a late/in-flight repeat
-                    // arriving after `Release` would otherwise permanently stick the key down.
-                    push_unique_key(mut state.keys_repeated, key)
-                },
-                .Release => {
-                    // Observing any real Release event proves the backend supports key releases.
-                    state.supports_key_release = true
-                    if contains_key(state.keys_held, key) {
-                        remove_key(mut state.keys_held, key)
-                        push_unique_key(mut state.keys_just_released, key)
-                    }
-                },
-            }
-        },
-        .Mouse { kind, x, y, .. } => {
-            state.mouse_x = x
-            state.mouse_y = y
-            match kind {
-                .Press(btn) => {
-                    if !contains_button(state.buttons_held, btn) {
-                        state.buttons_held.push(btn)
-                        push_unique_button(mut state.buttons_just_pressed, btn)
-                    }
-                },
-                .Release(btn) => {
-                    if contains_button(state.buttons_held, btn) {
-                        remove_button(mut state.buttons_held, btn)
-                        push_unique_button(mut state.buttons_just_released, btn)
-                    }
-                },
-                .Move => {},
-                .ScrollUp => { state.scroll_dy -= 1 },
-                .ScrollDown => { state.scroll_dy += 1 },
-                .ScrollLeft => { state.scroll_dx -= 1 },
-                .ScrollRight => { state.scroll_dx += 1 },
-                .Leave => {},
-            }
-        },
-        .FocusGained => {
+        .Gained => {
             state.focused = true
         },
-        .FocusLost => {
+        .Lost => {
             state.focused = false
             state.release_all()
         },
     }
 }
 
-/// Applies a slice of `KbmEvent` values in FIFO order.
-pub fn KbmState.ingest_all(mut state: KbmState, events: [KbmEvent]) needs {} {
-    for i in 0..events.len() {
-        state.ingest(events[i])
-    }
-}
-
 /// Returns `true` if `key` is currently held down.
-pub fn KbmState.is_key_held(state: KbmState, key: KeyCode) -> bool needs {} {
+pub fn KeyboardState.is_held(state: KeyboardState, key: KeyCode) -> bool needs {} {
     contains_key(state.keys_held, key)
 }
 
 /// Returns `true` if `key` transitioned to pressed during the current tick.
-pub fn KbmState.key_just_pressed(state: KbmState, key: KeyCode) -> bool needs {} {
+pub fn KeyboardState.just_pressed(state: KeyboardState, key: KeyCode) -> bool needs {} {
     contains_key(state.keys_just_pressed, key)
 }
 
 /// Returns `true` if `key` transitioned to released during the current tick.
-pub fn KbmState.key_just_released(state: KbmState, key: KeyCode) -> bool needs {} {
+pub fn KeyboardState.just_released(state: KeyboardState, key: KeyCode) -> bool needs {} {
     contains_key(state.keys_just_released, key)
 }
 
 /// Returns `true` if the host sent a key-repeat event for `key` during the current tick.
-pub fn KbmState.key_repeated(state: KbmState, key: KeyCode) -> bool needs {} {
+pub fn KeyboardState.repeated(state: KeyboardState, key: KeyCode) -> bool needs {} {
     contains_key(state.keys_repeated, key)
 }
 
 /// Returns `true` if any key in `keys` is currently held down.
-pub fn KbmState.any_key_held(state: KbmState, keys: [KeyCode]) -> bool needs {} {
+pub fn KeyboardState.any_held(state: KeyboardState, keys: [KeyCode]) -> bool needs {} {
     for i in 0..keys.len() {
         if contains_key(state.keys_held, keys[i]) {
             return true
@@ -343,7 +314,7 @@ pub fn KbmState.any_key_held(state: KbmState, keys: [KeyCode]) -> bool needs {} 
 }
 
 /// Returns `true` if any key in `keys` was just pressed during the current tick.
-pub fn KbmState.any_key_just_pressed(state: KbmState, keys: [KeyCode]) -> bool needs {} {
+pub fn KeyboardState.any_just_pressed(state: KeyboardState, keys: [KeyCode]) -> bool needs {} {
     for i in 0..keys.len() {
         if contains_key(state.keys_just_pressed, keys[i]) {
             return true
@@ -353,7 +324,7 @@ pub fn KbmState.any_key_just_pressed(state: KbmState, keys: [KeyCode]) -> bool n
 }
 
 /// Returns `true` if any key in `keys` received a host repeat event during the current tick.
-pub fn KbmState.any_key_repeated(state: KbmState, keys: [KeyCode]) -> bool needs {} {
+pub fn KeyboardState.any_repeated(state: KeyboardState, keys: [KeyCode]) -> bool needs {} {
     for i in 0..keys.len() {
         if contains_key(state.keys_repeated, keys[i]) {
             return true
@@ -362,18 +333,108 @@ pub fn KbmState.any_key_repeated(state: KbmState, keys: [KeyCode]) -> bool needs
     false
 }
 
+/// Retained per-tick mouse input state tracking buttons, pointer coordinates, and scroll deltas.
+@derive(Eq)
+pub struct MouseState {
+    priv buttons_held: Vec<MouseButton>
+    priv buttons_just_pressed: Vec<MouseButton>
+    priv buttons_just_released: Vec<MouseButton>
+    pub x: i32
+    pub y: i32
+    pub scroll_dx: i32
+    pub scroll_dy: i32
+    pub focused: bool
+}
+
+/// Constructs an empty `MouseState`.
+pub fn MouseState.new() -> MouseState needs {} {
+    MouseState {
+        buttons_held: Vec.with_capacity(8),
+        buttons_just_pressed: Vec.with_capacity(8),
+        buttons_just_released: Vec.with_capacity(8),
+        x: 0,
+        y: 0,
+        scroll_dx: 0,
+        scroll_dy: 0,
+        focused: true,
+    }
+}
+
+/// Clears all held mouse buttons (called automatically on `FocusLost`).
+pub fn MouseState.release_all(mut state: MouseState) needs {} {
+    for i in 0..state.buttons_held.len() {
+        push_unique_button(mut state.buttons_just_released, state.buttons_held[i])
+    }
+    state.buttons_held.clear()
+}
+
+/// Clears per-tick button edge sets and scroll deltas while preserving held buttons and cursor position.
+/// Call once per fixed simulation tick.
+pub fn MouseState.clear_edges(mut state: MouseState) needs {} {
+    state.buttons_just_pressed.clear()
+    state.buttons_just_released.clear()
+    state.scroll_dx = 0
+    state.scroll_dy = 0
+}
+
+/// Applies a `MouseEvent` to `state`.
+pub fn MouseState.ingest(mut state: MouseState, event: MouseEvent) needs {} {
+    state.x = event.x
+    state.y = event.y
+    match event.kind {
+        .Press(btn) => {
+            if !contains_button(state.buttons_held, btn) {
+                state.buttons_held.push(btn)
+                push_unique_button(mut state.buttons_just_pressed, btn)
+            }
+        },
+        .Release(btn) => {
+            if contains_button(state.buttons_held, btn) {
+                remove_button(mut state.buttons_held, btn)
+                push_unique_button(mut state.buttons_just_released, btn)
+            }
+        },
+        .Move => {},
+        .ScrollUp => { state.scroll_dy -= 1 },
+        .ScrollDown => { state.scroll_dy += 1 },
+        .ScrollLeft => { state.scroll_dx -= 1 },
+        .ScrollRight => { state.scroll_dx += 1 },
+        .Leave => {},
+    }
+}
+
+/// Applies a slice of `MouseEvent` values to `state` in FIFO order.
+pub fn MouseState.ingest_all(mut state: MouseState, events: [MouseEvent]) needs {} {
+    for i in 0..events.len() {
+        state.ingest(events[i])
+    }
+}
+
+/// Applies a `FocusEvent` to `state`, releasing all held buttons on `.Lost`.
+pub fn MouseState.ingest_focus(mut state: MouseState, event: FocusEvent) needs {} {
+    match event {
+        .Gained => {
+            state.focused = true
+        },
+        .Lost => {
+            state.focused = false
+            state.release_all()
+        },
+    }
+}
+
 /// Returns `true` if mouse `button` is currently held down.
-pub fn KbmState.is_mouse_held(state: KbmState, button: MouseButton) -> bool needs {} {
+pub fn MouseState.is_held(state: MouseState, button: MouseButton) -> bool needs {} {
     contains_button(state.buttons_held, button)
 }
 
 /// Returns `true` if mouse `button` was just pressed during the current tick.
-pub fn KbmState.mouse_just_pressed(state: KbmState, button: MouseButton) -> bool needs {} {
+pub fn MouseState.just_pressed(state: MouseState, button: MouseButton) -> bool needs {} {
     contains_button(state.buttons_just_pressed, button)
 }
 
 /// Returns `true` if mouse `button` was just released during the current tick.
-pub fn KbmState.mouse_just_released(state: KbmState, button: MouseButton) -> bool needs {} {
+pub fn MouseState.just_released(state: MouseState, button: MouseButton) -> bool needs {} {
     contains_button(state.buttons_just_released, button)
 }
 
@@ -419,16 +480,16 @@ pub fn DirectionalDas.reset(mut das: DirectionalDas) needs {} {
 /// Advances `das` by one fixed simulation tick and returns `-1`, `0`, or `+1` for this tick.
 pub fn DirectionalDas.step(
     mut das: DirectionalDas,
-    kbm: KbmState,
+    keyboard: KeyboardState,
     neg_keys: [KeyCode],
     pos_keys: [KeyCode],
 ) -> i32 needs {} {
-    let neg_pressed: bool = kbm.any_key_just_pressed(neg_keys)
-    let pos_pressed: bool = kbm.any_key_just_pressed(pos_keys)
+    let neg_pressed: bool = keyboard.any_just_pressed(neg_keys)
+    let pos_pressed: bool = keyboard.any_just_pressed(pos_keys)
 
-    if !kbm.supports_key_release {
-        let neg_rep: bool = kbm.any_key_repeated(neg_keys)
-        let pos_rep: bool = kbm.any_key_repeated(pos_keys)
+    if !keyboard.supports_key_release {
+        let neg_rep: bool = keyboard.any_repeated(neg_keys)
+        let pos_rep: bool = keyboard.any_repeated(pos_keys)
         if pos_pressed && !neg_pressed {
             return 1
         }
@@ -444,8 +505,8 @@ pub fn DirectionalDas.step(
         return 0
     }
 
-    let neg_held: bool = kbm.any_key_held(neg_keys)
-    let pos_held: bool = kbm.any_key_held(pos_keys)
+    let neg_held: bool = keyboard.any_held(neg_keys)
+    let pos_held: bool = keyboard.any_held(pos_keys)
 
     // Rising edges take priority (last-pressed direction wins) and emit immediately.
     // If the key was also released within the same tick (`!pos_held`/`!neg_held`), emit the tap
@@ -564,13 +625,13 @@ pub fn HoldRepeat.reset(mut rep: HoldRepeat) needs {} {
 }
 
 /// Advances `rep` by one fixed tick and returns `true` when the action should trigger this tick.
-pub fn HoldRepeat.step(mut rep: HoldRepeat, kbm: KbmState, keys: [KeyCode]) -> bool needs {} {
-    let pressed: bool = kbm.any_key_just_pressed(keys)
-    if !kbm.supports_key_release {
-        return pressed || kbm.any_key_repeated(keys)
+pub fn HoldRepeat.step(mut rep: HoldRepeat, keyboard: KeyboardState, keys: [KeyCode]) -> bool needs {} {
+    let pressed: bool = keyboard.any_just_pressed(keys)
+    if !keyboard.supports_key_release {
+        return pressed || keyboard.any_repeated(keys)
     }
 
-    let held: bool = kbm.any_key_held(keys)
+    let held: bool = keyboard.any_held(keys)
     if pressed {
         if held {
             rep.holding = true

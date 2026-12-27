@@ -95,7 +95,7 @@ pub struct PongSession {
     pub match_state: MatchState
     pub tick_state: plasma.schedule.TickState
     pub accumulator: plasma.schedule.FixedStepAccumulator
-    pub kbm: plasma.input.KbmState
+    pub keyboard: plasma.input.KeyboardState
     pub surface: plasma.rhi.canvas2d.WebCanvasSurface
     priv trail: [TrailPoint; 6]
     priv started: bool
@@ -267,7 +267,7 @@ pub fn PongSession.new(seed: u64) -> PongSession needs {} {
         },
         tick_state: plasma.schedule.TickState.new(FIXED_DELTA_SECONDS),
         accumulator: plasma.schedule.FixedStepAccumulator.new(0u64, 4),
-        kbm: plasma.input.KbmState.new(true),
+        keyboard: plasma.input.KeyboardState.new(true),
         surface,
         trail: [TrailPoint { x: 0.0f32, y: 0.0f32, active: false }; 6],
         started: false,
@@ -281,7 +281,7 @@ pub fn PongSession.new(seed: u64) -> PongSession needs {} {
 /// Translates and ingests a numeric browser keyboard event into `PongSession`.
 pub fn PongSession.push_key(mut s: PongSession, key_code: u32, phase: u32, mods: u32) -> bool needs {} {
     if plasma.platform.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
-        s.kbm.ingest(ev)
+        s.keyboard.ingest(ev)
         s.dirty = true
         true
     } else {
@@ -291,7 +291,7 @@ pub fn PongSession.push_key(mut s: PongSession, key_code: u32, phase: u32, mods:
 
 /// Handles browser window focus transitions, releasing held keys on blur.
 pub fn PongSession.push_focus(mut s: PongSession, gained: bool) needs {} {
-    s.kbm.ingest(plasma.platform.web.translate_focus_event(gained))
+    s.keyboard.ingest_focus(plasma.platform.web.translate_focus_event(gained))
     if !gained {
         s.match_state.paused = true
         s.dirty = true
@@ -299,17 +299,17 @@ pub fn PongSession.push_focus(mut s: PongSession, gained: bool) needs {} {
 }
 
 priv fn step_input_phase(mut s: PongSession) needs {} {
-    if s.kbm.key_just_pressed(.Char(std.text.Char('1'))) {
+    if s.keyboard.just_pressed(.Char(std.text.Char('1'))) {
         s.match_state.two_player = false
     }
-    if s.kbm.key_just_pressed(.Char(std.text.Char('2'))) {
+    if s.keyboard.just_pressed(.Char(std.text.Char('2'))) {
         s.match_state.two_player = true
     }
-    if s.kbm.key_just_pressed(.Char(std.text.Char('r'))) {
+    if s.keyboard.just_pressed(.Char(std.text.Char('r'))) {
         reset_match(mut s)
         return
     }
-    if s.kbm.key_just_pressed(.Space) {
+    if s.keyboard.just_pressed(.Space) {
         if s.match_state.game_over {
             reset_match(mut s)
         } else {
@@ -327,10 +327,10 @@ priv fn step_physics_phase(mut s: PongSession) needs {} {
     let max_y: f32 = COURT_HEIGHT - COURT_MARGIN - PADDLE_HEIGHT - 6.0f32
 
     // Left paddle control: W/S always; ArrowUp/ArrowDown also drive left paddle in 1P mode.
-    let left_up: bool = s.kbm.is_key_held(.Char(std.text.Char('w')))
-        || (!s.match_state.two_player && s.kbm.is_key_held(.ArrowUp))
-    let left_down: bool = s.kbm.is_key_held(.Char(std.text.Char('s')))
-        || (!s.match_state.two_player && s.kbm.is_key_held(.ArrowDown))
+    let left_up: bool = s.keyboard.is_held(.Char(std.text.Char('w')))
+        || (!s.match_state.two_player && s.keyboard.is_held(.ArrowUp))
+    let left_down: bool = s.keyboard.is_held(.Char(std.text.Char('s')))
+        || (!s.match_state.two_player && s.keyboard.is_held(.ArrowDown))
 
     if s.transforms.get_view(s.left_paddle) is .Some(lp) {
         let ny: f32 = lp.y
@@ -346,8 +346,8 @@ priv fn step_physics_phase(mut s: PongSession) needs {} {
     if s.transforms.get_view(s.right_paddle) is .Some(rp) {
         let ny: f32 = rp.y
         if s.match_state.two_player {
-            let right_up: bool = s.kbm.is_key_held(.ArrowUp)
-            let right_down: bool = s.kbm.is_key_held(.ArrowDown)
+            let right_up: bool = s.keyboard.is_held(.ArrowUp)
+            let right_down: bool = s.keyboard.is_held(.ArrowDown)
             if right_up && !right_down {
                 ny -= PADDLE_SPEED * FIXED_DT
             } else if right_down && !right_up {
@@ -588,7 +588,7 @@ pub fn PongSession.step(mut s: PongSession, now_ns: u64) -> bool needs {} {
         match phase {
             .Input => {
                 step_input_phase(mut s)
-                s.kbm.clear_edges()
+                s.keyboard.clear_edges()
             },
             .Update => {
                 step_physics_phase(mut s)

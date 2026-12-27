@@ -78,17 +78,17 @@ priv fn translate_mouse_button(button: u32) -> plasma.input.MouseButton needs {}
     }
 }
 
-/// Translates numeric browser keyboard input `(key_code, phase, mods)` into `plasma.input.KbmEvent`.
+/// Translates numeric browser keyboard input `(key_code, phase, mods)` into `plasma.input.KeyboardEvent`.
 /// Accepts special key constants (`KEY_*`), ASCII control codes (`0x08`, `0x09`, `0x0D`, `0x1B`, `0x7F`),
 /// and printable Unicode scalar values (`>= 0x20`). Returns `.None` for unknown codes or phases.
-pub fn translate_key_event(key_code: u32, phase: u32, mods: u32) -> Option<plasma.input.KbmEvent> needs {} {
+pub fn translate_key_event(key_code: u32, phase: u32, mods: u32) -> Option<plasma.input.KeyboardEvent> needs {} {
     let .Some(mapped_phase) = translate_key_phase(phase) else {
         return .None
     }
     let mapped_mods: plasma.input.Modifiers = translate_modifiers(mods)
 
     if mapped_mods.ctrl && (key_code == 'c' || key_code == 'C') {
-        return .Some(.Key { key: .CtrlC, phase: mapped_phase, mods: mapped_mods })
+        return .Some(plasma.input.KeyboardEvent { key: .CtrlC, phase: mapped_phase, mods: mapped_mods })
     }
 
     let mapped_key: Option<plasma.input.KeyCode> = if key_code == KEY_ARROW_UP {
@@ -133,20 +133,20 @@ pub fn translate_key_event(key_code: u32, phase: u32, mods: u32) -> Option<plasm
     }
 
     if mapped_key is .Some(key) {
-        .Some(.Key { key, phase: mapped_phase, mods: mapped_mods })
+        .Some(plasma.input.KeyboardEvent { key, phase: mapped_phase, mods: mapped_mods })
     } else {
         .None
     }
 }
 
-/// Translates numeric browser pointer/wheel input `(kind, button, mouse_x, mouse_y, mods)` into `plasma.input.KbmEvent`.
+/// Translates numeric browser pointer/wheel input `(kind, button, mouse_x, mouse_y, mods)` into `plasma.input.MouseEvent`.
 pub fn translate_mouse_event(
     kind: u32,
     button: u32,
     mouse_x: i32,
     mouse_y: i32,
     mods: u32,
-) -> Option<plasma.input.KbmEvent> needs {} {
+) -> Option<plasma.input.MouseEvent> needs {} {
     let mapped_mods: plasma.input.Modifiers = translate_modifiers(mods)
     let mapped_kind: Option<plasma.input.MouseEventKind> = if kind == MOUSE_KIND_MOVE {
         .Some(.Move)
@@ -169,13 +169,13 @@ pub fn translate_mouse_event(
     }
 
     if mapped_kind is .Some(k) {
-        .Some(.Mouse { kind: k, x: mouse_x, y: mouse_y, mods: mapped_mods })
+        .Some(plasma.input.MouseEvent { kind: k, x: mouse_x, y: mouse_y, mods: mapped_mods })
     } else {
         .None
     }
 }
 
-/// Translates browser focus gain/loss into `plasma.input.KbmEvent`.
-pub fn translate_focus_event(gained: bool) -> plasma.input.KbmEvent needs {} {
-    if gained { .FocusGained } else { .FocusLost }
+/// Translates browser focus gain/loss into `plasma.input.FocusEvent`.
+pub fn translate_focus_event(gained: bool) -> plasma.input.FocusEvent needs {} {
+    if gained { .Gained } else { .Lost }
 }

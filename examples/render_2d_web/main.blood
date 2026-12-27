@@ -44,7 +44,12 @@ pub struct Render2DSession {
     pub draw_list: plasma.render_2d.DrawList2D
     pub tick_state: plasma.schedule.TickState
     pub accumulator: plasma.schedule.FixedStepAccumulator
-    pub kbm: plasma.input.KbmState
+    pub keyboard: plasma.input.KeyboardState
+    pub mouse: plasma.input.MouseState
+    pub keyboard_events: plasma.event.EventQueue<plasma.input.KeyboardEvent>
+    pub keyboard_cursor: plasma.event.EventCursor
+    pub mouse_events: plasma.event.EventQueue<plasma.input.MouseEvent>
+    pub mouse_cursor: plasma.event.EventCursor
     pub paused: bool
     pub sim_time_sec: f32
     pub spawn_counter: u32
@@ -361,7 +366,12 @@ pub fn Render2DSession.new(width_px: u32, height_px: u32, seed: u64) -> Render2D
         draw_list: plasma.render_2d.DrawList2D.with_capacity(128),
         tick_state: plasma.schedule.TickState.new(FIXED_DELTA_SECONDS),
         accumulator: plasma.schedule.FixedStepAccumulator.new(0u64, 4),
-        kbm: plasma.input.KbmState.new(true),
+        keyboard: plasma.input.KeyboardState.new(true),
+        mouse: plasma.input.MouseState.new(),
+        keyboard_events: plasma.event.EventQueue.with_capacity(32),
+        keyboard_cursor: plasma.event.EventCursor.new(),
+        mouse_events: plasma.event.EventQueue.with_capacity(32),
+        mouse_cursor: plasma.event.EventCursor.new(),
         paused: false,
         sim_time_sec: 0.0f32,
         spawn_counter: 0u32,
@@ -387,7 +397,8 @@ pub fn Render2DSession.resize(mut s: Render2DSession, width_px: u32, height_px: 
 /// Translates and ingests a numeric browser keyboard event into `Render2DSession`.
 pub fn Render2DSession.push_key(mut s: Render2DSession, key_code: u32, phase: u32, mods: u32) -> bool needs {} {
     if plasma.platform.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
-        s.kbm.ingest(ev)
+        s.keyboard.ingest(ev)
+        let _ = s.keyboard_events.send(ev)
         s.dirty = true
         true
     } else {
@@ -405,7 +416,8 @@ pub fn Render2DSession.push_mouse(
     mods: u32,
 ) -> bool needs {} {
     if plasma.platform.web.translate_mouse_event(kind, button, mouse_x, mouse_y, mods) is .Some(ev) {
-        s.kbm.ingest(ev)
+        s.mouse.ingest(ev)
+        let _ = s.mouse_events.send(ev)
         s.dirty = true
         true
     } else {
@@ -415,12 +427,48 @@ pub fn Render2DSession.push_mouse(
 
 /// Handles browser focus transitions, releasing held keys on blur.
 pub fn Render2DSession.push_focus(mut s: Render2DSession, gained: bool) needs {} {
-    s.kbm.ingest(plasma.platform.web.translate_focus_event(gained))
+    let ev: plasma.input.FocusEvent = plasma.platform.web.translate_focus_event(gained)
+    s.keyboard.ingest_focus(ev)
+    s.mouse.ingest_focus(ev)
     s.dirty = true
 }
 
 priv fn step_input_phase(mut s: Render2DSession) needs {} {
-    if s.kbm.key_just_pressed(.Char(std.text.Char('r'))) {
+    // Process discrete keyboard and mouse events in exact FIFO order via typed `EventQueue`s.
+    let key_cursor: plasma.event.EventCursor = s.keyboard_cursor
+    let reset_requested: bool = false
+    let pause_toggles: u32 = 0u32
+    let _ = s.keyboard_events.read(mut key_cursor) { ev =>
+        if ev.phase is .Press {
+            if ev.key == .Char(std.text.Char('r')) {
+                reset_requested = true
+            } else if ev.key == .Space {
+                pause_toggles += 1u32
+            }
+        }
+    }
+    s.keyboard_cursor = key_cursor
+
+    let mouse_cursor: plasma.event.EventCursor = s.mouse_cursor
+    let scroll_steps: i32 = 0
+    let click_positions: Vec<(i32, i32)> = []
+    let _ = s.mouse_events.read(mut mouse_cursor) { ev =>
+        match ev.kind {
+            .ScrollUp => {
+                scroll_steps -= 1
+            },
+            .ScrollDown => {
+                scroll_steps += 1
+            },
+            .Press(.Left) => {
+                click_positions.push((ev.x, ev.y))
+            },
+            .Press(_) | .Release(_) | .Move | .ScrollLeft | .ScrollRight | .Leave => {},
+        }
+    }
+    s.mouse_cursor = mouse_cursor
+
+    if reset_requested {
         let vw: u32 = s.camera.viewport_width
         let vh: u32 = s.camera.viewport_height
         s.camera = plasma.render_2d.Camera2D.new(vw, vh)
@@ -429,24 +477,45 @@ priv fn step_input_phase(mut s: Render2DSession) needs {} {
         return
     }
 
-    if s.kbm.key_just_pressed(.Space) {
+    if (pause_toggles & 1u32) != 0u32 {
         s.paused = !s.paused
+        s.dirty = true
+    }
+
+    if scroll_steps < 0 {
+        let steps: i32 = -scroll_steps
+        for _ in 0..steps.to_u64() {
+            s.camera.zoom = clamp_f32(
+                s.camera.zoom * SCROLL_ZOOM_FACTOR,
+                MIN_CAMERA_ZOOM,
+                MAX_CAMERA_ZOOM,
+            )
+        }
+        s.dirty = true
+    } else if scroll_steps > 0 {
+        for _ in 0..scroll_steps.to_u64() {
+            s.camera.zoom = clamp_f32(
+                s.camera.zoom / SCROLL_ZOOM_FACTOR,
+                MIN_CAMERA_ZOOM,
+                MAX_CAMERA_ZOOM,
+            )
+        }
         s.dirty = true
     }
 
     // Camera pan: W/A/S/D or Arrow keys in screen space, rotated by camera angle and scaled by 1/zoom.
     let pan_x: f32 = 0.0f32
     let pan_y: f32 = 0.0f32
-    if s.kbm.is_key_held(.Char(std.text.Char('a'))) || s.kbm.is_key_held(.ArrowLeft) {
+    if s.keyboard.is_held(.Char(std.text.Char('a'))) || s.keyboard.is_held(.ArrowLeft) {
         pan_x -= 1.0f32
     }
-    if s.kbm.is_key_held(.Char(std.text.Char('d'))) || s.kbm.is_key_held(.ArrowRight) {
+    if s.keyboard.is_held(.Char(std.text.Char('d'))) || s.keyboard.is_held(.ArrowRight) {
         pan_x += 1.0f32
     }
-    if s.kbm.is_key_held(.Char(std.text.Char('w'))) || s.kbm.is_key_held(.ArrowUp) {
+    if s.keyboard.is_held(.Char(std.text.Char('w'))) || s.keyboard.is_held(.ArrowUp) {
         pan_y -= 1.0f32
     }
-    if s.kbm.is_key_held(.Char(std.text.Char('s'))) || s.kbm.is_key_held(.ArrowDown) {
+    if s.keyboard.is_held(.Char(std.text.Char('s'))) || s.keyboard.is_held(.ArrowDown) {
         pan_y += 1.0f32
     }
     if pan_x != 0.0f32 || pan_y != 0.0f32 {
@@ -460,49 +529,33 @@ priv fn step_input_phase(mut s: Render2DSession) needs {} {
     }
 
     // Camera rotation: Q (CCW) / E (CW).
-    if s.kbm.is_key_held(.Char(std.text.Char('q'))) {
+    if s.keyboard.is_held(.Char(std.text.Char('q'))) {
         s.camera.rotation -= CAMERA_ROTATE_SPEED * FIXED_DT
         s.dirty = true
     }
-    if s.kbm.is_key_held(.Char(std.text.Char('e'))) {
+    if s.keyboard.is_held(.Char(std.text.Char('e'))) {
         s.camera.rotation += CAMERA_ROTATE_SPEED * FIXED_DT
         s.dirty = true
     }
 
-    // Camera zoom: Z / = (zoom in), X / - (zoom out), plus mouse wheel scroll.
+    // Camera zoom: Z / = (zoom in), X / - (zoom out).
     let zoom_factor: f32 = 1.0f32 + CAMERA_ZOOM_RATE * FIXED_DT
-    if s.kbm.is_key_held(.Char(std.text.Char('z')))
-        || s.kbm.is_key_held(.Char(std.text.Char('=')))
-        || s.kbm.is_key_held(.Char(std.text.Char('+')))
+    if s.keyboard.is_held(.Char(std.text.Char('z')))
+        || s.keyboard.is_held(.Char(std.text.Char('=')))
+        || s.keyboard.is_held(.Char(std.text.Char('+')))
     {
         s.camera.zoom = clamp_f32(s.camera.zoom * zoom_factor, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM)
         s.dirty = true
     }
-    if s.kbm.is_key_held(.Char(std.text.Char('x'))) || s.kbm.is_key_held(.Char(std.text.Char('-'))) {
+    if s.keyboard.is_held(.Char(std.text.Char('x'))) || s.keyboard.is_held(.Char(std.text.Char('-'))) {
         s.camera.zoom = clamp_f32(s.camera.zoom / zoom_factor, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM)
         s.dirty = true
     }
 
-    let scroll_dy: i32 = s.kbm.scroll_dy
-    if scroll_dy < 0 {
-        let steps: i32 = -scroll_dy
-        for _ in 0..steps.to_u64() {
-            s.camera.zoom = clamp_f32(s.camera.zoom * SCROLL_ZOOM_FACTOR, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM)
-        }
-        s.dirty = true
-    } else if scroll_dy > 0 {
-        for _ in 0..scroll_dy.to_u64() {
-            s.camera.zoom = clamp_f32(s.camera.zoom / SCROLL_ZOOM_FACTOR, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM)
-        }
-        s.dirty = true
-    }
-
-    // Left mouse press spawns a new orbiting Sprite/Quad at screen_to_world(x, y).
-    if s.kbm.mouse_just_pressed(.Left) {
-        let world_pos: plasma.math.Vec2 = s.camera.screen_to_world(
-            s.kbm.mouse_x.to_f32(),
-            s.kbm.mouse_y.to_f32(),
-        )
+    // Spawn a new orbiting Sprite/Quad at each click's exact event coordinates.
+    for i in 0..click_positions.len() {
+        let (cx, cy): (i32, i32) = click_positions[i]
+        let world_pos: plasma.math.Vec2 = s.camera.screen_to_world(cx.to_f32(), cy.to_f32())
         spawn_click_entity(mut s, world_pos.x, world_pos.y)
         s.dirty = true
     }
@@ -542,13 +595,17 @@ pub fn Render2DSession.step(mut s: Render2DSession, now_ns: u64) -> bool needs {
         match phase {
             .Input => {
                 step_input_phase(mut s)
-                s.kbm.clear_edges()
+                s.keyboard.clear_edges()
+                s.mouse.clear_edges()
             },
             .Update => {
                 step_update_phase(mut s)
             },
             .PostUpdate => {},
-            .Flush => {},
+            .Flush => {
+                s.keyboard_events.swap()
+                s.mouse_events.swap()
+            },
         }
     }
     s.accumulator = acc

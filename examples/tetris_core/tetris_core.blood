@@ -57,7 +57,7 @@ pub struct LockedBlock {
     pub board_y: i32
 }
 
-/// High-level player input intent mapped directly from discrete `plasma.input.KbmEvent` presses.
+/// High-level player input intent mapped directly from discrete `plasma.input.KeyboardEvent` presses.
 @derive(Copy, Eq, Hash, Show)
 pub enum TetrisAction {
     MoveLeft
@@ -466,44 +466,39 @@ pub fn spawn_piece_explicit(
 
 // --- Pure Input Translation & Simulation Systems (`needs {}`) ---
 
-/// Maps a discrete `plasma.input.KbmEvent` to a `TetrisAction`, ignoring releases.
+/// Maps a discrete `plasma.input.KeyboardEvent` to a `TetrisAction`, ignoring releases.
 /// - Move Left/Right: `a`/`d` or `Left`/`Right` (`Press` or `Repeat`)
 /// - Soft Drop: `s` or `Down` (`Press` or `Repeat`)
 /// - Rotate: `r` or `Up` (`Press` only)
 /// - Hard Drop (slam): `Space` (`Press` only)
 /// - Quit: `q`, `Esc`, or `Ctrl+C` (`Press` only)
-pub fn map_kbm_event_to_action(event: plasma.input.KbmEvent) -> Option<TetrisAction> needs {} {
-    match event {
-        .Key { key, phase, .. } => {
-            if phase is .Release {
-                return .None
-            }
-            let is_press: bool = phase is .Press
-            match key {
-                .ArrowLeft => .Some(.MoveLeft),
-                .ArrowRight => .Some(.MoveRight),
-                .ArrowDown => .Some(.SoftDrop),
-                .ArrowUp => if is_press { .Some(.Rotate) } else { .None },
-                .Space => if is_press { .Some(.HardDrop) } else { .None },
-                .Escape => if is_press { .Some(.Quit) } else { .None },
-                .CtrlC => if is_press { .Some(.Quit) } else { .None },
-                .Char(ch) => {
-                    let code: u32 = ch.to_u64().to_u32()
-                    if code == 'a' || code == 'A' {
-                        .Some(.MoveLeft)
-                    } else if code == 'd' || code == 'D' {
-                        .Some(.MoveRight)
-                    } else if code == 's' || code == 'S' {
-                        .Some(.SoftDrop)
-                    } else if code == 'r' || code == 'R' {
-                        if is_press { .Some(.Rotate) } else { .None }
-                    } else if code == 'q' || code == 'Q' {
-                        if is_press { .Some(.Quit) } else { .None }
-                    } else {
-                        .None
-                    }
-                },
-                _ => .None,
+pub fn map_keyboard_event_to_action(event: plasma.input.KeyboardEvent) -> Option<TetrisAction> needs {} {
+    if event.phase is .Release {
+        return .None
+    }
+    let is_press: bool = event.phase is .Press
+    match event.key {
+        .ArrowLeft => .Some(.MoveLeft),
+        .ArrowRight => .Some(.MoveRight),
+        .ArrowDown => .Some(.SoftDrop),
+        .ArrowUp => if is_press { .Some(.Rotate) } else { .None },
+        .Space => if is_press { .Some(.HardDrop) } else { .None },
+        .Escape => if is_press { .Some(.Quit) } else { .None },
+        .CtrlC => if is_press { .Some(.Quit) } else { .None },
+        .Char(ch) => {
+            let code: u32 = ch.to_u64().to_u32()
+            if code == 'a' || code == 'A' {
+                .Some(.MoveLeft)
+            } else if code == 'd' || code == 'D' {
+                .Some(.MoveRight)
+            } else if code == 's' || code == 'S' {
+                .Some(.SoftDrop)
+            } else if code == 'r' || code == 'R' {
+                if is_press { .Some(.Rotate) } else { .None }
+            } else if code == 'q' || code == 'Q' {
+                if is_press { .Some(.Quit) } else { .None }
+            } else {
+                .None
             }
         },
         _ => .None,

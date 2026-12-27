@@ -1,0 +1,5 @@
+/// `plasma.event`: pure double-buffered typed ECS event queues and per-reader cursors.
+Package {
+    name: "plasma.event"
+    caps: []
+}

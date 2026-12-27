@@ -109,11 +109,12 @@ pub fn main() -> u8 {
             actions.clear()
             for i in 0..raw_inputs.len() {
                 match raw_inputs[i] {
-                    .Kbm(ev) => {
-                        if examples.tetris_core.map_kbm_event_to_action(ev) is .Some(act) {
+                    .Keyboard(ev) => {
+                        if examples.tetris_core.map_keyboard_event_to_action(ev) is .Some(act) {
                             actions.push(act)
                         }
                     },
+                    .Mouse(_) | .Focus(_) => {},
                     .Resize { .. } => { resized = true },
                 }
             }

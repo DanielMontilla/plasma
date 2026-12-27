@@ -9,7 +9,8 @@ pub struct WebSession {
     pub accumulator: plasma.schedule.FixedStepAccumulator
     pub fb: examples.tetris_core.FrameBuffer
     pub surface: WebFrameSurface
-    pub kbm: plasma.input.KbmState
+    pub keyboard: plasma.input.KeyboardState
+    pub mouse: plasma.input.MouseState
     priv actions: Vec<examples.tetris_core.TetrisAction>
     priv started: bool
     priv dirty: bool
@@ -40,7 +41,8 @@ pub fn WebSession.new(cols: u32, rows: u32, seed: u64) -> WebSession needs {} {
         accumulator: plasma.schedule.FixedStepAccumulator.new(0u64, 4),
         fb,
         surface,
-        kbm: plasma.input.KbmState.new(true),
+        keyboard: plasma.input.KeyboardState.new(true),
+        mouse: plasma.input.MouseState.new(),
         actions: Vec.with_capacity(32),
         started: false,
         dirty: false,
@@ -65,8 +67,8 @@ pub fn WebSession.resize(mut s: WebSession, cols: u32, rows: u32) -> bool needs 
 /// Translates and queues a numeric browser keyboard event. Returns `true` if recognized.
 pub fn WebSession.push_key(mut s: WebSession, key_code: u32, phase: u32, mods: u32) -> bool needs {} {
     if plasma.platform.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
-        s.kbm.ingest(ev)
-        if examples.tetris_core.map_kbm_event_to_action(ev) is .Some(act) {
+        s.keyboard.ingest(ev)
+        if examples.tetris_core.map_keyboard_event_to_action(ev) is .Some(act) {
             s.actions.push(act)
             s.dirty = true
         }
@@ -86,7 +88,7 @@ pub fn WebSession.push_mouse(
     mods: u32,
 ) -> bool needs {} {
     if plasma.platform.web.translate_mouse_event(kind, button, mouse_x, mouse_y, mods) is .Some(ev) {
-        s.kbm.ingest(ev)
+        s.mouse.ingest(ev)
         true
     } else {
         false
@@ -95,7 +97,9 @@ pub fn WebSession.push_mouse(
 
 /// Ingests a browser window focus transition.
 pub fn WebSession.push_focus(mut s: WebSession, gained: bool) needs {} {
-    s.kbm.ingest(plasma.platform.web.translate_focus_event(gained))
+    let ev: plasma.input.FocusEvent = plasma.platform.web.translate_focus_event(gained)
+    s.keyboard.ingest_focus(ev)
+    s.mouse.ingest_focus(ev)
 }
 
 /// Advances fixed simulation ticks up to monotonic `now_ns` and refreshes `s.surface` when changed.
@@ -137,7 +141,8 @@ pub fn WebSession.step(mut s: WebSession, now_ns: u64) -> bool needs {} {
     }
 
     s.actions.clear()
-    s.kbm.clear_edges()
+    s.keyboard.clear_edges()
+    s.mouse.clear_edges()
 
     if ticks > 0 || had_actions || s.dirty {
         examples.tetris_core.render_tetris_frame(mut s.fb, s.world.game, s.world.positions, s.world.glyphs)

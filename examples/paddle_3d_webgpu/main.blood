@@ -71,7 +71,8 @@ pub struct Paddle3DSession {
     pub draw_list: plasma.render_3d.DrawList3D
     pub tick_state: plasma.schedule.TickState
     pub accumulator: plasma.schedule.FixedStepAccumulator
-    pub kbm: plasma.input.KbmState
+    pub keyboard: plasma.input.KeyboardState
+    pub mouse: plasma.input.MouseState
     pub paddle_angle: f32
     pub paddle_omega: f32
     pub paddle_roll: f32
@@ -305,7 +306,8 @@ pub fn Paddle3DSession.new(width_px: u32, height_px: u32) -> Paddle3DSession nee
         draw_list: plasma.render_3d.DrawList3D.with_capacity(16),
         tick_state: plasma.schedule.TickState.new(FIXED_DELTA_SECONDS),
         accumulator: plasma.schedule.FixedStepAccumulator.new(0u64, 4),
-        kbm: plasma.input.KbmState.new(true),
+        keyboard: plasma.input.KeyboardState.new(true),
+        mouse: plasma.input.MouseState.new(),
         paddle_angle: 0.0f32,
         paddle_omega: 0.0f32,
         paddle_roll: 0.0f32,
@@ -371,7 +373,7 @@ pub fn Paddle3DSession.set_fov_deg(mut s: Paddle3DSession, fov_deg: f32) needs {
 /// Translates and ingests a numeric browser keyboard event into `Paddle3DSession`.
 pub fn Paddle3DSession.push_key(mut s: Paddle3DSession, key_code: u32, phase: u32, mods: u32) -> bool needs {} {
     if plasma.platform.web.translate_key_event(key_code, phase, mods) is .Some(ev) {
-        s.kbm.ingest(ev)
+        s.keyboard.ingest(ev)
         s.dirty = true
         true
     } else {
@@ -389,7 +391,7 @@ pub fn Paddle3DSession.push_mouse(
     mods: u32,
 ) -> bool needs {} {
     if plasma.platform.web.translate_mouse_event(kind, button, mouse_x, mouse_y, mods) is .Some(ev) {
-        s.kbm.ingest(ev)
+        s.mouse.ingest(ev)
         true
     } else {
         false
@@ -398,12 +400,14 @@ pub fn Paddle3DSession.push_mouse(
 
 /// Handles browser focus transitions, releasing held keys on blur.
 pub fn Paddle3DSession.push_focus(mut s: Paddle3DSession, gained: bool) needs {} {
-    s.kbm.ingest(plasma.platform.web.translate_focus_event(gained))
+    let ev: plasma.input.FocusEvent = plasma.platform.web.translate_focus_event(gained)
+    s.keyboard.ingest_focus(ev)
+    s.mouse.ingest_focus(ev)
     s.dirty = true
 }
 
 priv fn step_input_phase(mut s: Paddle3DSession) needs {} {
-    if s.kbm.key_just_pressed(.Char(std.text.Char('r'))) {
+    if s.keyboard.just_pressed(.Char(std.text.Char('r'))) {
         s.paddle_angle = 0.0f32
         s.paddle_omega = 0.0f32
         s.paddle_roll = 0.0f32
@@ -422,8 +426,8 @@ priv fn step_input_phase(mut s: Paddle3DSession) needs {} {
         return
     }
 
-    let move_left: bool = s.kbm.is_key_held(.ArrowLeft) || s.kbm.is_key_held(.Char(std.text.Char('a')))
-    let move_right: bool = s.kbm.is_key_held(.ArrowRight) || s.kbm.is_key_held(.Char(std.text.Char('d')))
+    let move_left: bool = s.keyboard.is_held(.ArrowLeft) || s.keyboard.is_held(.Char(std.text.Char('a')))
+    let move_right: bool = s.keyboard.is_held(.ArrowRight) || s.keyboard.is_held(.Char(std.text.Char('d')))
     let target_omega: f32 = if move_left && !move_right {
         -PADDLE_MAX_OMEGA
     } else if move_right && !move_left {
@@ -516,7 +520,8 @@ pub fn Paddle3DSession.step(mut s: Paddle3DSession, now_ns: u64) -> bool needs {
         match phase {
             .Input => {
                 step_input_phase(mut s)
-                s.kbm.clear_edges()
+                s.keyboard.clear_edges()
+                s.mouse.clear_edges()
             },
             .Update => {
                 step_update_phase(mut s)

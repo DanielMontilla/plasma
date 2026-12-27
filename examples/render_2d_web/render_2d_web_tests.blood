@@ -163,3 +163,50 @@ test "pressing R resets camera transform and restores initial entity count" {
     assert s.camera.rotation == 0.0f32
     assert !s.paused
 }
+
+test "event-based click preserves exact press coordinates even if mouse moves before tick" {
+    let s: Render2DSession = Render2DSession.new(960u32, 600u32, 77u64)
+    let now: u64 = 4_000_000_000u64
+    let _ = s.step(now)
+    s.paused = true
+
+    let click_x: i32 = 540
+    let click_y: i32 = 240
+    let expected_world: plasma.math.Vec2 = s.camera.screen_to_world(click_x.to_f32(), click_y.to_f32())
+
+    // Click at (540, 240), then immediately move cursor to (100, 100) before the next tick.
+    assert s.push_mouse(
+        plasma.platform.web.MOUSE_KIND_PRESS,
+        plasma.platform.web.MOUSE_BUTTON_LEFT,
+        click_x,
+        click_y,
+        0u32,
+    )
+    assert s.push_mouse(
+        plasma.platform.web.MOUSE_KIND_MOVE,
+        0u32,
+        100,
+        100,
+        0u32,
+    )
+    let _ = s.step(now + TICK_INTERVAL_NS)
+
+    // Retained mouse coordinates reflect the latest move, while the spawned entity uses the click event's (540, 240).
+    assert s.mouse.x == 100
+    assert s.mouse.y == 100
+    let found_at_click: bool = false
+    plasma.storage.query_2(s.transforms, s.sprites) { _ent, t, _sp =>
+        let dx: f32 = std.f32.abs(t.x - expected_world.x)
+        let dy: f32 = std.f32.abs(t.y - expected_world.y)
+        if dx < 0.01f32 && dy < 0.01f32 {
+            found_at_click = true
+        }
+    }
+    assert found_at_click
+
+    // Scroll events zoom camera via EventQueue.
+    let zoom_before: f32 = s.camera.zoom
+    assert s.push_mouse(plasma.platform.web.MOUSE_KIND_SCROLL_UP, 0u32, 100, 100, 0u32)
+    let _ = s.step(now + 2u64 * TICK_INTERVAL_NS)
+    assert s.camera.zoom > zoom_before
+}
