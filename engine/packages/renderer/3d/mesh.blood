@@ -33,7 +33,7 @@ pub struct ModelPart {
 }
 
 /// Handle and metadata returned after registering a `ModelPart` in a `MeshRegistry`.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct RegisteredModelPart {
     pub mesh_id: MeshId
     pub material: Material3D

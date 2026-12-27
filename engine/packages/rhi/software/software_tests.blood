@@ -644,20 +644,16 @@ f 6/5 3/3 4/4
 f 6/5 4/4 5/2
 f 6/5 5/4 2/2
 """
-    let mesh: plasma.render_3d.MeshData = try {
-        plasma.render_3d.parse_obj(obj_src)?
-    } catch {
-        _ => plasma.render_3d.MeshData.from_indexed(Vec.new(), Vec.new(), false),
+    match (try plasma.render_3d.parse_obj(obj_src)).ok() {
+        .Some(mesh) => plasma.render_3d.encode_glb_single_mesh(mesh, plasma.rhi.pack_rgba(56u8, 208u8, 240u8, 255u8)),
+        .None => Vec.new(),
     }
-    plasma.render_3d.encode_glb_single_mesh(mesh, plasma.rhi.pack_rgba(56u8, 208u8, 240u8, 255u8))
 }
 
 priv fn build_glb_model_golden_fb() -> Framebuffer needs {} {
     let glb_bytes: Vec<u8> = build_glb_octahedron_bytes()
-    let model: plasma.render_3d.Model3D = try {
-        plasma.render_3d.parse_glb(glb_bytes.view_of())?
-    } catch {
-        _ => return Framebuffer.new(160u32, 90u32),
+    let .Some(model) = (try plasma.render_3d.parse_glb(glb_bytes.view_of())).ok() else {
+        return Framebuffer.new(160u32, 90u32)
     }
 
     let reg: plasma.render_3d.MeshRegistry = plasma.render_3d.MeshRegistry.new()
