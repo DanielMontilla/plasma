@@ -1,0 +1,176 @@
+namespace plasma.render_3d
+
+priv fn sample_pyramid_obj() -> str needs {} {
+    """
+# Simple 4-sided pyramid with quad base
+v 0.0 1.0 0.0
+v -0.6 0.0 0.6
+v 0.6 0.0 0.6
+v 0.6 0.0 -0.6
+v -0.6 0.0 -0.6
+vt 0.5 1.0
+vt 0.0 0.0
+vt 1.0 0.0
+vt 1.0 1.0
+vt 0.0 1.0
+f 1/1 2/2 3/3
+f 1/1 3/2 4/3
+f 1/1 4/2 5/3
+f 1/1 5/2 2/3
+f 2/2 5/5 4/4 3/3
+"""
+}
+
+test "parse_obj triangulates quads, computes normals, tangents, and tight AABB bounds" {
+    let mesh: MeshData = try {
+        parse_obj(sample_pyramid_obj())?
+    } catch {
+        _ => {
+            assert false
+            return
+        },
+    }
+
+    // 4 triangular sides + 1 quad base (2 triangles) = 6 triangles = 18 indices.
+    assert mesh.indices.len() == 18u64
+    assert mesh.vertices.len() >= 5u64
+
+    // Bounds match exact pyramid extents.
+    assert std.f32.abs(mesh.bounds.min.x - (-0.6f32)) < 0.001f32
+    assert std.f32.abs(mesh.bounds.min.y - 0.0f32) < 0.001f32
+    assert std.f32.abs(mesh.bounds.min.z - (-0.6f32)) < 0.001f32
+    assert std.f32.abs(mesh.bounds.max.x - 0.6f32) < 0.001f32
+    assert std.f32.abs(mesh.bounds.max.y - 1.0f32) < 0.001f32
+    assert std.f32.abs(mesh.bounds.max.z - 0.6f32) < 0.001f32
+
+    // Every vertex has a normalized normal and a unit tangent orthogonal to the normal.
+    for i in 0..mesh.vertices.len() {
+        let v: plasma.rhi.drawlist.Vertex3D = mesh.vertices[i]
+        let n: plasma.math.Vec3 = plasma.math.Vec3.new(v.normal_x, v.normal_y, v.normal_z)
+        let t: plasma.math.Vec3 = plasma.math.Vec3.new(v.tangent_x, v.tangent_y, v.tangent_z)
+        assert std.f32.abs(plasma.math.Vec3.length(n) - 1.0f32) < 0.01f32
+        assert std.f32.abs(plasma.math.Vec3.length(t) - 1.0f32) < 0.01f32
+        assert std.f32.abs(plasma.math.Vec3.dot(n, t)) < 0.01f32
+        assert v.tangent_w == 1.0f32 || v.tangent_w == -1.0f32
+    }
+}
+
+test "parse_obj supports negative relative indices and rejects malformed input" {
+    let rel_obj: str = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf -3 -2 -1\n"
+    let ok_mesh: Option<MeshData> = (try parse_obj(rel_obj)).ok()
+    assert ok_mesh.is_some()
+    if ok_mesh is .Some(m) {
+        assert m.indices.len() == 3u64
+        assert m.vertices.len() == 3u64
+    }
+
+    let bad_empty: Option<MeshData> = (try parse_obj("# comment only")).ok()
+    assert bad_empty.is_none()
+
+    let bad_oob: Option<MeshData> = (try parse_obj("v 0 0 0\nf 1 2 3\n")).ok()
+    assert bad_oob.is_none()
+}
+
+test "encode_glb_single_mesh and parse_glb round-trip geometry, material, tangents, and bounds" {
+    let obj_mesh: MeshData = try {
+        parse_obj(sample_pyramid_obj())?
+    } catch {
+        _ => {
+            assert false
+            return
+        },
+    }
+    let gold_rgba: u32 = plasma.rhi.pack_rgba(240u8, 180u8, 60u8, 255u8)
+    let glb_bytes: Vec<u8> = encode_glb_single_mesh(obj_mesh, gold_rgba)
+
+    let model: Model3D = try {
+        parse_glb(glb_bytes.view_of())?
+    } catch {
+        _ => {
+            assert false
+            return
+        },
+    }
+
+    assert model.parts.len() == 1u64
+    assert model.parts[0u64].mesh.indices.len() == 18u64
+    assert model.parts[0u64].material.rgba == gold_rgba
+    assert std.f32.abs(model.bounds.max.y - 1.0f32) < 0.001f32
+
+    // Invalid GLB magic fails cleanly.
+    let bad_glb: [u8; 16] = [0u8; 16]
+    let res: Option<Model3D> = (try parse_glb(bad_glb)).ok()
+    assert res.is_none()
+}
+
+test "MeshRegistry and sys_build_draw_list_3d_with_registry emit aligned sections and frustum-cull by model bounds" {
+    let obj_mesh: MeshData = try {
+        parse_obj(sample_pyramid_obj())?
+    } catch {
+        _ => {
+            assert false
+            return
+        },
+    }
+    let reg: MeshRegistry = MeshRegistry.new()
+    let mesh_id: MeshId = reg.register(obj_mesh)
+    assert reg.len() == 1u64
+    assert reg.revision() == 1u32
+    assert reg.bounds(mesh_id).is_some()
+    assert reg.desc(mesh_id).is_some()
+
+    let entities: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform3D> = plasma.storage.SparseSet.new()
+    let meshes: plasma.storage.SparseSet<Mesh3D> = plasma.storage.SparseSet.new()
+
+    // Visible custom mesh at origin.
+    if (try entities.spawn()).ok() is .Some(e0) {
+        transforms.insert(e0, plasma.math.Transform3D.identity())
+        meshes.insert(e0, Mesh3D.custom_solid(mesh_id, plasma.rhi.pack_rgba(90u8, 200u8, 250u8, 255u8)))
+    }
+    // Off-screen custom mesh behind camera -> should be frustum-culled using model bounds.
+    if (try entities.spawn()).ok() is .Some(e1) {
+        transforms.insert(
+            e1,
+            plasma.math.Transform3D.from_trs(
+                plasma.math.Vec3.new(0.0f32, 0.0f32, 25.0f32),
+                plasma.math.Vec3.zero(),
+                plasma.math.Vec3.one(),
+            ),
+        )
+        meshes.insert(e1, Mesh3D.custom_solid(mesh_id, plasma.rhi.pack_rgba(250u8, 80u8, 80u8, 255u8)))
+    }
+
+    let cam: Camera3D = Camera3D.new(640u32, 480u32)
+    let list: DrawList3D = DrawList3D.new()
+    sys_build_draw_list_3d_with_registry(
+        transforms,
+        meshes,
+        reg,
+        cam,
+        plasma.math.Vec3.new(0.4f32, 0.8f32, 0.5f32),
+        0.0f32,
+        RenderSettings3D.default(),
+        mut list,
+    )
+
+    let hdr: plasma.rhi.drawlist.DrawList3DHeader = list.header()
+    assert hdr.instance_count == 1u32
+    assert hdr.culled_count == 1u32
+    assert hdr.section_count == 3u32
+    assert hdr.section_table_offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert hdr.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+
+    let insts: [plasma.rhi.drawlist.Instance3D] = list.instances_view()
+    assert insts[0u64].mesh_kind == plasma.rhi.drawlist.MESH_KIND_CUSTOM
+    assert insts[0u64].mesh_id == mesh_id.id
+
+    let secs: [plasma.rhi.drawlist.DrawListSectionDesc] = list.sections_view()
+    assert secs.len() == 3u64
+    assert secs[0u64].kind == plasma.rhi.drawlist.SECTION_KIND_MESH_DESCS_3D
+    assert secs[1u64].kind == plasma.rhi.drawlist.SECTION_KIND_VERTICES_3D
+    assert secs[2u64].kind == plasma.rhi.drawlist.SECTION_KIND_INDICES_3D
+    for i in 0..3u64 {
+        assert secs[i].offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    }
+}
