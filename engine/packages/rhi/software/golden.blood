@@ -1,0 +1,56 @@
+namespace plasma.rhi.software
+
+// --- Golden-Frame Testing Helpers ---
+
+/// Expected dimensions and FNV-1a 64-bit pixel checksum for a deterministic golden frame.
+@derive(Copy, Eq, Hash, Show)
+pub struct GoldenExpectation {
+    pub width: u32
+    pub height: u32
+    pub checksum: u64
+}
+
+/// Verification outcome returned by `verify_golden`.
+@derive(Copy, Eq, Hash, Show)
+pub struct GoldenResult {
+    pub matched: bool
+    pub expected: u64
+    pub actual: u64
+    pub non_bg_pixels: u64
+}
+
+/// Counts pixels in `fb` that differ from `bg`.
+pub fn count_non_bg_pixels(fb: Framebuffer, bg: Rgba8) -> u64 needs {} {
+    let count: u64 = 0u64
+    for i in 0..fb.pixels.len() {
+        if fb.pixels[i] != bg {
+            count += 1u64
+        }
+    }
+    count
+}
+
+/// Verifies `fb` dimensions and FNV-1a checksum against `expected`, counting pixels differing from `(0, 0)`.
+pub fn verify_golden(fb: Framebuffer, expected: GoldenExpectation) -> GoldenResult needs {} {
+    let actual: u64 = fb.checksum()
+    let bg: Rgba8 = if fb.width > 0u32 && fb.height > 0u32 {
+        fb.get_pixel(0u32, 0u32)
+    } else {
+        Rgba8.new(0u8, 0u8, 0u8, 0u8)
+    }
+    let non_bg_pixels: u64 = count_non_bg_pixels(fb, bg)
+    let matched: bool = fb.width == expected.width
+        && fb.height == expected.height
+        && actual == expected.checksum
+    GoldenResult {
+        matched,
+        expected: expected.checksum,
+        actual,
+        non_bg_pixels,
+    }
+}
+
+/// Encodes `fb` into deterministic PNG bytes for golden-frame snapshot inspection.
+pub fn encode_golden_png(fb: Framebuffer) -> Vec<u8> fails { image.Error } {
+    fb.encode_png()?
+}

@@ -1,0 +1,460 @@
+namespace plasma.rhi.software
+
+// --- Typed RGBA8 Pixel & Blend Mode ---
+
+/// Typed 4-channel 8-bit RGBA pixel stored in concrete `Vec<Rgba8>` framebuffer columns.
+@derive(Copy, Eq, Hash, Show)
+pub struct Rgba8 {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8
+}
+
+/// Constructs an `Rgba8` pixel from explicit channel bytes.
+pub fn Rgba8.new(r: u8, g: u8, b: u8, a: u8) -> Rgba8 needs {} {
+    Rgba8 { r, g, b, a }
+}
+
+/// Unpacks a big-endian `0xRRGGBBAA` word (matching `plasma.rhi.pack_rgba`) into `Rgba8`.
+pub fn Rgba8.from_packed(rgba: u32) -> Rgba8 needs {} {
+    Rgba8 {
+        r: ((rgba >> 24) & 0xFFu32).to_u8(),
+        g: ((rgba >> 16) & 0xFFu32).to_u8(),
+        b: ((rgba >> 8) & 0xFFu32).to_u8(),
+        a: (rgba & 0xFFu32).to_u8(),
+    }
+}
+
+/// Packs an `Rgba8` pixel into a big-endian `0xRRGGBBAA` word matching `plasma.rhi.pack_rgba`.
+pub fn Rgba8.to_packed(c: Rgba8) -> u32 needs {} {
+    plasma.rhi.pack_rgba(c.r, c.g, c.b, c.a)
+}
+
+/// Per-pixel compositing mode for `Framebuffer`.
+@derive(Copy, Eq, Hash, Show)
+pub enum BlendMode {
+    Alpha
+    Additive
+    Multiply
+    Premultiplied
+}
+
+/// Pure-Blood typed RGBA8 framebuffer and ZO `[0, 1]` depth buffer for deterministic software rendering.
+pub struct Framebuffer {
+    pub width: u32
+    pub height: u32
+    pub pixels: Vec<Rgba8>
+    pub depth: Vec<f32>
+    pub blend: BlendMode
+}
+
+/// Allocates a `width x height` framebuffer cleared to transparent black with depth `1.0` and `BlendMode.Alpha`.
+pub fn Framebuffer.new(width: u32, height: u32) -> Framebuffer needs {} {
+    let pixel_count: u64 = width.to_u64() * height.to_u64()
+    let pixels: Vec<Rgba8> = Vec.filled(pixel_count, Rgba8.new(0u8, 0u8, 0u8, 0u8))
+    let depth: Vec<f32> = Vec.filled(pixel_count, 1.0f32)
+    Framebuffer {
+        width,
+        height,
+        pixels,
+        depth,
+        blend: .Alpha,
+    }
+}
+
+/// Resets every depth sample to `1.0f32`.
+pub fn Framebuffer.clear_depth(mut fb: Framebuffer) needs {} {
+    for d in mut fb.depth {
+        d = 1.0f32
+    }
+}
+
+/// Clears all color pixels to `color` and resets the depth buffer to `1.0f32`.
+pub fn Framebuffer.clear(mut fb: Framebuffer, color: Rgba8) needs {} {
+    for p in mut fb.pixels {
+        p = color
+    }
+    fb.clear_depth()
+}
+
+// --- Scalar Blend Helpers ---
+
+priv fn blend_chan(src: u8, dst: u8, alpha: u64) -> u8 needs {} {
+    let inv: u64 = 255u64 - alpha
+    ((src.to_u64() * alpha + dst.to_u64() * inv + 127u64) / 255u64).to_u8()
+}
+
+priv fn add_chan(dst: u8, src: u8, alpha: u64) -> u8 needs {} {
+    let inc: u64 = (src.to_u64() * alpha + 127u64) / 255u64
+    std.num.min(dst.to_u64() + inc, 255u64).to_u8()
+}
+
+priv fn mul_blend_chan(dst: u8, src: u8, alpha: u64) -> u8 needs {} {
+    let inv: u64 = 255u64 - alpha
+    let v: u64 = (dst.to_u64() * src.to_u64() + dst.to_u64() * inv + 127u64) / 255u64
+    std.num.min(v, 255u64).to_u8()
+}
+
+priv fn premul_chan(dst: u8, src: u8, alpha: u64) -> u8 needs {} {
+    let inv: u64 = 255u64 - alpha
+    let v: u64 = src.to_u64() + (dst.to_u64() * inv + 127u64) / 255u64
+    std.num.min(v, 255u64).to_u8()
+}
+
+priv fn blend_pixel_scalar(dst: Rgba8, src: Rgba8, mode: BlendMode) -> Rgba8 needs {} {
+    match mode {
+        .Alpha => {
+            if src.a == 0u8 {
+                return dst
+            }
+            if src.a == 255u8 {
+                return Rgba8.new(src.r, src.g, src.b, 255u8)
+            }
+            let a: u64 = src.a.to_u64()
+            let out_a: u64 = a + (dst.a.to_u64() * (255u64 - a) + 127u64) / 255u64
+            Rgba8 {
+                r: blend_chan(src.r, dst.r, a),
+                g: blend_chan(src.g, dst.g, a),
+                b: blend_chan(src.b, dst.b, a),
+                a: std.num.min(out_a, 255u64).to_u8(),
+            }
+        }
+        .Additive => {
+            if src.a == 0u8 {
+                return dst
+            }
+            let a: u64 = src.a.to_u64()
+            Rgba8 {
+                r: add_chan(dst.r, src.r, a),
+                g: add_chan(dst.g, src.g, a),
+                b: add_chan(dst.b, src.b, a),
+                a: dst.a,
+            }
+        }
+        .Multiply => {
+            let a: u64 = src.a.to_u64()
+            Rgba8 {
+                r: mul_blend_chan(dst.r, src.r, a),
+                g: mul_blend_chan(dst.g, src.g, a),
+                b: mul_blend_chan(dst.b, src.b, a),
+                a: dst.a,
+            }
+        }
+        .Premultiplied => {
+            let a: u64 = src.a.to_u64()
+            let out_a: u64 = a + (dst.a.to_u64() * (255u64 - a) + 127u64) / 255u64
+            Rgba8 {
+                r: premul_chan(dst.r, src.r, a),
+                g: premul_chan(dst.g, src.g, a),
+                b: premul_chan(dst.b, src.b, a),
+                a: std.num.min(out_a, 255u64).to_u8(),
+            }
+        }
+    }
+}
+
+/// Bounds-checked pixel write respecting `fb.blend`.
+pub fn Framebuffer.set_pixel(mut fb: Framebuffer, x: i32, y: i32, color: Rgba8) needs {} {
+    if x < 0 || y < 0 {
+        return
+    }
+    let ux: u64 = x.to_u64()
+    let uy: u64 = y.to_u64()
+    if ux >= fb.width.to_u64() || uy >= fb.height.to_u64() {
+        return
+    }
+    let idx: u64 = uy * fb.width.to_u64() + ux
+    if idx >= fb.pixels.len() {
+        return
+    }
+    fb.pixels[idx] = blend_pixel_scalar(fb.pixels[idx], color, fb.blend)
+}
+
+/// Reads the pixel at `(x, y)`, returning transparent black if out of bounds.
+pub fn Framebuffer.get_pixel(fb: Framebuffer, x: u32, y: u32) -> Rgba8 needs {} {
+    if x >= fb.width || y >= fb.height {
+        return Rgba8.new(0u8, 0u8, 0u8, 0u8)
+    }
+    let idx: u64 = y.to_u64() * fb.width.to_u64() + x.to_u64()
+    if idx >= fb.pixels.len() {
+        return Rgba8.new(0u8, 0u8, 0u8, 0u8)
+    }
+    fb.pixels[idx]
+}
+
+// --- 4-Pixel-Wide SIMD Span Blend over Typed `Rgba8` Batches ---
+
+@inline
+@overflow(wrap)
+priv fn simd_div255_u16x16(v: simd<u16, 16>) -> simd<u16, 16> needs {} {
+    let x = v + std.simd.u16x16.splat(128u16)
+    (x + (x >> std.simd.u16x16.splat(8u16))) >> std.simd.u16x16.splat(8u16)
+}
+
+@inline
+priv fn pack_4_rgba8_u16x16(p0: Rgba8, p1: Rgba8, p2: Rgba8, p3: Rgba8) -> simd<u16, 16> needs {} {
+    std.simd.u16x16.from_array([
+        p0.r.to_u16(), p0.g.to_u16(), p0.b.to_u16(), p0.a.to_u16(),
+        p1.r.to_u16(), p1.g.to_u16(), p1.b.to_u16(), p1.a.to_u16(),
+        p2.r.to_u16(), p2.g.to_u16(), p2.b.to_u16(), p2.a.to_u16(),
+        p3.r.to_u16(), p3.g.to_u16(), p3.b.to_u16(), p3.a.to_u16(),
+    ])
+}
+
+@inline
+priv fn pack_4_rgba8_u8x16(p0: Rgba8, p1: Rgba8, p2: Rgba8, p3: Rgba8) -> simd<u8, 16> needs {} {
+    std.simd.u8x16.from_array([
+        p0.r, p0.g, p0.b, p0.a,
+        p1.r, p1.g, p1.b, p1.a,
+        p2.r, p2.g, p2.b, p2.a,
+        p3.r, p3.g, p3.b, p3.a,
+    ])
+}
+
+@inline
+priv fn store_4_u16x16_to_pixels(mut pixels: [Rgba8], base: u64, v: simd<u16, 16>) needs {} {
+    let lanes = std.simd.u16x16.to_array(v)
+    pixels[base] = Rgba8.new(lanes[0].to_u8(), lanes[1].to_u8(), lanes[2].to_u8(), lanes[3].to_u8())
+    pixels[base + 1u64] = Rgba8.new(lanes[4].to_u8(), lanes[5].to_u8(), lanes[6].to_u8(), lanes[7].to_u8())
+    pixels[base + 2u64] = Rgba8.new(lanes[8].to_u8(), lanes[9].to_u8(), lanes[10].to_u8(), lanes[11].to_u8())
+    pixels[base + 3u64] = Rgba8.new(lanes[12].to_u8(), lanes[13].to_u8(), lanes[14].to_u8(), lanes[15].to_u8())
+}
+
+@inline
+priv fn store_4_u8x16_to_pixels(mut pixels: [Rgba8], base: u64, v: simd<u8, 16>) needs {} {
+    let lanes = std.simd.u8x16.to_array(v)
+    pixels[base] = Rgba8.new(lanes[0], lanes[1], lanes[2], lanes[3])
+    pixels[base + 1u64] = Rgba8.new(lanes[4], lanes[5], lanes[6], lanes[7])
+    pixels[base + 2u64] = Rgba8.new(lanes[8], lanes[9], lanes[10], lanes[11])
+    pixels[base + 3u64] = Rgba8.new(lanes[12], lanes[13], lanes[14], lanes[15])
+}
+
+/// Blends a horizontal span of `count` pixels starting at `(x, y)` using 4-pixel-wide SIMD batches
+/// over typed `Rgba8` storage. Matches `set_pixel` bit-for-bit across all 4 `BlendMode`s.
+/// Returns the number of clipped pixels processed.
+@overflow(wrap)
+pub fn Framebuffer.blend_span(mut fb: Framebuffer, x: i32, y: i32, count: u32, color: Rgba8) -> u32 needs {} {
+    if count == 0u32 || y < 0 || y.to_u64() >= fb.height.to_u64() {
+        return 0u32
+    }
+    let fw: i64 = fb.width.to_i64()
+    let x0: i64 = std.num.max(x.to_i64(), 0i64)
+    let x1: i64 = std.num.min(x.to_i64() + count.to_i64(), fw)
+    if x0 >= x1 {
+        return 0u32
+    }
+    let n: u64 = (x1 - x0).to_u64()
+    let row_start: u64 = y.to_u64() * fb.width.to_u64() + x0.to_u64()
+    if row_start + n > fb.pixels.len() {
+        return 0u32
+    }
+
+    let i: u64 = 0u64
+    match fb.blend {
+        .Alpha => {
+            if color.a == 0u8 {
+                return n.to_u32()
+            }
+            if color.a == 255u8 {
+                let solid: Rgba8 = Rgba8.new(color.r, color.g, color.b, 255u8)
+                while i < n {
+                    fb.pixels[row_start + i] = solid
+                    i += 1u64
+                }
+                return n.to_u32()
+            }
+            let a: u16 = color.a.to_u16()
+            let inv: u16 = 255u16 - a
+            let r_term: u16 = color.r.to_u16() * a
+            let g_term: u16 = color.g.to_u16() * a
+            let b_term: u16 = color.b.to_u16() * a
+            let a_term: u16 = 255u16 * a
+            let src_v = std.simd.u16x16.from_array([
+                r_term, g_term, b_term, a_term,
+                r_term, g_term, b_term, a_term,
+                r_term, g_term, b_term, a_term,
+                r_term, g_term, b_term, a_term,
+            ])
+            let inv_v = std.simd.u16x16.splat(inv)
+            while i + 4u64 <= n {
+                let base: u64 = row_start + i
+                let d_w = pack_4_rgba8_u16x16(
+                    fb.pixels[base],
+                    fb.pixels[base + 1u64],
+                    fb.pixels[base + 2u64],
+                    fb.pixels[base + 3u64],
+                )
+                let out_w = simd_div255_u16x16(src_v + d_w * inv_v)
+                store_4_u16x16_to_pixels(mut fb.pixels[0..fb.pixels.len()], base, out_w)
+                i += 4u64
+            }
+        }
+        .Additive => {
+            if color.a == 0u8 {
+                return n.to_u32()
+            }
+            let a64: u64 = color.a.to_u64()
+            let ir: u8 = ((color.r.to_u64() * a64 + 127u64) / 255u64).to_u8()
+            let ig: u8 = ((color.g.to_u64() * a64 + 127u64) / 255u64).to_u8()
+            let ib: u8 = ((color.b.to_u64() * a64 + 127u64) / 255u64).to_u8()
+            let inc = std.simd.u8x16.from_array([
+                ir, ig, ib, 0u8,
+                ir, ig, ib, 0u8,
+                ir, ig, ib, 0u8,
+                ir, ig, ib, 0u8,
+            ])
+            while i + 4u64 <= n {
+                let base: u64 = row_start + i
+                let d_b = pack_4_rgba8_u8x16(
+                    fb.pixels[base],
+                    fb.pixels[base + 1u64],
+                    fb.pixels[base + 2u64],
+                    fb.pixels[base + 3u64],
+                )
+                store_4_u8x16_to_pixels(mut fb.pixels[0..fb.pixels.len()], base, std.simd.u8x16.sat_add(d_b, inc))
+                i += 4u64
+            }
+        }
+        .Multiply => {
+            let a: u16 = color.a.to_u16()
+            let inv: u16 = 255u16 - a
+            let fr: u16 = color.r.to_u16() + inv
+            let fg: u16 = color.g.to_u16() + inv
+            let fb_ch: u16 = color.b.to_u16() + inv
+            if fr <= 255u16 && fg <= 255u16 && fb_ch <= 255u16 {
+                let fac_v = std.simd.u16x16.from_array([
+                    fr, fg, fb_ch, 255u16,
+                    fr, fg, fb_ch, 255u16,
+                    fr, fg, fb_ch, 255u16,
+                    fr, fg, fb_ch, 255u16,
+                ])
+                while i + 4u64 <= n {
+                    let base: u64 = row_start + i
+                    let d_w = pack_4_rgba8_u16x16(
+                        fb.pixels[base],
+                        fb.pixels[base + 1u64],
+                        fb.pixels[base + 2u64],
+                        fb.pixels[base + 3u64],
+                    )
+                    let out_w = simd_div255_u16x16(d_w * fac_v)
+                    store_4_u16x16_to_pixels(mut fb.pixels[0..fb.pixels.len()], base, out_w)
+                    i += 4u64
+                }
+            } else {
+                let fac4 = std.simd.u32x4.from_array([fr.to_u32(), fg.to_u32(), fb_ch.to_u32(), 255u32])
+                let c128 = std.simd.u32x4.splat(128u32)
+                let c255 = std.simd.u32x4.splat(255u32)
+                let sh8 = std.simd.u32x4.splat(8u32)
+                while i < n {
+                    let idx: u64 = row_start + i
+                    let p: Rgba8 = fb.pixels[idx]
+                    let d4 = std.simd.u32x4.from_array([p.r.to_u32(), p.g.to_u32(), p.b.to_u32(), p.a.to_u32()])
+                    let xv = d4 * fac4 + c128
+                    let q = std.simd.u32x4.min((xv + (xv >> sh8)) >> sh8, c255)
+                    let qa = std.simd.u32x4.to_array(q)
+                    fb.pixels[idx] = Rgba8.new(qa[0].to_u8(), qa[1].to_u8(), qa[2].to_u8(), qa[3].to_u8())
+                    i += 1u64
+                }
+                return n.to_u32()
+            }
+        }
+        .Premultiplied => {
+            let inv_v = std.simd.u16x16.splat((255u8 - color.a).to_u16())
+            let src_v = std.simd.u8x16.from_array([
+                color.r, color.g, color.b, color.a,
+                color.r, color.g, color.b, color.a,
+                color.r, color.g, color.b, color.a,
+                color.r, color.g, color.b, color.a,
+            ])
+            while i + 4u64 <= n {
+                let base: u64 = row_start + i
+                let d_w = pack_4_rgba8_u16x16(
+                    fb.pixels[base],
+                    fb.pixels[base + 1u64],
+                    fb.pixels[base + 2u64],
+                    fb.pixels[base + 3u64],
+                )
+                let scaled_lanes = std.simd.u16x16.to_array(simd_div255_u16x16(d_w * inv_v))
+                let d_scaled = std.simd.u8x16.from_array([
+                    scaled_lanes[0].to_u8(), scaled_lanes[1].to_u8(), scaled_lanes[2].to_u8(), scaled_lanes[3].to_u8(),
+                    scaled_lanes[4].to_u8(), scaled_lanes[5].to_u8(), scaled_lanes[6].to_u8(), scaled_lanes[7].to_u8(),
+                    scaled_lanes[8].to_u8(), scaled_lanes[9].to_u8(), scaled_lanes[10].to_u8(), scaled_lanes[11].to_u8(),
+                    scaled_lanes[12].to_u8(), scaled_lanes[13].to_u8(), scaled_lanes[14].to_u8(), scaled_lanes[15].to_u8(),
+                ])
+                store_4_u8x16_to_pixels(mut fb.pixels[0..fb.pixels.len()], base, std.simd.u8x16.sat_add(src_v, d_scaled))
+                i += 4u64
+            }
+        }
+    }
+
+    while i < n {
+        let idx: u64 = row_start + i
+        fb.pixels[idx] = blend_pixel_scalar(fb.pixels[idx], color, fb.blend)
+        i += 1u64
+    }
+    n.to_u32()
+}
+
+/// Resolves a `2W x 2H` supersampled framebuffer into `W x H` via 2x2 box-filter averaging.
+pub fn Framebuffer.resolve_msaa_2x(src: Framebuffer) -> Framebuffer needs {} {
+    let dst_w: u32 = src.width / 2u32
+    let dst_h: u32 = src.height / 2u32
+    let dst: Framebuffer = Framebuffer.new(dst_w, dst_h)
+    dst.blend = src.blend
+    let sw: u64 = src.width.to_u64()
+    let dw: u64 = dst_w.to_u64()
+    for y in 0..dst_h {
+        let sy0: u64 = (y * 2u32).to_u64()
+        let sy1: u64 = sy0 + 1u64
+        for x in 0..dst_w {
+            let sx0: u64 = (x * 2u32).to_u64()
+            let sx1: u64 = sx0 + 1u64
+            let p00: Rgba8 = src.pixels[sy0 * sw + sx0]
+            let p10: Rgba8 = src.pixels[sy0 * sw + sx1]
+            let p01: Rgba8 = src.pixels[sy1 * sw + sx0]
+            let p11: Rgba8 = src.pixels[sy1 * sw + sx1]
+            let r: u8 = ((p00.r.to_u64() + p10.r.to_u64() + p01.r.to_u64() + p11.r.to_u64() + 2u64) / 4u64).to_u8()
+            let g: u8 = ((p00.g.to_u64() + p10.g.to_u64() + p01.g.to_u64() + p11.g.to_u64() + 2u64) / 4u64).to_u8()
+            let b: u8 = ((p00.b.to_u64() + p10.b.to_u64() + p01.b.to_u64() + p11.b.to_u64() + 2u64) / 4u64).to_u8()
+            let a: u8 = ((p00.a.to_u64() + p10.a.to_u64() + p01.a.to_u64() + p11.a.to_u64() + 2u64) / 4u64).to_u8()
+            let di: u64 = y.to_u64() * dw + x.to_u64()
+            dst.pixels[di] = Rgba8.new(r, g, b, a)
+            dst.depth[di] = src.depth[sy0 * sw + sx0]
+        }
+    }
+    dst
+}
+
+/// FNV-1a 64-bit checksum over `(r, g, b, a)` bytes of every pixel in row-major order.
+@overflow(wrap)
+pub fn Framebuffer.checksum(fb: Framebuffer) -> u64 needs {} {
+    let h: u64 = 0xcbf29ce484222325u64
+    let prime: u64 = 0x100000001b3u64
+    for i in 0..fb.pixels.len() {
+        let p: Rgba8 = fb.pixels[i]
+        h = (h ^ p.r.to_u64()) * prime
+        h = (h ^ p.g.to_u64()) * prime
+        h = (h ^ p.b.to_u64()) * prime
+        h = (h ^ p.a.to_u64()) * prime
+    }
+    h
+}
+
+/// Packs typed `Vec<Rgba8>` storage into an `image.Image` at the encoding boundary.
+pub fn Framebuffer.to_image(fb: Framebuffer) -> image.Image needs {} {
+    let raw: Vec<u8> = Vec.with_capacity(fb.pixels.len() * 4u64)
+    for i in 0..fb.pixels.len() {
+        let p: Rgba8 = fb.pixels[i]
+        raw.push(p.r)
+        raw.push(p.g)
+        raw.push(p.b)
+        raw.push(p.a)
+    }
+    image.Image { w: fb.width, h: fb.height, pixels: move raw }
+}
+
+/// Encodes `fb` as PNG bytes using Blood's `image.png_encode`.
+pub fn Framebuffer.encode_png(fb: Framebuffer) -> Vec<u8> fails { image.Error } {
+    image.png_encode(fb.to_image())?
+}

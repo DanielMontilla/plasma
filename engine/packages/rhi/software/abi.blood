@@ -1,0 +1,232 @@
+namespace plasma.rhi.software
+
+// --- ABI Isolation Layer (`plasma.rhi.drawlist`) ---
+
+// --- 2D Draw-List ABI Constants ---
+
+pub const INSTANCE_KIND_RECT: u32 = plasma.rhi.drawlist.INSTANCE_KIND_RECT
+pub const INSTANCE_KIND_CIRCLE: u32 = plasma.rhi.drawlist.INSTANCE_KIND_CIRCLE
+pub const INSTANCE_KIND_RING: u32 = plasma.rhi.drawlist.INSTANCE_KIND_RING
+pub const INSTANCE_KIND_SPRITE: u32 = plasma.rhi.drawlist.INSTANCE_KIND_SPRITE
+
+// --- 3D Draw-List ABI Constants ---
+
+pub const MESH_KIND_BOX: u32 = plasma.rhi.drawlist.MESH_KIND_BOX
+pub const MESH_KIND_SPHERE: u32 = plasma.rhi.drawlist.MESH_KIND_SPHERE
+
+pub const RENDER_FLAG_3D_MSAA_4X: u32 = plasma.rhi.drawlist.RENDER_FLAG_3D_MSAA_4X
+pub const RENDER_FLAG_3D_DEPTH_FOG: u32 = plasma.rhi.drawlist.RENDER_FLAG_3D_DEPTH_FOG
+pub const RENDER_FLAG_3D_SPECULAR: u32 = plasma.rhi.drawlist.RENDER_FLAG_3D_SPECULAR
+pub const RENDER_FLAG_3D_BACKFACE_CULL: u32 = plasma.rhi.drawlist.RENDER_FLAG_3D_BACKFACE_CULL
+
+// --- Typed Internal Frame & Instance Views ---
+
+/// Pure unpacked 2D frame parameters extracted from `(DrawListHeader, SceneUniforms)`.
+@derive(Copy, Eq, Show)
+pub struct Frame2DInput {
+    pub viewport_w: f32
+    pub viewport_h: f32
+    pub cam_x: f32
+    pub cam_y: f32
+    pub cam_zoom: f32
+    pub cam_cos: f32
+    pub cam_sin: f32
+    pub clear_rgba: u32
+}
+
+/// Pure unpacked 2D instance record decoupled from the upstream ABI namespace.
+@derive(Copy, Eq, Show)
+pub struct Instance2DInput {
+    pub pos_x: f32
+    pub pos_y: f32
+    pub half_w: f32
+    pub half_h: f32
+    pub cos_rot: f32
+    pub sin_rot: f32
+    pub corner_radius: f32
+    pub stroke_width: f32
+    pub uv_x: f32
+    pub uv_y: f32
+    pub uv_w: f32
+    pub uv_h: f32
+    pub rgba: u32
+    pub kind: u32
+    pub atlas_id: u32
+    pub flags: u32
+}
+
+/// Pure unpacked 3D frame parameters extracted from `(DrawList3DHeader, SceneUniforms3D)`.
+@derive(Eq, Show)
+pub struct Frame3DInput {
+    pub view_proj: plasma.math.Mat4
+    pub camera_pos: plasma.math.Vec3
+    pub light_dir: plasma.math.Vec3
+    pub clear_rgba: u32
+    pub clear_r: f32
+    pub clear_g: f32
+    pub clear_b: f32
+    pub exposure: f32
+    pub msaa_4x: bool
+    pub depth_fog: bool
+    pub specular: bool
+    pub backface_cull: bool
+}
+
+/// Pure unpacked 3D instance record decoupled from the upstream ABI namespace.
+@derive(Eq, Show)
+pub struct Instance3DInput {
+    pub model: plasma.math.Mat4
+    pub rgba: u32
+    pub mesh_kind: u32
+    pub material_flags: u32
+}
+
+/// Extracts `Frame2DInput` from the 2D draw-list header and scene uniforms.
+pub fn frame_2d_input(
+    header: plasma.rhi.drawlist.DrawListHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms,
+) -> Frame2DInput needs {} {
+    let zoom: f32 = if std.f32.is_finite(uniforms.cam_zoom) && uniforms.cam_zoom > 0.0001f32 {
+        uniforms.cam_zoom
+    } else {
+        1.0f32
+    }
+    let vw: f32 = if std.f32.is_finite(uniforms.viewport_w) && uniforms.viewport_w > 0.0f32 {
+        uniforms.viewport_w
+    } else {
+        header.viewport_width.to_f32()
+    }
+    let vh: f32 = if std.f32.is_finite(uniforms.viewport_h) && uniforms.viewport_h > 0.0f32 {
+        uniforms.viewport_h
+    } else {
+        header.viewport_height.to_f32()
+    }
+    Frame2DInput {
+        viewport_w: vw,
+        viewport_h: vh,
+        cam_x: uniforms.cam_x,
+        cam_y: uniforms.cam_y,
+        cam_zoom: zoom,
+        cam_cos: uniforms.cam_cos,
+        cam_sin: uniforms.cam_sin,
+        clear_rgba: header.clear_rgba,
+    }
+}
+
+/// Converts a `plasma.rhi.drawlist.Instance2D` into an `Instance2DInput`.
+pub fn instance_2d_input(inst: plasma.rhi.drawlist.Instance2D) -> Instance2DInput needs {} {
+    Instance2DInput {
+        pos_x: inst.pos_x,
+        pos_y: inst.pos_y,
+        half_w: inst.half_w,
+        half_h: inst.half_h,
+        cos_rot: inst.cos_rot,
+        sin_rot: inst.sin_rot,
+        corner_radius: inst.corner_radius,
+        stroke_width: inst.stroke_width,
+        uv_x: inst.uv_x,
+        uv_y: inst.uv_y,
+        uv_w: inst.uv_w,
+        uv_h: inst.uv_h,
+        rgba: inst.rgba,
+        kind: inst.kind,
+        atlas_id: inst.atlas_id,
+        flags: inst.flags,
+    }
+}
+
+/// Extracts `Frame3DInput` from the 3D draw-list header and scene uniforms.
+pub fn frame_3d_input(
+    header: plasma.rhi.drawlist.DrawList3DHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms3D,
+) -> Frame3DInput needs {} {
+    let vp: plasma.math.Mat4 = plasma.math.Mat4 { m: uniforms.view_proj }
+    let raw_light: plasma.math.Vec3 = plasma.math.Vec3.new(
+        uniforms.light_dir_x,
+        uniforms.light_dir_y,
+        uniforms.light_dir_z,
+    )
+    let norm_light: plasma.math.Vec3 = plasma.math.Vec3.normalize(raw_light)
+    let light_dir: plasma.math.Vec3 = if plasma.math.Vec3.length_squared(norm_light) > 0.5f32 {
+        norm_light
+    } else {
+        plasma.math.Vec3.normalize(plasma.math.Vec3.new(0.4f32, 0.85f32, 0.5f32))
+    }
+    let exposure: f32 = if std.f32.is_finite(uniforms.light_pad) && uniforms.light_pad > 0.0f32 {
+        uniforms.light_pad
+    } else {
+        1.0f32
+    }
+    let (cr, cg, cb, _ca): (f32, f32, f32, f32) = plasma.rhi.unpack_rgba_f32(header.clear_rgba)
+    Frame3DInput {
+        view_proj: vp,
+        camera_pos: plasma.math.Vec3.new(
+            uniforms.camera_pos_x,
+            uniforms.camera_pos_y,
+            uniforms.camera_pos_z,
+        ),
+        light_dir,
+        clear_rgba: header.clear_rgba,
+        clear_r: cr,
+        clear_g: cg,
+        clear_b: cb,
+        exposure,
+        msaa_4x: (header.flags & RENDER_FLAG_3D_MSAA_4X) != 0u32,
+        depth_fog: (header.flags & RENDER_FLAG_3D_DEPTH_FOG) != 0u32,
+        specular: (header.flags & RENDER_FLAG_3D_SPECULAR) != 0u32,
+        backface_cull: (header.flags & RENDER_FLAG_3D_BACKFACE_CULL) != 0u32,
+    }
+}
+
+/// Converts a `plasma.rhi.drawlist.Instance3D` into an `Instance3DInput`.
+pub fn instance_3d_input(inst: plasma.rhi.drawlist.Instance3D) -> Instance3DInput needs {} {
+    Instance3DInput {
+        model: plasma.math.Mat4 { m: inst.model },
+        rgba: inst.rgba,
+        mesh_kind: inst.mesh_kind,
+        material_flags: inst.material_flags,
+    }
+}
+
+// --- Public Entry Points ---
+
+/// Rasterizes a 2D draw list into `fb` without a sprite atlas (sprites render as tinted white quads).
+pub fn rasterize_2d(
+    mut fb: Framebuffer,
+    header: plasma.rhi.drawlist.DrawListHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms,
+    instances: [plasma.rhi.drawlist.Instance2D],
+) needs {} {
+    rasterize_2d_with_atlas(mut fb, header, uniforms, instances, .None)
+}
+
+/// Rasterizes a 2D draw list into `fb`, sampling `atlas` for `INSTANCE_KIND_SPRITE` instances.
+pub fn rasterize_2d_with_atlas(
+    mut fb: Framebuffer,
+    header: plasma.rhi.drawlist.DrawListHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms,
+    instances: [plasma.rhi.drawlist.Instance2D],
+    atlas: Option<SpriteAtlas>,
+) needs {} {
+    let frame: Frame2DInput = frame_2d_input(header, uniforms)
+    let unpacked: Vec<Instance2DInput> = Vec.with_capacity(instances.len())
+    for i in 0..instances.len() {
+        unpacked.push(instance_2d_input(instances[i]))
+    }
+    rasterize_2d_frame(mut fb, frame, unpacked.view_of(), atlas)
+}
+
+/// Rasterizes a 3D draw list into `fb` with ZO depth buffering, clipping, lighting, and optional 4x MSAA.
+pub fn rasterize_3d(
+    mut fb: Framebuffer,
+    header: plasma.rhi.drawlist.DrawList3DHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms3D,
+    instances: [plasma.rhi.drawlist.Instance3D],
+) needs {} {
+    let frame: Frame3DInput = frame_3d_input(header, uniforms)
+    let unpacked: Vec<Instance3DInput> = Vec.with_capacity(instances.len())
+    for i in 0..instances.len() {
+        unpacked.push(instance_3d_input(instances[i]))
+    }
+    rasterize_3d_frame(mut fb, frame, unpacked.view_of())
+}
