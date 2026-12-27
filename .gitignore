@@ -1,5 +1,8 @@
 .direnv/
-/node_modules/
+node_modules/
 /.blood-home/
 .agents/@montflow/references/*/source
 *.wasm
+.plasma/
+apps/website/dist/
+apps/website/.astro/

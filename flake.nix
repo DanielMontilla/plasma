@@ -51,7 +51,7 @@
                   rm -f "$tmp_installer"
                 fi
               fi
-              export PATH="$BLOOD_HOME/bin:$PATH"
+              export PATH="$BLOOD_HOME/bin:$root/node_modules/.bin:$PATH"
             '';
           };
         });

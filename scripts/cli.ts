@@ -16,7 +16,6 @@ import { CliError, Command, Flag } from "effect/cli"
 import { ChildProcessSpawner } from "effect/process"
 
 const WEB_TARGET_NAMES = [
-  "runner3d",
   "paddle3d",
   "dino",
   "render2d",
@@ -46,46 +45,40 @@ type NativeTarget = {
 type TargetSpec = WebTarget | NativeTarget
 
 const TARGETS = {
-  runner3d: {
-    kind: "web",
-    name: "runner3d",
-    packageDir: "games/runner_3d",
-    wasmOutput: "games/runner_3d/web/runner_3d.wasm",
-  },
   paddle3d: {
     kind: "web",
     name: "paddle3d",
-    packageDir: "examples/paddle_3d_webgpu",
-    wasmOutput: "examples/paddle_3d_webgpu/web/paddle_3d_webgpu.wasm",
+    packageDir: "engine/examples/paddle_3d_webgpu",
+    wasmOutput: "engine/examples/paddle_3d_webgpu/web/paddle_3d_webgpu.wasm",
   },
   dino: {
     kind: "web",
     name: "dino",
-    packageDir: "examples/dino_run_webgpu",
-    wasmOutput: "examples/dino_run_webgpu/web/dino_run_webgpu.wasm",
+    packageDir: "engine/examples/dino_run_webgpu",
+    wasmOutput: "engine/examples/dino_run_webgpu/web/dino_run_webgpu.wasm",
   },
   render2d: {
     kind: "web",
     name: "render2d",
-    packageDir: "examples/render_2d_web",
-    wasmOutput: "examples/render_2d_web/web/render_2d_web.wasm",
+    packageDir: "engine/examples/render_2d_web",
+    wasmOutput: "engine/examples/render_2d_web/web/render_2d_web.wasm",
   },
   pong: {
     kind: "web",
     name: "pong",
-    packageDir: "examples/pong_web",
-    wasmOutput: "examples/pong_web/web/pong_web.wasm",
+    packageDir: "engine/examples/pong_web",
+    wasmOutput: "engine/examples/pong_web/web/pong_web.wasm",
   },
   "tetris-web": {
     kind: "web",
     name: "tetris-web",
-    packageDir: "examples/tetris_web",
-    wasmOutput: "examples/tetris_web/web/tetris_web.wasm",
+    packageDir: "engine/examples/tetris_web",
+    wasmOutput: "engine/examples/tetris_web/web/tetris_web.wasm",
   },
   "tetris-tui": {
     kind: "native",
     name: "tetris-tui",
-    packageDir: "examples/tetris_tui",
+    packageDir: "engine/examples/tetris_tui",
   },
 } satisfies Record<TargetName, TargetSpec>
 
@@ -252,7 +245,7 @@ const buildTarget = (target: TargetSpec) =>
 
 const serveWeb = (port: Option.Option<number>) =>
   Effect.gen(function* () {
-    const args = ["run", "examples/web_server", "--"]
+    const args = ["run", "engine/examples/web_server", "--"]
     if (Option.isSome(port)) {
       if (port.value < 1 || port.value > 65535) {
         return yield* Effect.fail(
