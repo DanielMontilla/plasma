@@ -1211,17 +1211,17 @@ priv fn sync_draw_list_buffer(mut host: WasmDinoHost) needs { WasmAlloc, std.Uns
     }
 
     let base_addr: u64 = host.export_ptr.raw()
-    let header: plasma.rhi.webgpu.DrawListHeader = host.session.draw_list.header()
-    let hdr_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.DrawListHeader> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.DrawListHeader>(base_addr)
+    let header: plasma.rhi.drawlist.DrawListHeader = host.session.draw_list.header()
+    let hdr_ptr: std.ffi.MutPtr<plasma.rhi.drawlist.DrawListHeader> = std.ffi.MutPtr.from_raw<plasma.rhi.drawlist.DrawListHeader>(base_addr)
     hdr_ptr.write(header)
 
     let uniforms_addr: u64 = base_addr + header.uniform_offset_bytes.to_u64()
-    let uniforms_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.SceneUniforms> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.SceneUniforms>(uniforms_addr)
+    let uniforms_ptr: std.ffi.MutPtr<plasma.rhi.drawlist.SceneUniforms> = std.ffi.MutPtr.from_raw<plasma.rhi.drawlist.SceneUniforms>(uniforms_addr)
     uniforms_ptr.write(host.session.draw_list.uniforms())
 
     let inst_addr: u64 = base_addr + header.instance_offset_bytes.to_u64()
-    let inst_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.Instance2D> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.Instance2D>(inst_addr)
-    let instances: [plasma.rhi.webgpu.Instance2D] = host.session.draw_list.instances_view()
+    let inst_ptr: std.ffi.MutPtr<plasma.rhi.drawlist.Instance2D> = std.ffi.MutPtr.from_raw<plasma.rhi.drawlist.Instance2D>(inst_addr)
+    let instances: [plasma.rhi.drawlist.Instance2D] = host.session.draw_list.instances_view()
     for i in 0..instances.len() {
         inst_ptr.write_at(i, instances[i])
     }

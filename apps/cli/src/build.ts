@@ -25,7 +25,7 @@ export const generateWebShimPackage = (params: {
         Dep { name: "plasma.app" }
         Dep { name: "plasma.platform.web" }
         Dep { name: "plasma.rhi" }
-        Dep { name: "plasma.rhi.webgpu" }
+        Dep { name: "plasma.rhi.drawlist" }
     ]
 }
 `
@@ -70,17 +70,17 @@ priv fn sync_draw_list_2d(mut host: WasmAppHost) needs { WasmAlloc, std.Unsafe }
     }
 
     let base_addr: u64 = host.export_ptr.raw()
-    let header: plasma.rhi.webgpu.DrawListHeader = host.app.draw_list_2d.header()
-    let hdr_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.DrawListHeader> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.DrawListHeader>(base_addr)
+    let header: plasma.rhi.drawlist.DrawListHeader = host.app.draw_list_2d.header()
+    let hdr_ptr: std.ffi.MutPtr<plasma.rhi.drawlist.DrawListHeader> = std.ffi.MutPtr.from_raw<plasma.rhi.drawlist.DrawListHeader>(base_addr)
     hdr_ptr.write(header)
 
     let uniforms_addr: u64 = base_addr + header.uniform_offset_bytes.to_u64()
-    let uniforms_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.SceneUniforms> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.SceneUniforms>(uniforms_addr)
+    let uniforms_ptr: std.ffi.MutPtr<plasma.rhi.drawlist.SceneUniforms> = std.ffi.MutPtr.from_raw<plasma.rhi.drawlist.SceneUniforms>(uniforms_addr)
     uniforms_ptr.write(host.app.draw_list_2d.uniforms())
 
     let inst_addr: u64 = base_addr + header.instance_offset_bytes.to_u64()
-    let inst_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.Instance2D> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.Instance2D>(inst_addr)
-    let instances: [plasma.rhi.webgpu.Instance2D] = host.app.draw_list_2d.instances_view()
+    let inst_ptr: std.ffi.MutPtr<plasma.rhi.drawlist.Instance2D> = std.ffi.MutPtr.from_raw<plasma.rhi.drawlist.Instance2D>(inst_addr)
+    let instances: [plasma.rhi.drawlist.Instance2D] = host.app.draw_list_2d.instances_view()
     for i in 0..instances.len() {
         inst_ptr.write_at(i, instances[i])
     }
@@ -94,14 +94,14 @@ priv fn sync_draw_list_3d(mut host: WasmAppHost) needs { WasmAlloc, std.Unsafe }
     }
 
     let base_addr: u64 = host.export_ptr.raw()
-    let header: plasma.rhi.webgpu.DrawList3DHeader = host.app.draw_list_3d.header()
-    let hdr_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.DrawList3DHeader> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.DrawList3DHeader>(base_addr)
+    let header: plasma.rhi.drawlist.DrawList3DHeader = host.app.draw_list_3d.header()
+    let hdr_ptr: std.ffi.MutPtr<plasma.rhi.drawlist.DrawList3DHeader> = std.ffi.MutPtr.from_raw<plasma.rhi.drawlist.DrawList3DHeader>(base_addr)
     hdr_ptr.write(header)
 
     let uniforms_addr: u64 = base_addr + header.uniform_offset_bytes.to_u64()
     let u_f32: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(uniforms_addr)
     let u_u32: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(uniforms_addr)
-    let u: view plasma.rhi.webgpu.SceneUniforms3D = host.app.draw_list_3d.uniforms()
+    let u: view plasma.rhi.drawlist.SceneUniforms3D = host.app.draw_list_3d.uniforms()
     for i in 0..16u64 {
         u_f32.write_at(i, u.view_proj[i])
     }
@@ -124,7 +124,7 @@ priv fn sync_draw_list_3d(mut host: WasmAppHost) needs { WasmAlloc, std.Unsafe }
 
     let inst_base: u64 = base_addr + header.instance_offset_bytes.to_u64()
     let inst_stride: u64 = header.instance_stride_bytes.to_u64()
-    let instances: [plasma.rhi.webgpu.Instance3D] = host.app.draw_list_3d.instances_view()
+    let instances: [plasma.rhi.drawlist.Instance3D] = host.app.draw_list_3d.instances_view()
     for i in 0..instances.len() {
         let row_addr: u64 = inst_base + i * inst_stride
         let row_f32: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(row_addr)

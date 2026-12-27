@@ -55,26 +55,26 @@ test "DrawList3D header magic, version, offsets, alignment, revision, and defaul
     list.begin_frame(cam, plasma.math.Vec3.zero(), 1.25f32)
     let ident: plasma.math.Mat4 = plasma.math.Mat4.identity()
     list.push_instance(
-        move plasma.rhi.webgpu.Instance3D {
+        move plasma.rhi.drawlist.Instance3D {
             model: ident.m,
             rgba: plasma.rhi.pack_rgba(255u8, 128u8, 64u8, 255u8),
-            mesh_kind: plasma.rhi.webgpu.MESH_KIND_BOX,
+            mesh_kind: plasma.rhi.drawlist.MESH_KIND_BOX,
             material_flags: 0u32,
             pad0: 0u32,
         },
     )
     list.finish_frame()
 
-    let h1: plasma.rhi.webgpu.DrawList3DHeader = list.header()
-    assert h1.magic == plasma.rhi.webgpu.DRAW_LIST_3D_MAGIC
-    assert h1.version == plasma.rhi.webgpu.DRAW_LIST_3D_VERSION
+    let h1: plasma.rhi.drawlist.DrawList3DHeader = list.header()
+    assert h1.magic == plasma.rhi.drawlist.DRAW_LIST_3D_MAGIC
+    assert h1.version == plasma.rhi.drawlist.DRAW_LIST_3D_VERSION
     assert h1.revision == 1u32
     assert h1.viewport_width == 1280u32
     assert h1.viewport_height == 720u32
-    assert h1.uniform_offset_bytes == plasma.rhi.webgpu.UNIFORM_3D_OFFSET_BYTES
-    assert h1.uniform_bytes == plasma.rhi.webgpu.SCENE_UNIFORMS_3D_BYTES
-    assert h1.instance_offset_bytes == plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES
-    assert h1.instance_stride_bytes == plasma.rhi.webgpu.INSTANCE_3D_BYTES
+    assert h1.uniform_offset_bytes == plasma.rhi.drawlist.UNIFORM_3D_OFFSET_BYTES
+    assert h1.uniform_bytes == plasma.rhi.drawlist.SCENE_UNIFORMS_3D_BYTES
+    assert h1.instance_offset_bytes == plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES
+    assert h1.instance_stride_bytes == plasma.rhi.drawlist.INSTANCE_3D_BYTES
     assert h1.instance_count == 1u32
     assert h1.uniform_offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
     assert h1.instance_offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
@@ -82,7 +82,7 @@ test "DrawList3D header magic, version, offsets, alignment, revision, and defaul
     assert h1.total_bytes == 768u32
     assert list.total_bytes() == 768u64
 
-    let u1: view plasma.rhi.webgpu.SceneUniforms3D = list.uniforms()
+    let u1: view plasma.rhi.drawlist.SceneUniforms3D = list.uniforms()
     assert u1.instance_count == 1u32
     assert approx_eq(u1.time_sec, 1.25f32, 0.0001f32)
     assert approx_eq(u1.viewport_w, 1280.0f32, 0.0001f32)
@@ -96,13 +96,13 @@ test "DrawList3D header magic, version, offsets, alignment, revision, and defaul
     list.begin_frame(cam, plasma.math.Vec3.new(0.0f32, 3.0f32, 4.0f32), 2.5f32)
     list.finish_frame()
 
-    let h2: plasma.rhi.webgpu.DrawList3DHeader = list.header()
+    let h2: plasma.rhi.drawlist.DrawList3DHeader = list.header()
     assert h2.revision == 2u32
     assert h2.instance_count == 0u32
-    assert h2.total_bytes == plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES
+    assert h2.total_bytes == plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES
     assert h2.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
 
-    let u2: view plasma.rhi.webgpu.SceneUniforms3D = list.uniforms()
+    let u2: view plasma.rhi.drawlist.SceneUniforms3D = list.uniforms()
     assert u2.instance_count == 0u32
     assert approx_eq(u2.light_dir_x, 0.0f32, 0.0001f32)
     assert approx_eq(u2.light_dir_y, 0.6f32, 0.0001f32)
@@ -157,14 +157,14 @@ test "sys_collect_meshes and sys_build_draw_list_3d collect boxes and spheres an
         mut list,
     )
 
-    let insts: [plasma.rhi.webgpu.Instance3D] = list.instances_view()
+    let insts: [plasma.rhi.drawlist.Instance3D] = list.instances_view()
     assert insts.len() == 2u64
     assert list.header().instance_count == 2u32
     assert list.uniforms().instance_count == 2u32
 
     let expected_box_mat: plasma.math.Mat4 = box_tf.to_mat4()
     assert insts[0].rgba == box_rgba
-    assert insts[0].mesh_kind == plasma.rhi.webgpu.MESH_KIND_BOX
+    assert insts[0].mesh_kind == plasma.rhi.drawlist.MESH_KIND_BOX
     assert insts[0].material_flags == 0u32
     for i in 0..16u64 {
         assert approx_eq(insts[0].model[i], expected_box_mat.m[i], 0.0001f32)
@@ -172,7 +172,7 @@ test "sys_collect_meshes and sys_build_draw_list_3d collect boxes and spheres an
 
     let expected_sphere_mat: plasma.math.Mat4 = sphere_tf.to_mat4()
     assert insts[1].rgba == sphere_rgba
-    assert insts[1].mesh_kind == plasma.rhi.webgpu.MESH_KIND_SPHERE
+    assert insts[1].mesh_kind == plasma.rhi.drawlist.MESH_KIND_SPHERE
     assert insts[1].material_flags == 7u32
     for i in 0..16u64 {
         assert approx_eq(insts[1].model[i], expected_sphere_mat.m[i], 0.0001f32)
@@ -181,7 +181,7 @@ test "sys_collect_meshes and sys_build_draw_list_3d collect boxes and spheres an
 
 test "RenderSettings3D packs and unpacks DrawList3DHeader flags and exposure" {
     let def: RenderSettings3D = RenderSettings3D.default()
-    assert def.to_flags() == plasma.rhi.webgpu.RENDER_FLAGS_3D_DEFAULT
+    assert def.to_flags() == plasma.rhi.drawlist.RENDER_FLAGS_3D_DEFAULT
     assert RenderSettings3D.from_flags(def.to_flags()) == def
 
     let custom: RenderSettings3D = RenderSettings3D {
@@ -193,11 +193,11 @@ test "RenderSettings3D packs and unpacks DrawList3DHeader flags and exposure" {
         exposure: 1.35f32,
     }
     let flags: u32 = custom.to_flags()
-    assert (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_MSAA_4X) == 0u32
-    assert (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_BLUEPRINT_GRID) != 0u32
-    assert (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_DEPTH_FOG) == 0u32
-    assert (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_SPECULAR) != 0u32
-    assert (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_BACKFACE_CULL) == 0u32
+    assert (flags & plasma.rhi.drawlist.RENDER_FLAG_3D_MSAA_4X) == 0u32
+    assert (flags & plasma.rhi.drawlist.RENDER_FLAG_3D_BLUEPRINT_GRID) != 0u32
+    assert (flags & plasma.rhi.drawlist.RENDER_FLAG_3D_DEPTH_FOG) == 0u32
+    assert (flags & plasma.rhi.drawlist.RENDER_FLAG_3D_SPECULAR) != 0u32
+    assert (flags & plasma.rhi.drawlist.RENDER_FLAG_3D_BACKFACE_CULL) == 0u32
 
     let list: DrawList3D = DrawList3D.new()
     let cam: Camera3D = Camera3D.new(1280u32, 720u32)

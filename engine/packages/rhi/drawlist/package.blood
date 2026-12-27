@@ -1,0 +1,9 @@
+/// `plasma.rhi.drawlist`: pure `@repr(C)` backend-neutral 2D/3D draw-list buffer ABI layouts (`caps: []`).
+Package {
+    name: "plasma.rhi.drawlist"
+    caps: []
+    deps: [
+        Dep { name: "plasma.rhi" }
+        Dep { name: "abi", source: .Blood }
+    ]
+}

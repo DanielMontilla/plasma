@@ -560,14 +560,14 @@ priv fn sync_draw_list_buffer(mut host: WasmPaddle3DHost) needs { WasmAlloc, std
     }
 
     let base_addr: u64 = host.export_ptr.raw()
-    let header: plasma.rhi.webgpu.DrawList3DHeader = host.session.draw_list.header()
-    let hdr_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.DrawList3DHeader> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.DrawList3DHeader>(base_addr)
+    let header: plasma.rhi.drawlist.DrawList3DHeader = host.session.draw_list.header()
+    let hdr_ptr: std.ffi.MutPtr<plasma.rhi.drawlist.DrawList3DHeader> = std.ffi.MutPtr.from_raw<plasma.rhi.drawlist.DrawList3DHeader>(base_addr)
     hdr_ptr.write(header)
 
     let uniforms_addr: u64 = base_addr + header.uniform_offset_bytes.to_u64()
     let u_f32: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(uniforms_addr)
     let u_u32: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(uniforms_addr)
-    let u: view plasma.rhi.webgpu.SceneUniforms3D = host.session.draw_list.uniforms()
+    let u: view plasma.rhi.drawlist.SceneUniforms3D = host.session.draw_list.uniforms()
     for i in 0..16u64 {
         u_f32.write_at(i, u.view_proj[i])
     }
@@ -590,7 +590,7 @@ priv fn sync_draw_list_buffer(mut host: WasmPaddle3DHost) needs { WasmAlloc, std
 
     let inst_base: u64 = base_addr + header.instance_offset_bytes.to_u64()
     let inst_stride: u64 = header.instance_stride_bytes.to_u64()
-    let instances: [plasma.rhi.webgpu.Instance3D] = host.session.draw_list.instances_view()
+    let instances: [plasma.rhi.drawlist.Instance3D] = host.session.draw_list.instances_view()
     for i in 0..instances.len() {
         let row_addr: u64 = inst_base + i * inst_stride
         let row_f32: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(row_addr)

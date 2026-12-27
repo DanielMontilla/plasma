@@ -81,19 +81,19 @@ pub fn RenderSettings3D.default() -> RenderSettings3D needs {} {
 pub fn RenderSettings3D.to_flags(settings: RenderSettings3D) -> u32 needs {} {
     let flags: u32 = 0u32
     if settings.msaa_4x {
-        flags = flags | plasma.rhi.webgpu.RENDER_FLAG_3D_MSAA_4X
+        flags = flags | plasma.rhi.drawlist.RENDER_FLAG_3D_MSAA_4X
     }
     if settings.blueprint_grid {
-        flags = flags | plasma.rhi.webgpu.RENDER_FLAG_3D_BLUEPRINT_GRID
+        flags = flags | plasma.rhi.drawlist.RENDER_FLAG_3D_BLUEPRINT_GRID
     }
     if settings.depth_fog {
-        flags = flags | plasma.rhi.webgpu.RENDER_FLAG_3D_DEPTH_FOG
+        flags = flags | plasma.rhi.drawlist.RENDER_FLAG_3D_DEPTH_FOG
     }
     if settings.specular {
-        flags = flags | plasma.rhi.webgpu.RENDER_FLAG_3D_SPECULAR
+        flags = flags | plasma.rhi.drawlist.RENDER_FLAG_3D_SPECULAR
     }
     if settings.backface_cull {
-        flags = flags | plasma.rhi.webgpu.RENDER_FLAG_3D_BACKFACE_CULL
+        flags = flags | plasma.rhi.drawlist.RENDER_FLAG_3D_BACKFACE_CULL
     }
     flags
 }
@@ -101,11 +101,11 @@ pub fn RenderSettings3D.to_flags(settings: RenderSettings3D) -> u32 needs {} {
 /// Unpacks a `DrawList3DHeader.flags` bitmask into `RenderSettings3D` with default exposure `1.0`.
 pub fn RenderSettings3D.from_flags(flags: u32) -> RenderSettings3D needs {} {
     RenderSettings3D {
-        msaa_4x: (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_MSAA_4X) != 0u32,
-        blueprint_grid: (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_BLUEPRINT_GRID) != 0u32,
-        depth_fog: (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_DEPTH_FOG) != 0u32,
-        specular: (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_SPECULAR) != 0u32,
-        backface_cull: (flags & plasma.rhi.webgpu.RENDER_FLAG_3D_BACKFACE_CULL) != 0u32,
+        msaa_4x: (flags & plasma.rhi.drawlist.RENDER_FLAG_3D_MSAA_4X) != 0u32,
+        blueprint_grid: (flags & plasma.rhi.drawlist.RENDER_FLAG_3D_BLUEPRINT_GRID) != 0u32,
+        depth_fog: (flags & plasma.rhi.drawlist.RENDER_FLAG_3D_DEPTH_FOG) != 0u32,
+        specular: (flags & plasma.rhi.drawlist.RENDER_FLAG_3D_SPECULAR) != 0u32,
+        backface_cull: (flags & plasma.rhi.drawlist.RENDER_FLAG_3D_BACKFACE_CULL) != 0u32,
         exposure: 1.0f32,
     }
 }
@@ -167,35 +167,35 @@ pub fn Camera3D.view_projection_matrix(cam: Camera3D) -> plasma.math.Mat4 needs 
 
 /// Retained pure 3D draw-list builder producing `Instance3D` records and GPU-aligned headers.
 pub struct DrawList3D {
-    priv header: plasma.rhi.webgpu.DrawList3DHeader
-    priv uniforms: plasma.rhi.webgpu.SceneUniforms3D
-    priv instances: Vec<plasma.rhi.webgpu.Instance3D>
+    priv header: plasma.rhi.drawlist.DrawList3DHeader
+    priv uniforms: plasma.rhi.drawlist.SceneUniforms3D
+    priv instances: Vec<plasma.rhi.drawlist.Instance3D>
 }
 
-priv fn default_header_3d() -> plasma.rhi.webgpu.DrawList3DHeader needs {} {
-    plasma.rhi.webgpu.DrawList3DHeader {
-        magic: plasma.rhi.webgpu.DRAW_LIST_3D_MAGIC,
-        version: plasma.rhi.webgpu.DRAW_LIST_3D_VERSION,
+priv fn default_header_3d() -> plasma.rhi.drawlist.DrawList3DHeader needs {} {
+    plasma.rhi.drawlist.DrawList3DHeader {
+        magic: plasma.rhi.drawlist.DRAW_LIST_3D_MAGIC,
+        version: plasma.rhi.drawlist.DRAW_LIST_3D_VERSION,
         revision: 0u32,
         flags: 0u32,
         viewport_width: 0u32,
         viewport_height: 0u32,
         clear_rgba: 0u32,
-        uniform_offset_bytes: plasma.rhi.webgpu.UNIFORM_3D_OFFSET_BYTES,
-        uniform_bytes: plasma.rhi.webgpu.SCENE_UNIFORMS_3D_BYTES,
-        instance_offset_bytes: plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES,
+        uniform_offset_bytes: plasma.rhi.drawlist.UNIFORM_3D_OFFSET_BYTES,
+        uniform_bytes: plasma.rhi.drawlist.SCENE_UNIFORMS_3D_BYTES,
+        instance_offset_bytes: plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES,
         instance_count: 0u32,
-        instance_stride_bytes: plasma.rhi.webgpu.INSTANCE_3D_BYTES,
+        instance_stride_bytes: plasma.rhi.drawlist.INSTANCE_3D_BYTES,
         culled_count: 0u32,
-        total_bytes: plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES,
+        total_bytes: plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES,
         pad0: 0u32,
         pad1: 0u32,
     }
 }
 
-priv fn default_uniforms_3d() -> plasma.rhi.webgpu.SceneUniforms3D needs {} {
+priv fn default_uniforms_3d() -> plasma.rhi.drawlist.SceneUniforms3D needs {} {
     let ident: plasma.math.Mat4 = plasma.math.Mat4.identity()
-    plasma.rhi.webgpu.SceneUniforms3D {
+    plasma.rhi.drawlist.SceneUniforms3D {
         view_proj: ident.m,
         camera_pos_x: 0.0f32,
         camera_pos_y: 0.0f32,
@@ -260,7 +260,7 @@ pub fn DrawList3D.begin_frame_with_settings(
     list.header.clear_rgba = camera.clear_rgba
     list.header.instance_count = 0u32
     list.header.culled_count = 0u32
-    list.header.total_bytes = plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES
+    list.header.total_bytes = plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES
 
     list.uniforms.view_proj = vp.m
     list.uniforms.camera_pos_x = camera.position.x
@@ -292,7 +292,7 @@ pub fn DrawList3D.begin_frame(
 }
 
 /// Appends `inst` to the current frame's 3D draw list.
-pub fn DrawList3D.push_instance(mut list: DrawList3D, move inst: plasma.rhi.webgpu.Instance3D) needs {} {
+pub fn DrawList3D.push_instance(mut list: DrawList3D, move inst: plasma.rhi.drawlist.Instance3D) needs {} {
     list.instances.push(move inst)
 }
 
@@ -300,34 +300,34 @@ pub fn DrawList3D.push_instance(mut list: DrawList3D, move inst: plasma.rhi.webg
 /// and synchronizing instance counts in the header and uniform block.
 pub fn DrawList3D.finish_frame(mut list: DrawList3D) needs {} {
     let count: u32 = list.instances.len().to_u32()
-    let raw_bytes: u32 = plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES + count * plasma.rhi.webgpu.INSTANCE_3D_BYTES
+    let raw_bytes: u32 = plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES + count * plasma.rhi.drawlist.INSTANCE_3D_BYTES
     let aligned_bytes: u32 = plasma.rhi.align_up_u32(raw_bytes, plasma.rhi.WEBGPU_ROW_ALIGN) ?? raw_bytes
 
-    list.header.magic = plasma.rhi.webgpu.DRAW_LIST_3D_MAGIC
-    list.header.version = plasma.rhi.webgpu.DRAW_LIST_3D_VERSION
+    list.header.magic = plasma.rhi.drawlist.DRAW_LIST_3D_MAGIC
+    list.header.version = plasma.rhi.drawlist.DRAW_LIST_3D_VERSION
     list.header.revision += 1u32
-    list.header.uniform_offset_bytes = plasma.rhi.webgpu.UNIFORM_3D_OFFSET_BYTES
-    list.header.uniform_bytes = plasma.rhi.webgpu.SCENE_UNIFORMS_3D_BYTES
-    list.header.instance_offset_bytes = plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES
+    list.header.uniform_offset_bytes = plasma.rhi.drawlist.UNIFORM_3D_OFFSET_BYTES
+    list.header.uniform_bytes = plasma.rhi.drawlist.SCENE_UNIFORMS_3D_BYTES
+    list.header.instance_offset_bytes = plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES
     list.header.instance_count = count
-    list.header.instance_stride_bytes = plasma.rhi.webgpu.INSTANCE_3D_BYTES
+    list.header.instance_stride_bytes = plasma.rhi.drawlist.INSTANCE_3D_BYTES
     list.header.total_bytes = aligned_bytes
 
     list.uniforms.instance_count = count
 }
 
 /// Returns the current `DrawList3DHeader`.
-pub fn DrawList3D.header(list: DrawList3D) -> plasma.rhi.webgpu.DrawList3DHeader needs {} {
+pub fn DrawList3D.header(list: DrawList3D) -> plasma.rhi.drawlist.DrawList3DHeader needs {} {
     list.header
 }
 
 /// Borrows the current `SceneUniforms3D` in place.
-pub fn DrawList3D.uniforms(list: DrawList3D) -> view plasma.rhi.webgpu.SceneUniforms3D from { list } needs {} {
+pub fn DrawList3D.uniforms(list: DrawList3D) -> view plasma.rhi.drawlist.SceneUniforms3D from { list } needs {} {
     list.uniforms
 }
 
 /// Borrows the contiguous `Instance3D` slice for the finalized frame.
-pub fn DrawList3D.instances_view(list: DrawList3D) -> [plasma.rhi.webgpu.Instance3D] needs {} {
+pub fn DrawList3D.instances_view(list: DrawList3D) -> [plasma.rhi.drawlist.Instance3D] needs {} {
     list.instances.view_of()
 }
 
@@ -346,11 +346,11 @@ pub fn sys_collect_meshes(
         if m.visible && (t.scale.x != 0.0f32 || t.scale.y != 0.0f32 || t.scale.z != 0.0f32) {
             let model: plasma.math.Mat4 = t.to_mat4()
             let mesh_kind: u32 = match m.kind {
-                .Box => plasma.rhi.webgpu.MESH_KIND_BOX,
-                .Sphere => plasma.rhi.webgpu.MESH_KIND_SPHERE,
+                .Box => plasma.rhi.drawlist.MESH_KIND_BOX,
+                .Sphere => plasma.rhi.drawlist.MESH_KIND_SPHERE,
             }
             list.push_instance(
-                move plasma.rhi.webgpu.Instance3D {
+                move plasma.rhi.drawlist.Instance3D {
                     model: model.m,
                     rgba: m.material.rgba,
                     mesh_kind,
