@@ -1,0 +1,108 @@
+namespace plasma.cookbook
+
+// Cookbook: Smooth 3-lane movement, banking rotation, and deterministic obstacle spawning.
+//
+// Combines:
+// - `plasma.math.clamp_i32` to keep the target lane index in `[-1, 1]`.
+// - `plasma.math.damp` for frame-rate independent lateral smoothing and roll banking.
+// - `plasma.math.Transform3D.with_yaw_pitch_roll` and `plasma.math.Quat.from_yaw_pitch_roll`
+//   for clean Euler/quaternion orientation updates.
+// - `plasma.math.Rng.chance` and `plasma.math.Rng.range_u32` for deterministic obstacle placement.
+
+/// Runner state tracking a discrete lane (`-1`, `0`, `1`) and smoothed 3D transform.
+@derive(Copy, Eq, Show)
+pub struct LaneRunner {
+    pub lane: i32
+    pub x: f32
+    pub roll: f32
+    pub transform: plasma.math.Transform3D
+}
+
+/// Constructs a `LaneRunner` centered in lane `0` at the origin.
+pub fn LaneRunner.new() -> LaneRunner needs {} {
+    LaneRunner {
+        lane: 0,
+        x: 0.0f32,
+        roll: 0.0f32,
+        transform: plasma.math.Transform3D.identity(),
+    }
+}
+
+/// Shifts the target lane by `delta`, clamped to the valid 3-lane range `[-1, 1]`.
+pub fn LaneRunner.shift_lane(mut runner: LaneRunner, delta: i32) needs {} {
+    runner.lane = plasma.math.clamp_i32(runner.lane + delta, -1, 1)
+}
+
+/// Advances lateral position and banking roll toward the active lane over step `dt`.
+pub fn LaneRunner.step(mut runner: LaneRunner, lane_width: f32, dt: f32) needs {} {
+    let target_x: f32 = runner.lane.to_f32() * lane_width
+    let next_x: f32 = plasma.math.damp(runner.x, target_x, 12.0f32, dt)
+    let lateral_vel: f32 = if dt > 0.0f32 {
+        (next_x - runner.x) / dt
+    } else {
+        0.0f32
+    }
+    let target_roll: f32 = plasma.math.clamp_f32(-lateral_vel * 0.04f32, -0.35f32, 0.35f32)
+    runner.roll = plasma.math.damp(runner.roll, target_roll, 14.0f32, dt)
+    runner.x = next_x
+    runner.transform.position.x = next_x
+    runner.transform = runner.transform.with_yaw_pitch_roll(0.0f32, 0.0f32, runner.roll)
+}
+
+/// Deterministically decides whether to spawn an obstacle and picks a lane in `[-1, 1]`.
+pub fn spawn_obstacle_lane(mut rng: plasma.math.Rng, spawn_chance: f32) -> Option<i32> needs {} {
+    if !rng.chance(spawn_chance) {
+        return .None
+    }
+    let lane_idx: u32 = rng.range_u32(3u32)
+    .Some(lane_idx.to_i32() - 1)
+}
+
+test "cookbook: lane clamping, damped switching, and quaternion banking" {
+    let runner: LaneRunner = LaneRunner.new()
+
+    // Shifting past the outermost lane clamps cleanly to [-1, 1].
+    runner.shift_lane(1)
+    runner.shift_lane(1)
+    assert runner.lane == 1
+
+    runner.shift_lane(-5)
+    assert runner.lane == -1
+
+    // Step 30 fixed ticks at 60 Hz toward lane -1 (target x = -2.0).
+    let dt: f32 = 1.0f32 / 60.0f32
+    let saw_bank: bool = false
+    for _tick in 0..30u64 {
+        runner.step(2.0f32, dt)
+        if std.f32.abs(runner.roll) > 0.01f32 {
+            saw_bank = true
+        }
+    }
+    assert saw_bank
+    assert std.f32.abs(runner.x - (-2.0f32)) < 0.01f32
+    assert std.f32.abs(runner.transform.position.x - runner.x) < 0.0001f32
+
+    // Verify Transform3D.with_yaw_pitch_roll matches Quat.from_yaw_pitch_roll.
+    let expected_q: plasma.math.Quat = plasma.math.Quat.from_yaw_pitch_roll(0.0f32, 0.0f32, runner.roll)
+    let expected_rot: plasma.math.Vec3 = plasma.math.Quat.to_euler_xyz(expected_q)
+    assert std.f32.abs(runner.transform.rotation.x - expected_rot.x) < 0.0001f32
+    assert std.f32.abs(runner.transform.rotation.y - expected_rot.y) < 0.0001f32
+    assert std.f32.abs(runner.transform.rotation.z - expected_rot.z) < 0.0001f32
+}
+
+test "cookbook: deterministic obstacle lane spawning with Rng" {
+    let rng_a: plasma.math.Rng = plasma.math.Rng.new(42u64)
+    let rng_b: plasma.math.Rng = plasma.math.Rng.new(42u64)
+
+    let spawned_count: u32 = 0u32
+    for _step in 0..64u64 {
+        let a: Option<i32> = spawn_obstacle_lane(mut rng_a, 0.5f32)
+        let b: Option<i32> = spawn_obstacle_lane(mut rng_b, 0.5f32)
+        assert a == b
+        if a is .Some(lane) {
+            assert lane >= -1 && lane <= 1
+            spawned_count += 1u32
+        }
+    }
+    assert spawned_count > 0u32 && spawned_count < 64u32
+}

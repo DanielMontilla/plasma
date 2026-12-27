@@ -159,7 +159,7 @@ pub struct DrawList3DHeader {
 
 /// Stable 128-byte `@repr(C)` per-frame 3D uniform block matching WGSL `mat4x4<f32>` and `vec4` alignment.
 @repr(C)
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct SceneUniforms3D {
     pub view_proj: [f32; 16]
     pub camera_pos_x: f32
@@ -182,7 +182,7 @@ pub struct SceneUniforms3D {
 
 /// Stable 80-byte `@repr(C)` per-instance 3D GPU record matching WGSL storage-buffer layout.
 @repr(C)
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct Instance3D {
     pub model: [f32; 16]
     pub rgba: u32

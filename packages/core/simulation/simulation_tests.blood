@@ -140,3 +140,33 @@ test "despawned slots recycle cleanly with bumped generation across ticks" {
     assert world.healths.get(second)? == Health { current: 15, max: 25 }
     assert (try world.positions.remove(first)) == .Err(.StaleGeneration)
 }
+
+test "SimWorld.despawn removes entity across all columns and ignores stale handles" {
+    let world: SimWorld = SimWorld.new()
+    let e0: plasma.entity.EntityId = world.entities.spawn()?
+    world.positions.insert(e0, Position { x: 1.0, y: 2.0 })
+    world.velocities.insert(e0, Velocity { dx: 3.0, dy: 4.0 })
+    world.healths.insert(e0, Health { current: 10, max: 10 })
+
+    assert world.despawn(e0)
+    assert !world.entities.is_alive(e0)
+    assert !world.positions.contains(e0)
+    assert !world.velocities.contains(e0)
+    assert !world.healths.contains(e0)
+
+    // Recycling slot 0 yields generation 1; despawning stale e0 returns false and preserves e1.
+    let e1: plasma.entity.EntityId = world.entities.spawn()?
+    assert e1.index == e0.index && e1.generation == e0.generation + 1
+    world.positions.insert(e1, Position { x: 9.0, y: 8.0 })
+    world.velocities.insert(e1, Velocity { dx: -1.0, dy: -2.0 })
+    world.healths.insert(e1, Health { current: 25, max: 25 })
+
+    assert !world.despawn(e0)
+    assert world.entities.is_alive(e1)
+    assert world.positions.get(e1)? == Position { x: 9.0, y: 8.0 }
+    assert world.velocities.get(e1)? == Velocity { dx: -1.0, dy: -2.0 }
+    assert world.healths.get(e1)? == Health { current: 25, max: 25 }
+    assert world.positions.check_invariants()
+    assert world.velocities.check_invariants()
+    assert world.healths.check_invariants()
+}

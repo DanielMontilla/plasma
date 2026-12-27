@@ -1,0 +1,98 @@
+namespace plasma.cookbook
+
+// Cookbook: 3D AABB hit detection with forgiving pickups and tight hazards.
+//
+// Combines:
+// - `plasma.math.Aabb3D.from_center_half_extents` for entity hitboxes.
+// - `plasma.math.Aabb3D.expand` with negative margins to tighten hazard hitboxes and
+//   positive margins to pad pickup hitboxes.
+// - `plasma.math.Aabb3D.from_min_max` and `plasma.math.Aabb3D.contains_point` for playable bounds.
+// - `plasma.math.Aabb3D.intersects` for 3D overlap checks.
+
+/// Builds a tight hazard hitbox by shrinking the visual bounding box by `shrink` on each axis.
+pub fn hazard_hitbox(
+    center: plasma.math.Vec3,
+    half_extents: plasma.math.Vec3,
+    shrink: plasma.math.Vec3,
+) -> plasma.math.Aabb3D needs {} {
+    let visual: plasma.math.Aabb3D = plasma.math.Aabb3D.from_center_half_extents(center, half_extents)
+    plasma.math.Aabb3D.expand(visual, plasma.math.Vec3.neg(shrink))
+}
+
+/// Builds a forgiving pickup hitbox by expanding the visual bounding box by `pad` on each axis.
+pub fn pickup_hitbox(
+    center: plasma.math.Vec3,
+    half_extents: plasma.math.Vec3,
+    pad: plasma.math.Vec3,
+) -> plasma.math.Aabb3D needs {} {
+    let visual: plasma.math.Aabb3D = plasma.math.Aabb3D.from_center_half_extents(center, half_extents)
+    plasma.math.Aabb3D.expand(visual, pad)
+}
+
+/// Returns `true` when `point` lies inside the corridor bounded by corners `a` and `b`.
+pub fn is_inside_corridor(
+    corner_a: plasma.math.Vec3,
+    corner_b: plasma.math.Vec3,
+    point: plasma.math.Vec3,
+) -> bool needs {} {
+    let corridor: plasma.math.Aabb3D = plasma.math.Aabb3D.from_min_max(corner_a, corner_b)
+    plasma.math.Aabb3D.contains_point(corridor, point)
+}
+
+test "cookbook: tight hazard hitbox vs forgiving pickup hitbox" {
+    let player_half: plasma.math.Vec3 = plasma.math.Vec3.new(0.4f32, 0.9f32, 0.4f32)
+    let player_box: plasma.math.Aabb3D = plasma.math.Aabb3D.from_center_half_extents(
+        plasma.math.Vec3.new(0.0f32, 0.9f32, 0.0f32),
+        player_half,
+    )
+
+    // Visual obstacle sits at x = 0.85 with half-width 0.5 (touches player at x = 0.35..0.40).
+    let obstacle_center: plasma.math.Vec3 = plasma.math.Vec3.new(0.85f32, 0.5f32, 0.0f32)
+    let obstacle_half: plasma.math.Vec3 = plasma.math.Vec3.new(0.5f32, 0.5f32, 0.5f32)
+    let visual_box: plasma.math.Aabb3D = plasma.math.Aabb3D.from_center_half_extents(
+        obstacle_center,
+        obstacle_half,
+    )
+    assert plasma.math.Aabb3D.intersects(player_box, visual_box)
+
+    // Shrinking the hazard by 0.1m lets a narrow graze pass without a hit.
+    let tight_hazard: plasma.math.Aabb3D = hazard_hitbox(
+        obstacle_center,
+        obstacle_half,
+        plasma.math.Vec3.new(0.1f32, 0.1f32, 0.1f32),
+    )
+    assert !plasma.math.Aabb3D.intersects(player_box, tight_hazard)
+
+    // Moving the hazard directly into the player's lane triggers a collision.
+    let direct_hazard: plasma.math.Aabb3D = hazard_hitbox(
+        plasma.math.Vec3.new(0.3f32, 0.5f32, 0.0f32),
+        obstacle_half,
+        plasma.math.Vec3.new(0.1f32, 0.1f32, 0.1f32),
+    )
+    assert plasma.math.Aabb3D.intersects(player_box, direct_hazard)
+
+    // A pickup slightly outside the visual overlap is still collected when padded by 0.25m.
+    let pickup_center: plasma.math.Vec3 = plasma.math.Vec3.new(0.8f32, 0.9f32, 0.0f32)
+    let pickup_half: plasma.math.Vec3 = plasma.math.Vec3.new(0.25f32, 0.25f32, 0.25f32)
+    let raw_pickup: plasma.math.Aabb3D = plasma.math.Aabb3D.from_center_half_extents(
+        pickup_center,
+        pickup_half,
+    )
+    assert !plasma.math.Aabb3D.intersects(player_box, raw_pickup)
+
+    let generous_pickup: plasma.math.Aabb3D = pickup_hitbox(
+        pickup_center,
+        pickup_half,
+        plasma.math.Vec3.new(0.25f32, 0.25f32, 0.25f32),
+    )
+    assert plasma.math.Aabb3D.intersects(player_box, generous_pickup)
+}
+
+test "cookbook: corridor containment with Aabb3D.from_min_max and contains_point" {
+    // Corners can be supplied in any order; from_min_max normalizes min <= max per axis.
+    let c1: plasma.math.Vec3 = plasma.math.Vec3.new(3.0f32, 5.0f32, 10.0f32)
+    let c2: plasma.math.Vec3 = plasma.math.Vec3.new(-3.0f32, 0.0f32, -50.0f32)
+
+    assert is_inside_corridor(c1, c2, plasma.math.Vec3.new(0.0f32, 1.0f32, -12.0f32))
+    assert !is_inside_corridor(c1, c2, plasma.math.Vec3.new(4.5f32, 1.0f32, -12.0f32))
+}

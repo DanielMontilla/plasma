@@ -77,7 +77,7 @@ test "A/D and Left/Right move paddle around 360 degree circle with camera center
     for i in 1..15 {
         let _ = s.step(now + i * TICK_INTERVAL_NS)
     }
-    assert s.paddle_angle > 5.0f32 && s.paddle_angle < TAU
+    assert s.paddle_angle > 5.0f32 && s.paddle_angle < plasma.math.TAU
     assert s.push_key('a', plasma.platform.web.KEY_PHASE_RELEASE, 0u32)
 
     // Moving right continuously orbits around the circle, keeping the paddle at ORBIT_RADIUS
@@ -87,7 +87,7 @@ test "A/D and Left/Right move paddle around 360 degree circle with camera center
     let saw_roll_tilt: bool = false
     for i in 15..240 {
         let _ = s.step(now + i * TICK_INTERVAL_NS)
-        assert s.paddle_angle >= 0.0f32 && s.paddle_angle < TAU
+        assert s.paddle_angle >= 0.0f32 && s.paddle_angle < plasma.math.TAU
         let r: f32 = std.f32.sqrt(s.paddle_x * s.paddle_x + s.paddle_z * s.paddle_z)
         assert std.f32.abs(r - ORBIT_RADIUS) < 0.01f32
         let cam_r: f32 = std.f32.sqrt(s.camera.target.x * s.camera.target.x + s.camera.target.z * s.camera.target.z)
@@ -128,7 +128,7 @@ test "render settings and FOV updates propagate to DrawList3DHeader and Camera3D
 
     assert s.draw_list.header().flags == custom_flags
     assert std.f32.abs(s.draw_list.uniforms().light_pad - 1.25f32) < 0.001f32
-    assert std.f32.abs(s.camera.fov_y_rad - 65.0f32 * DEG_TO_RAD) < 0.001f32
+    assert std.f32.abs(s.camera.fov_y_rad - 65.0f32 * plasma.math.DEG_TO_RAD) < 0.001f32
 }
 
 test "missing the ball lets it fall below floor, increments misses, resets bounces, and respawns" {
@@ -162,17 +162,13 @@ test "missing the ball lets it fall below floor, increments misses, resets bounc
     assert s.ball_y > 2.0f32
 }
 
-test "euler_zyx_from_yrp matches Ry(yaw) * Rz(roll) * Rx(pitch) around 360 degrees" {
+test "paddle_orientation matches Ry(yaw) * Rz(roll) * Rx(pitch) around 360 degrees" {
     let roll: f32 = 0.25f32
     let pitch: f32 = -0.12f32
     for step in 0..16 {
-        let yaw: f32 = -(step.to_f32() * TAU / 16.0f32)
-        let euler: plasma.math.Vec3 = euler_zyx_from_yrp(yaw, roll, pitch)
-        let got: plasma.math.Mat4 = plasma.math.Mat4.from_trs(
-            plasma.math.Vec3.zero(),
-            euler,
-            plasma.math.Vec3.one(),
-        )
+        let yaw: f32 = -(step.to_f32() * plasma.math.TAU / 16.0f32)
+        let orientation: plasma.math.Quat = paddle_orientation(yaw, roll, pitch)
+        let got: plasma.math.Mat4 = plasma.math.Transform3D.identity().with_quat(orientation).to_mat4()
         let expected: plasma.math.Mat4 = plasma.math.Mat4.mul(
             plasma.math.Mat4.rotation_y(yaw),
             plasma.math.Mat4.mul(

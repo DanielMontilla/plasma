@@ -253,3 +253,36 @@ test "distance progression automatically expands track from 3 to 5 to 7 lanes" {
     let _ = s.step(now + 2u64 * TICK_INTERVAL_NS)
     assert s.active_lanes == 7u32
 }
+
+test "hidden lane dividers use Mesh3D.visible == false with non-zero scale" {
+    let s: Runner3DSession = Runner3DSession.new(1280u32, 720u32)
+    assert s.active_lanes == 3u32
+
+    let active_dividers: u32 = s.active_lanes - 1u32
+    let marker_ents: [plasma.entity.EntityId] = s.markers.entities()
+    let marker_vals: [TrackMarker] = s.markers.as_slice()
+    let visible_count: u32 = 0u32
+    let hidden_count: u32 = 0u32
+    for i in 0..marker_ents.len() {
+        let ent: plasma.entity.EntityId = marker_ents[i]
+        let mk: TrackMarker = marker_vals[i]
+        let .Some(mesh) = s.meshes.get_view(ent) else {
+            assert false
+            continue
+        }
+        let .Some(tf) = s.transforms.get_view(ent) else {
+            assert false
+            continue
+        }
+        assert tf.scale.x > 0.0f32 && tf.scale.y > 0.0f32 && tf.scale.z > 0.0f32
+        if mk.divider_index < active_dividers {
+            assert mesh.visible
+            visible_count += 1u32
+        } else {
+            assert !mesh.visible
+            hidden_count += 1u32
+        }
+    }
+    assert visible_count == 2u32 * MARKER_ROWS
+    assert hidden_count == 4u32 * MARKER_ROWS
+}

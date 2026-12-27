@@ -1,5 +1,73 @@
 namespace plasma.math
 
+// --- Scalar Constants & Smoothing Helpers (`needs {}`) ---
+
+/// Archimedes' constant `pi`.
+pub const PI: f32 = std.f32.PI
+
+/// Full circle constant `tau = 2 * pi`.
+pub const TAU: f32 = std.f32.TAU
+
+/// Multiplier converting degrees to radians (`pi / 180`).
+pub const DEG_TO_RAD: f32 = std.f32.PI / 180.0f32
+
+/// Multiplier converting radians to degrees (`180 / pi`).
+pub const RAD_TO_DEG: f32 = 180.0f32 / std.f32.PI
+
+/// Clamps `x` to the inclusive range `[lo, hi]` (normalizing bounds if `lo > hi`).
+pub fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 needs {} {
+    let min_v: f32 = if lo <= hi { lo } else { hi }
+    let max_v: f32 = if lo <= hi { hi } else { lo }
+    if x < min_v {
+        min_v
+    } else if x > max_v {
+        max_v
+    } else {
+        x
+    }
+}
+
+/// Clamps `x` to the inclusive range `[lo, hi]` (normalizing bounds if `lo > hi`).
+pub fn clamp_i32(x: i32, lo: i32, hi: i32) -> i32 needs {} {
+    let min_v: i32 = if lo <= hi { lo } else { hi }
+    let max_v: i32 = if lo <= hi { hi } else { lo }
+    if x < min_v {
+        min_v
+    } else if x > max_v {
+        max_v
+    } else {
+        x
+    }
+}
+
+/// Clamps `x` to the inclusive range `[lo, hi]` (normalizing bounds if `lo > hi`).
+pub fn clamp_u32(x: u32, lo: u32, hi: u32) -> u32 needs {} {
+    let min_v: u32 = if lo <= hi { lo } else { hi }
+    let max_v: u32 = if lo <= hi { hi } else { lo }
+    if x < min_v {
+        min_v
+    } else if x > max_v {
+        max_v
+    } else {
+        x
+    }
+}
+
+/// Linearly interpolates between `a` (`t = 0`) and `b` (`t = 1`).
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 needs {} {
+    a + (b - a) * t
+}
+
+/// Frame-rate independent exponential damping toward `target` with rate `lambda` over step `dt`.
+/// Returns `current` unchanged when `lambda <= 0` or `dt <= 0`.
+pub fn damp(current: f32, target: f32, lambda: f32, dt: f32) -> f32 needs {} {
+    if lambda <= 0.0f32 || dt <= 0.0f32 {
+        return current
+    }
+    let alpha: f32 = 1.0f32 - std.f32.exp(-lambda * dt)
+    lerp(current, target, alpha)
+}
+
 // --- Pure 2D Vector & Transform Primitives (`needs {}`) ---
 
 /// 2D floating-point vector.
@@ -381,4 +449,318 @@ pub fn Transform3D.from_trs(position: Vec3, rotation: Vec3, scale: Vec3) -> Tran
 /// Converts `t` into a column-major 4x4 model matrix (`T * Rz * Ry * Rx * S`).
 pub fn Transform3D.to_mat4(t: Transform3D) -> Mat4 needs {} {
     Mat4.from_trs(t.position, t.rotation, t.scale)
+}
+
+/// Constructs a `Transform3D` from `position`, intrinsic `yaw`/`pitch`/`roll` (radians), and `scale`.
+pub fn Transform3D.from_yaw_pitch_roll(
+    position: Vec3,
+    yaw: f32,
+    pitch: f32,
+    roll: f32,
+    scale: Vec3,
+) -> Transform3D needs {} {
+    let q: Quat = Quat.from_yaw_pitch_roll(yaw, pitch, roll)
+    Transform3D { position, rotation: Quat.to_euler_xyz(q), scale }
+}
+
+/// Returns a copy of `t` with its rotation replaced by intrinsic `yaw`/`pitch`/`roll` (radians).
+pub fn Transform3D.with_yaw_pitch_roll(
+    t: Transform3D,
+    yaw: f32,
+    pitch: f32,
+    roll: f32,
+) -> Transform3D needs {} {
+    let q: Quat = Quat.from_yaw_pitch_roll(yaw, pitch, roll)
+    Transform3D { position: t.position, rotation: Quat.to_euler_xyz(q), scale: t.scale }
+}
+
+/// Returns a copy of `t` with its rotation replaced by quaternion `q`.
+pub fn Transform3D.with_quat(t: Transform3D, q: Quat) -> Transform3D needs {} {
+    Transform3D { position: t.position, rotation: Quat.to_euler_xyz(q), scale: t.scale }
+}
+
+// --- Pure 3D Axis-Aligned Bounding Box (`needs {}`) ---
+
+/// 3D axis-aligned bounding box defined by inclusive `min` and `max` corners.
+@derive(Copy, Eq, Show)
+pub struct Aabb3D {
+    pub min: Vec3
+    pub max: Vec3
+}
+
+/// Constructs an `Aabb3D` from `center` and `half_extents` (taking `abs` per axis so `min <= max`).
+pub fn Aabb3D.from_center_half_extents(center: Vec3, half_extents: Vec3) -> Aabb3D needs {} {
+    let hx: f32 = std.f32.abs(half_extents.x)
+    let hy: f32 = std.f32.abs(half_extents.y)
+    let hz: f32 = std.f32.abs(half_extents.z)
+    Aabb3D {
+        min: Vec3 { x: center.x - hx, y: center.y - hy, z: center.z - hz },
+        max: Vec3 { x: center.x + hx, y: center.y + hy, z: center.z + hz },
+    }
+}
+
+/// Constructs an `Aabb3D` from two arbitrary corner points, normalizing `min <= max` per axis.
+pub fn Aabb3D.from_min_max(a: Vec3, b: Vec3) -> Aabb3D needs {} {
+    Aabb3D {
+        min: Vec3 {
+            x: if a.x <= b.x { a.x } else { b.x },
+            y: if a.y <= b.y { a.y } else { b.y },
+            z: if a.z <= b.z { a.z } else { b.z },
+        },
+        max: Vec3 {
+            x: if a.x >= b.x { a.x } else { b.x },
+            y: if a.y >= b.y { a.y } else { b.y },
+            z: if a.z >= b.z { a.z } else { b.z },
+        },
+    }
+}
+
+/// Returns the center point of `b`.
+pub fn Aabb3D.center(b: Aabb3D) -> Vec3 needs {} {
+    Vec3 {
+        x: (b.min.x + b.max.x) * 0.5f32,
+        y: (b.min.y + b.max.y) * 0.5f32,
+        z: (b.min.z + b.max.z) * 0.5f32,
+    }
+}
+
+/// Returns the half-extents of `b` along each axis.
+pub fn Aabb3D.half_extents(b: Aabb3D) -> Vec3 needs {} {
+    Vec3 {
+        x: (b.max.x - b.min.x) * 0.5f32,
+        y: (b.max.y - b.min.y) * 0.5f32,
+        z: (b.max.z - b.min.z) * 0.5f32,
+    }
+}
+
+/// Returns `true` if `a` and `b` overlap on all three axes (inclusive of touching faces).
+pub fn Aabb3D.intersects(a: Aabb3D, b: Aabb3D) -> bool needs {} {
+    a.min.x <= b.max.x
+        && a.max.x >= b.min.x
+        && a.min.y <= b.max.y
+        && a.max.y >= b.min.y
+        && a.min.z <= b.max.z
+        && a.max.z >= b.min.z
+}
+
+/// Returns `true` if point `p` lies inside or on the boundary of `b`.
+pub fn Aabb3D.contains_point(b: Aabb3D, p: Vec3) -> bool needs {} {
+    p.x >= b.min.x
+        && p.x <= b.max.x
+        && p.y >= b.min.y
+        && p.y <= b.max.y
+        && p.z >= b.min.z
+        && p.z <= b.max.z
+}
+
+/// Expands `b` symmetrically by `margin` on each axis (clamping to center if a negative margin collapses an axis).
+pub fn Aabb3D.expand(b: Aabb3D, margin: Vec3) -> Aabb3D needs {} {
+    let min_x: f32 = b.min.x - margin.x
+    let max_x: f32 = b.max.x + margin.x
+    let min_y: f32 = b.min.y - margin.y
+    let max_y: f32 = b.max.y + margin.y
+    let min_z: f32 = b.min.z - margin.z
+    let max_z: f32 = b.max.z + margin.z
+    let cx: f32 = (b.min.x + b.max.x) * 0.5f32
+    let cy: f32 = (b.min.y + b.max.y) * 0.5f32
+    let cz: f32 = (b.min.z + b.max.z) * 0.5f32
+    Aabb3D {
+        min: Vec3 {
+            x: if min_x <= max_x { min_x } else { cx },
+            y: if min_y <= max_y { min_y } else { cy },
+            z: if min_z <= max_z { min_z } else { cz },
+        },
+        max: Vec3 {
+            x: if min_x <= max_x { max_x } else { cx },
+            y: if min_y <= max_y { max_y } else { cy },
+            z: if min_z <= max_z { max_z } else { cz },
+        },
+    }
+}
+
+// --- Pure Deterministic PRNG (`needs {}`) ---
+
+/// Pure deterministic SplitMix64 pseudo-random number generator.
+@derive(Copy, Eq, Hash, Show)
+pub struct Rng {
+    priv state: u64
+}
+
+@overflow(wrap)
+priv fn splitmix64_step(state: u64) -> (u64, u64) needs {} {
+    let next_state: u64 = state + 0x9e3779b97f4a7c15u64
+    let z: u64 = next_state
+    z = (z ^ (z >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27u64)) * 0x94d049bb133111ebu64
+    z = z ^ (z >> 31u64)
+    (next_state, z)
+}
+
+/// Constructs a new `Rng` initialized with `seed`.
+pub fn Rng.new(seed: u64) -> Rng needs {} {
+    Rng { state: seed }
+}
+
+/// Advances `rng` and returns the next uniformly distributed `u32`.
+pub fn Rng.next_u32(mut rng: Rng) -> u32 needs {} {
+    let (next_state, z): (u64, u64) = splitmix64_step(rng.state)
+    rng.state = next_state
+    (z >> 32u64).to_u32()
+}
+
+/// Returns a uniform random `u32` in `[0, bound)`, or `0u32` when `bound == 0u32`.
+pub fn Rng.range_u32(mut rng: Rng, bound: u32) -> u32 needs {} {
+    if bound == 0u32 {
+        return 0u32
+    }
+    if bound == 1u32 {
+        let _: u32 = Rng.next_u32(mut rng)
+        return 0u32
+    }
+    let bound64: u64 = bound.to_u64()
+    let limit: u64 = (4294967296u64 / bound64) * bound64
+    loop () {
+        let v: u64 = Rng.next_u32(mut rng).to_u64()
+        if v < limit {
+            return (v % bound64).to_u32()
+        }
+        continue()
+    }
+}
+
+/// Returns a uniform random `f32` in `[0.0, 1.0)`.
+pub fn Rng.next_f32(mut rng: Rng) -> f32 needs {} {
+    let bits: u32 = Rng.next_u32(mut rng) >> 8u32
+    bits.to_f32() * (1.0f32 / 16777216.0f32)
+}
+
+/// Returns `true` with `probability` (`false` if `<= 0.0`, `true` if `>= 1.0`, else `next_f32 < probability`).
+pub fn Rng.chance(mut rng: Rng, probability: f32) -> bool needs {} {
+    if !(probability > 0.0f32) {
+        return false
+    }
+    if probability >= 1.0f32 {
+        return true
+    }
+    Rng.next_f32(mut rng) < probability
+}
+
+// --- Pure 3D Quaternion Rotation Primitives (`needs {}`) ---
+
+/// Unit quaternion `(x, y, z, w)` representing a 3D right-handed rotation.
+@derive(Copy, Eq, Show)
+pub struct Quat {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub w: f32
+}
+
+/// Returns the identity quaternion `(0, 0, 0, 1)`.
+pub fn Quat.identity() -> Quat needs {} {
+    Quat { x: 0.0f32, y: 0.0f32, z: 0.0f32, w: 1.0f32 }
+}
+
+/// Constructs a unit quaternion rotating around `axis` by `radians` (returns identity for zero-length axis).
+pub fn Quat.from_axis_angle(axis: Vec3, radians: f32) -> Quat needs {} {
+    let len: f32 = Vec3.length(axis)
+    if !std.f32.is_finite(len) || len <= 1.0e-6f32 || !std.f32.is_finite(radians) {
+        return Quat.identity()
+    }
+    let inv: f32 = 1.0f32 / len
+    let (s, c): (f32, f32) = std.f32.sin_cos(radians * 0.5f32)
+    Quat {
+        x: axis.x * inv * s,
+        y: axis.y * inv * s,
+        z: axis.z * inv * s,
+        w: c,
+    }
+}
+
+/// Constructs a unit quaternion from intrinsic `Ry(yaw) * Rx(pitch) * Rz(roll)` (radians).
+pub fn Quat.from_yaw_pitch_roll(yaw: f32, pitch: f32, roll: f32) -> Quat needs {} {
+    let (sy, cy): (f32, f32) = std.f32.sin_cos(yaw * 0.5f32)
+    let (sp, cp): (f32, f32) = std.f32.sin_cos(pitch * 0.5f32)
+    let (sr, cr): (f32, f32) = std.f32.sin_cos(roll * 0.5f32)
+    let q_yaw: Quat = Quat { x: 0.0f32, y: sy, z: 0.0f32, w: cy }
+    let q_pitch: Quat = Quat { x: sp, y: 0.0f32, z: 0.0f32, w: cp }
+    let q_roll: Quat = Quat { x: 0.0f32, y: 0.0f32, z: sr, w: cr }
+    Quat.mul(q_yaw, Quat.mul(q_pitch, q_roll))
+}
+
+/// Multiplies two quaternions (`a * b`), composing rotation `b` followed by `a`.
+pub fn Quat.mul(a: Quat, b: Quat) -> Quat needs {} {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    }
+}
+
+/// Normalizes `q` to unit length, returning `Quat.identity()` for degenerate zero/non-finite inputs.
+pub fn Quat.normalize(q: Quat) -> Quat needs {} {
+    let len: f32 = std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if !std.f32.is_finite(len) || len <= 1.0e-6f32 {
+        return Quat.identity()
+    }
+    let inv: f32 = 1.0f32 / len
+    Quat { x: q.x * inv, y: q.y * inv, z: q.z * inv, w: q.w * inv }
+}
+
+/// Rotates 3D vector `v` by quaternion `q`.
+pub fn Quat.rotate_vec3(q: Quat, v: Vec3) -> Vec3 needs {} {
+    let u: Quat = Quat.normalize(q)
+    let qv: Vec3 = Vec3 { x: u.x, y: u.y, z: u.z }
+    let t: Vec3 = Vec3.scale(Vec3.cross(qv, v), 2.0f32)
+    Vec3.add(v, Vec3.add(Vec3.scale(t, u.w), Vec3.cross(qv, t)))
+}
+
+/// Converts quaternion `q` into a column-major 4x4 rotation matrix.
+pub fn Quat.to_mat4(q: Quat) -> Mat4 needs {} {
+    let u: Quat = Quat.normalize(q)
+    let xx: f32 = u.x * u.x
+    let yy: f32 = u.y * u.y
+    let zz: f32 = u.z * u.z
+    let xy: f32 = u.x * u.y
+    let xz: f32 = u.x * u.z
+    let yz: f32 = u.y * u.z
+    let wx: f32 = u.w * u.x
+    let wy: f32 = u.w * u.y
+    let wz: f32 = u.w * u.z
+    Mat4 {
+        m: [
+            1.0f32 - 2.0f32 * (yy + zz), 2.0f32 * (xy + wz),          2.0f32 * (xz - wy),          0.0f32,
+            2.0f32 * (xy - wz),          1.0f32 - 2.0f32 * (xx + zz), 2.0f32 * (yz + wx),          0.0f32,
+            2.0f32 * (xz + wy),          2.0f32 * (yz - wx),          1.0f32 - 2.0f32 * (xx + yy), 0.0f32,
+            0.0f32,                      0.0f32,                      0.0f32,                      1.0f32,
+        ],
+    }
+}
+
+/// Extracts Euler XYZ angles `(rx, ry, rz)` such that `Mat4.from_trs(Vec3.zero(), euler, Vec3.one())`
+/// matches `Quat.to_mat4(q)`, handling gimbal lock cleanly.
+pub fn Quat.to_euler_xyz(q: Quat) -> Vec3 needs {} {
+    let u: Quat = Quat.normalize(q)
+    let r00: f32 = 1.0f32 - 2.0f32 * (u.y * u.y + u.z * u.z)
+    let r10: f32 = 2.0f32 * (u.x * u.y + u.w * u.z)
+    let r20: f32 = 2.0f32 * (u.x * u.z - u.w * u.y)
+    let r01: f32 = 2.0f32 * (u.x * u.y - u.w * u.z)
+    let r11: f32 = 1.0f32 - 2.0f32 * (u.x * u.x + u.z * u.z)
+    let r21: f32 = 2.0f32 * (u.y * u.z + u.w * u.x)
+    let r22: f32 = 1.0f32 - 2.0f32 * (u.x * u.x + u.y * u.y)
+
+    let sin_y: f32 = clamp_f32(-r20, -1.0f32, 1.0f32)
+    let ry: f32 = std.f32.asin(sin_y)
+    if std.f32.abs(sin_y) < 0.99999f32 {
+        let rx: f32 = std.f32.atan2(r21, r22)
+        let rz: f32 = std.f32.atan2(r10, r00)
+        Vec3 { x: rx, y: ry, z: rz }
+    } else if sin_y > 0.0f32 {
+        let rx: f32 = std.f32.atan2(r01, r11)
+        Vec3 { x: rx, y: ry, z: 0.0f32 }
+    } else {
+        let rx: f32 = std.f32.atan2(-r01, r11)
+        Vec3 { x: rx, y: ry, z: 0.0f32 }
+    }
 }

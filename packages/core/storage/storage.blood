@@ -194,6 +194,192 @@ pub fn SparseSet.delete<T>(mut set: SparseSet<T>, id: plasma.entity.EntityId) ->
     }
 }
 
+/// Deletes every entity in `entities` that owns a component in `set`, returning the count removed.
+pub fn SparseSet.delete_all<T>(mut set: SparseSet<T>, entities: [plasma.entity.EntityId]) -> u32
+    requires set.dense_entities.len() == set.dense_values.len()
+    ensures { _ => set.dense_entities.len() == set.dense_values.len() }
+{
+    let removed: u32 = 0
+    for i in 0..entities.len() {
+        if set.delete(entities[i]) {
+            removed += 1
+        }
+    }
+    removed
+}
+
+/// Retains only entries for which `predicate(id, value)` returns `true`, swap-removing the rest in place.
+pub fn SparseSet.retain<T>(
+    mut set: SparseSet<T>,
+    predicate: (plasma.entity.EntityId, T) -> bool fails E,
+) fails E
+    requires set.dense_entities.len() == set.dense_values.len()
+    ensures { _ => set.dense_entities.len() == set.dense_values.len() }
+{
+    let i: u64 = 0
+    while i < set.dense_entities.len() {
+        let id: plasma.entity.EntityId = set.dense_entities[i]
+        if predicate(id, set.dense_values[i])? {
+            i += 1
+        } else {
+            let last_idx: u64 = set.dense_entities.len() - 1
+            set.sparse[id.index] = empty_slot()
+            if i < last_idx {
+                set.dense_entities.swap(i, last_idx)
+                set.dense_values.swap(i, last_idx)
+                let moved: plasma.entity.EntityId = set.dense_entities[i]
+                set.sparse[moved.index] = SparseSlot {
+                    dense_index: i.to_u32(),
+                    generation: moved.generation,
+                    occupied: true,
+                }
+            }
+            set.dense_entities.truncate(last_idx)
+            match try set.dense_values.pop() {
+                .Ok(_) => {},
+                .Err(NotFound) => {},
+            }
+        }
+    }
+}
+
+/// Retains only entries for which `predicate(id, mut value)` returns `true`, allowing in-place mutation
+/// and swap-removing rejected entries in a single pass.
+pub fn SparseSet.retain_mut<T: Storable>(
+    mut set: SparseSet<T>,
+    predicate: (plasma.entity.EntityId, mut T) -> bool fails E,
+) fails E
+    requires set.dense_entities.len() == set.dense_values.len()
+    ensures { _ => set.dense_entities.len() == set.dense_values.len() }
+{
+    let i: u64 = 0
+    while i < set.dense_entities.len() {
+        let id: plasma.entity.EntityId = set.dense_entities[i]
+        let keep: bool = predicate(id, mut set.dense_values[i])?
+        if keep {
+            i += 1
+        } else {
+            let last_idx: u64 = set.dense_entities.len() - 1
+            set.sparse[id.index] = empty_slot()
+            if i < last_idx {
+                set.dense_entities.swap(i, last_idx)
+                set.dense_values.swap(i, last_idx)
+                let moved: plasma.entity.EntityId = set.dense_entities[i]
+                set.sparse[moved.index] = SparseSlot {
+                    dense_index: i.to_u32(),
+                    generation: moved.generation,
+                    occupied: true,
+                }
+            }
+            set.dense_entities.truncate(last_idx)
+            match try set.dense_values.pop() {
+                .Ok(_) => {},
+                .Err(NotFound) => {},
+            }
+        }
+    }
+}
+
+/// Despawns `id` in `entities` and removes its component from `a`.
+///
+/// Returns `true` if `id` was live and despawned; returns `false` without touching `a` if `id` was stale or invalid.
+pub fn despawn_1<A>(
+    mut entities: plasma.entity.EntityAllocator,
+    id: plasma.entity.EntityId,
+    mut a: SparseSet<A>,
+) -> bool
+    requires a.dense_entities.len() == a.dense_values.len()
+    ensures { _ => a.dense_entities.len() == a.dense_values.len() }
+{
+    if (try entities.despawn(id)) is .Ok(_) {
+        let _ = a.delete(id)
+        true
+    } else {
+        false
+    }
+}
+
+/// Despawns `id` in `entities` and removes its components from `a` and `b`.
+///
+/// Returns `true` if `id` was live and despawned; returns `false` without touching columns if `id` was stale or invalid.
+pub fn despawn_2<A, B>(
+    mut entities: plasma.entity.EntityAllocator,
+    id: plasma.entity.EntityId,
+    mut a: SparseSet<A>,
+    mut b: SparseSet<B>,
+) -> bool
+    requires a.dense_entities.len() == a.dense_values.len()
+        && b.dense_entities.len() == b.dense_values.len()
+    ensures { _ => a.dense_entities.len() == a.dense_values.len()
+        && b.dense_entities.len() == b.dense_values.len() }
+{
+    if (try entities.despawn(id)) is .Ok(_) {
+        let _ = a.delete(id)
+        let _ = b.delete(id)
+        true
+    } else {
+        false
+    }
+}
+
+/// Despawns `id` in `entities` and removes its components from `a`, `b`, and `c`.
+///
+/// Returns `true` if `id` was live and despawned; returns `false` without touching columns if `id` was stale or invalid.
+pub fn despawn_3<A, B, C>(
+    mut entities: plasma.entity.EntityAllocator,
+    id: plasma.entity.EntityId,
+    mut a: SparseSet<A>,
+    mut b: SparseSet<B>,
+    mut c: SparseSet<C>,
+) -> bool
+    requires a.dense_entities.len() == a.dense_values.len()
+        && b.dense_entities.len() == b.dense_values.len()
+        && c.dense_entities.len() == c.dense_values.len()
+    ensures { _ => a.dense_entities.len() == a.dense_values.len()
+        && b.dense_entities.len() == b.dense_values.len()
+        && c.dense_entities.len() == c.dense_values.len() }
+{
+    if (try entities.despawn(id)) is .Ok(_) {
+        let _ = a.delete(id)
+        let _ = b.delete(id)
+        let _ = c.delete(id)
+        true
+    } else {
+        false
+    }
+}
+
+/// Despawns `id` in `entities` and removes its components from `a`, `b`, `c`, and `d`.
+///
+/// Returns `true` if `id` was live and despawned; returns `false` without touching columns if `id` was stale or invalid.
+pub fn despawn_4<A, B, C, D>(
+    mut entities: plasma.entity.EntityAllocator,
+    id: plasma.entity.EntityId,
+    mut a: SparseSet<A>,
+    mut b: SparseSet<B>,
+    mut c: SparseSet<C>,
+    mut d: SparseSet<D>,
+) -> bool
+    requires a.dense_entities.len() == a.dense_values.len()
+        && b.dense_entities.len() == b.dense_values.len()
+        && c.dense_entities.len() == c.dense_values.len()
+        && d.dense_entities.len() == d.dense_values.len()
+    ensures { _ => a.dense_entities.len() == a.dense_values.len()
+        && b.dense_entities.len() == b.dense_values.len()
+        && c.dense_entities.len() == c.dense_values.len()
+        && d.dense_entities.len() == d.dense_values.len() }
+{
+    if (try entities.despawn(id)) is .Ok(_) {
+        let _ = a.delete(id)
+        let _ = b.delete(id)
+        let _ = c.delete(id)
+        let _ = d.delete(id)
+        true
+    } else {
+        false
+    }
+}
+
 /// Borrows `id`'s component in place without cloning, or fails with `StorageError`.
 pub fn SparseSet.get<T>(set: SparseSet<T>, id: plasma.entity.EntityId) -> view T from { set } fails { StorageError }
     requires set.dense_entities.len() == set.dense_values.len()

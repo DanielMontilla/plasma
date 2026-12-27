@@ -666,3 +666,185 @@ pub fn HoldRepeat.step(mut rep: HoldRepeat, keyboard: KeyboardState, keys: [KeyC
     }
     false
 }
+
+// --- Logical Action Mapping & Input Buffering (`needs {}`) ---
+
+@derive(Copy, Eq)
+priv struct ActionBinding<A> {
+    action: A
+    key: KeyCode
+}
+
+/// Maps logical gameplay actions of type `A` to one or more physical `KeyCode` bindings.
+@derive(Eq)
+pub struct ActionMap<A> {
+    priv bindings: Vec<ActionBinding<A>>
+}
+
+/// Constructs an empty `ActionMap`.
+pub fn ActionMap.new<A>() -> ActionMap<A> needs {} {
+    ActionMap {
+        bindings: Vec.with_capacity(16),
+    }
+}
+
+/// Binds `key` to `action`. Idempotent: ignores duplicate `(action, key)` pairs.
+pub fn ActionMap.bind<A: Eq>(mut map: ActionMap<A>, move action: A, key: KeyCode) needs {} {
+    for i in 0..map.bindings.len() {
+        if map.bindings[i].action == action && map.bindings[i].key == key {
+            return
+        }
+    }
+    map.bindings.push(ActionBinding { action: move action, key })
+}
+
+/// Binds all `keys` to `action`. Ignores duplicate `(action, key)` pairs.
+pub fn ActionMap.bind_keys<A: Eq + Copy>(mut map: ActionMap<A>, action: A, keys: [KeyCode]) needs {} {
+    for i in 0..keys.len() {
+        map.bind(move action, keys[i])
+    }
+}
+
+/// Removes the `(action, key)` binding if present, returning `true` when removed.
+pub fn ActionMap.unbind<A: Eq>(mut map: ActionMap<A>, action: A, key: KeyCode) -> bool needs {} {
+    let i: u64 = 0
+    while i < map.bindings.len() {
+        if map.bindings[i].action == action && map.bindings[i].key == key {
+            let last: u64 = map.bindings.len() - 1
+            if i < last {
+                map.bindings.swap(i, last)
+            }
+            map.bindings.truncate(last)
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Removes all key bindings associated with `action`.
+pub fn ActionMap.clear_action<A: Eq>(mut map: ActionMap<A>, action: A) needs {} {
+    let i: u64 = 0
+    while i < map.bindings.len() {
+        if map.bindings[i].action == action {
+            let last: u64 = map.bindings.len() - 1
+            if i < last {
+                map.bindings.swap(i, last)
+            }
+            map.bindings.truncate(last)
+        } else {
+            i += 1
+        }
+    }
+}
+
+/// Removes all bindings from `map`.
+pub fn ActionMap.clear<A>(mut map: ActionMap<A>) needs {} {
+    map.bindings.clear()
+}
+
+/// Returns the total number of `(action, key)` bindings in `map`.
+pub fn ActionMap.len<A>(map: ActionMap<A>) -> u64 needs {} {
+    map.bindings.len()
+}
+
+/// Returns `true` if any key bound to `action` is currently held in `keyboard`.
+pub fn ActionMap.is_held<A: Eq>(map: ActionMap<A>, keyboard: KeyboardState, action: A) -> bool needs {} {
+    for i in 0..map.bindings.len() {
+        if map.bindings[i].action == action && keyboard.is_held(map.bindings[i].key) {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns `true` if any key bound to `action` was just pressed in `keyboard`.
+pub fn ActionMap.just_pressed<A: Eq>(map: ActionMap<A>, keyboard: KeyboardState, action: A) -> bool needs {} {
+    for i in 0..map.bindings.len() {
+        if map.bindings[i].action == action && keyboard.just_pressed(map.bindings[i].key) {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns `true` if any key bound to `action` was just released in `keyboard`.
+pub fn ActionMap.just_released<A: Eq>(map: ActionMap<A>, keyboard: KeyboardState, action: A) -> bool needs {} {
+    for i in 0..map.bindings.len() {
+        if map.bindings[i].action == action && keyboard.just_released(map.bindings[i].key) {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns `true` if any key bound to `action` received a host repeat event in `keyboard`.
+pub fn ActionMap.repeated<A: Eq>(map: ActionMap<A>, keyboard: KeyboardState, action: A) -> bool needs {} {
+    for i in 0..map.bindings.len() {
+        if map.bindings[i].action == action && keyboard.repeated(map.bindings[i].key) {
+            return true
+        }
+    }
+    false
+}
+
+/// Fixed-tick input buffer (e.g., jump/action buffering across a short tick window).
+@derive(Copy, Eq, Hash, Show)
+pub struct InputBuffer {
+    pub window_ticks: u32
+    priv remaining_ticks: u32
+}
+
+/// Constructs an inactive `InputBuffer` with a countdown window of `window_ticks`.
+pub fn InputBuffer.new(window_ticks: u32) -> InputBuffer needs {} {
+    InputBuffer {
+        window_ticks,
+        remaining_ticks: 0,
+    }
+}
+
+/// Arms or refreshes the buffer to `buf.window_ticks`.
+pub fn InputBuffer.trigger(mut buf: InputBuffer) needs {} {
+    buf.remaining_ticks = buf.window_ticks
+}
+
+/// Advances the buffer by one tick, decrementing `remaining_ticks` by 1 if active.
+pub fn InputBuffer.tick(mut buf: InputBuffer) needs {} {
+    if buf.remaining_ticks > 0 {
+        buf.remaining_ticks -= 1
+    }
+}
+
+/// Updates the buffer for one tick: arms via `trigger()` when `triggered` is `true`,
+/// otherwise counts down via `tick()`.
+pub fn InputBuffer.update(mut buf: InputBuffer, triggered: bool) needs {} {
+    if triggered {
+        buf.trigger()
+    } else {
+        buf.tick()
+    }
+}
+
+/// Returns `true` if the buffer has ticks remaining (`remaining_ticks > 0`).
+pub fn InputBuffer.is_active(buf: InputBuffer) -> bool needs {} {
+    buf.remaining_ticks > 0
+}
+
+/// Returns the number of ticks remaining before the buffered input expires.
+pub fn InputBuffer.remaining(buf: InputBuffer) -> u32 needs {} {
+    buf.remaining_ticks
+}
+
+/// Consumes the buffered input if active, clearing it and returning `true`; otherwise `false`.
+pub fn InputBuffer.consume(mut buf: InputBuffer) -> bool needs {} {
+    if buf.remaining_ticks > 0 {
+        buf.remaining_ticks = 0
+        return true
+    }
+    false
+}
+
+/// Immediately clears any buffered input.
+pub fn InputBuffer.clear(mut buf: InputBuffer) needs {} {
+    buf.remaining_ticks = 0
+}

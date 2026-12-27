@@ -47,7 +47,7 @@ pub const JUMP_VELOCITY: f32 = 14.5f32
 pub const GRAVITY: f32 = -38.0f32
 pub const FAST_FALL_VELOCITY: f32 = -26.0f32
 pub const SLIDE_DURATION_SEC: f32 = 0.65f32
-pub const JUMP_BUFFER_SEC: f32 = 0.12f32
+pub const JUMP_BUFFER_TICKS: u32 = 8u32
 
 pub const LANE_LERP_RATE: f32 = 16.0f32
 pub const TRACK_WIDTH_LERP_RATE: f32 = 6.0f32
@@ -70,8 +70,6 @@ pub const FULL_OBSTACLE_W: f32 = 1.9f32
 pub const FULL_OBSTACLE_H: f32 = 2.8f32
 pub const FULL_OBSTACLE_D: f32 = 1.4f32
 
-pub const DEG_TO_RAD: f32 = 0.017453292f32
-pub const RAD_TO_DEG: f32 = 57.29578f32
 pub const DEFAULT_FOV_DEG: f32 = 54.0f32
 pub const MIN_FOV_DEG: f32 = 35.0f32
 pub const MAX_FOV_DEG: f32 = 90.0f32
@@ -109,6 +107,19 @@ pub struct TrackMarker {
 
 // --- Pure 3D ECS Infinite Runner Session (`needs {}`) ---
 
+/// Logical player input actions for `Runner3DSession`.
+@derive(Copy, Eq, Hash, Show)
+pub enum RunnerAction {
+    MoveLeft
+    MoveRight
+    Jump
+    Slide
+    Reset
+    ConfirmRestart
+    AddLane
+    RemoveLane
+}
+
 /// Pure 3D ECS infinite runner built on `plasma.entity`, `plasma.storage`, `plasma.schedule`,
 /// `plasma.input`, and `plasma.render_3d`.
 pub struct Runner3DSession {
@@ -127,6 +138,7 @@ pub struct Runner3DSession {
     pub tick_state: plasma.schedule.TickState
     pub accumulator: plasma.schedule.FixedStepAccumulator
     pub keyboard: plasma.input.KeyboardState
+    pub actions: plasma.input.ActionMap<RunnerAction>
     pub active_lanes: u32
     pub auto_expand_lanes: bool
     pub target_lane: i32
@@ -136,7 +148,7 @@ pub struct Runner3DSession {
     pub player_roll: f32
     pub slide_timer: f32
     pub slide_queued: bool
-    pub jump_buffer: f32
+    pub jump_buffer: plasma.input.InputBuffer
     pub speed: f32
     pub distance_m: f32
     pub score: u32
@@ -148,25 +160,12 @@ pub struct Runner3DSession {
     priv cam_y: f32
     priv cam_z: f32
     priv next_wave_dist: f32
-    priv rng_state: u64
-    priv scratch_despawn: Vec<plasma.entity.EntityId>
+    priv rng: plasma.math.Rng
     priv started: bool
     priv dirty: bool
 }
 
 // --- Pure Math & Lane Helpers (`needs {}`) ---
-
-priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 needs {} {
-    if v < lo { lo } else if v > hi { hi } else { v }
-}
-
-priv fn clamp_u32(v: u32, lo: u32, hi: u32) -> u32 needs {} {
-    if v < lo { lo } else if v > hi { hi } else { v }
-}
-
-priv fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 needs {} {
-    if v < lo { lo } else if v > hi { hi } else { v }
-}
 
 /// Computes the world-space X center of `lane` (`0 .. lane_count - 1`) for a symmetric track.
 pub fn lane_center_x(lane: i32, lane_count: u32) -> f32 needs {} {
@@ -184,12 +183,6 @@ priv fn target_track_width(lane_count: u32) -> f32 needs {} {
     lane_count.to_f32() * LANE_WIDTH + 0.8f32
 }
 
-priv fn next_rand_u32(mut state: u64) -> u32 needs {} {
-    let next: u64 = ((state & 0xFFFF_FFFFu64) * 1664525u64 + 1013904223u64) & 0xFFFF_FFFFu64
-    state = next
-    (next >> 16u64).to_u32()
-}
-
 priv fn default_camera(width_px: u32, height_px: u32) -> plasma.render_3d.Camera3D needs {} {
     let w: u32 = if width_px > 0u32 { width_px } else { DEFAULT_VIEWPORT_W }
     let h: u32 = if height_px > 0u32 { height_px } else { DEFAULT_VIEWPORT_H }
@@ -197,7 +190,7 @@ priv fn default_camera(width_px: u32, height_px: u32) -> plasma.render_3d.Camera
         position: plasma.math.Vec3.new(0.0f32, 4.6f32, 8.2f32),
         target: plasma.math.Vec3.new(0.0f32, 1.2f32, -18.0f32),
         up: plasma.math.Vec3.unit_y(),
-        fov_y_rad: DEFAULT_FOV_DEG * DEG_TO_RAD,
+        fov_y_rad: DEFAULT_FOV_DEG * plasma.math.DEG_TO_RAD,
         near: 0.1f32,
         far: 180.0f32,
         viewport_width: w,
@@ -208,13 +201,6 @@ priv fn default_camera(width_px: u32, height_px: u32) -> plasma.render_3d.Camera
 
 priv fn spawn_entity(mut s: Runner3DSession) -> Option<plasma.entity.EntityId> needs {} {
     (try s.entities.spawn()).ok()
-}
-
-priv fn despawn_obstacle_entity(mut s: Runner3DSession, id: plasma.entity.EntityId) needs {} {
-    let _ = s.obstacles.delete(id)
-    let _ = s.transforms.delete(id)
-    let _ = s.meshes.delete(id)
-    let _ = (try s.entities.despawn(id)).ok()
 }
 
 /// Returns `true` when the player is actively sliding along the ground.
@@ -251,7 +237,7 @@ pub fn Runner3DSession.spawn_obstacle(
     kind: ObstacleKind,
     z: f32,
 ) -> Option<plasma.entity.EntityId> needs {} {
-    let clamped_lane: i32 = clamp_i32(lane, 0i32, s.active_lanes.to_i32() - 1i32)
+    let clamped_lane: i32 = plasma.math.clamp_i32(lane, 0i32, s.active_lanes.to_i32() - 1i32)
     let x: f32 = lane_center_x(clamped_lane, s.active_lanes)
     let (w, h, d, cy): (f32, f32, f32, f32) = match kind {
         .Low => (LOW_OBSTACLE_W, LOW_OBSTACLE_H, LOW_OBSTACLE_D, LOW_OBSTACLE_H * 0.5f32),
@@ -294,8 +280,7 @@ pub fn Runner3DSession.spawn_obstacle(
 
 priv fn spawn_wave(mut s: Runner3DSession) needs {} {
     let lanes: u32 = s.active_lanes
-    let rng: u64 = s.rng_state
-    let open_lane: u32 = next_rand_u32(mut rng) % lanes
+    let open_lane: u32 = s.rng.range_u32(lanes)
 
     let max_to_spawn: u32 = if lanes <= 3u32 {
         2u32
@@ -306,10 +291,10 @@ priv fn spawn_wave(mut s: Runner3DSession) needs {} {
     }
     let min_to_spawn: u32 = if lanes <= 3u32 { 1u32 } else { 2u32 }
     let span: u32 = if max_to_spawn >= min_to_spawn { max_to_spawn - min_to_spawn + 1u32 } else { 1u32 }
-    let desired: u32 = min_to_spawn + (next_rand_u32(mut rng) % span)
+    let desired: u32 = min_to_spawn + s.rng.range_u32(span)
 
     let spawned: u32 = 0u32
-    let start_lane: u32 = next_rand_u32(mut rng) % lanes
+    let start_lane: u32 = s.rng.range_u32(lanes)
     for offset in 0..lanes {
         if spawned >= desired {
             break
@@ -318,7 +303,7 @@ priv fn spawn_wave(mut s: Runner3DSession) needs {} {
         if lane_u32 == open_lane {
             continue
         }
-        let roll: u32 = next_rand_u32(mut rng) % 100u32
+        let roll: u32 = s.rng.range_u32(100u32)
         let kind: ObstacleKind = if roll < 38u32 {
             .Low
         } else if roll < 72u32 {
@@ -329,8 +314,6 @@ priv fn spawn_wave(mut s: Runner3DSession) needs {} {
         let _ = s.spawn_obstacle(lane_u32.to_i32(), kind, OBSTACLE_SPAWN_Z)
         spawned += 1u32
     }
-
-    s.rng_state = rng
 }
 
 priv fn sync_scene_transforms(mut s: Runner3DSession) needs {} {
@@ -379,26 +362,21 @@ priv fn sync_scene_transforms(mut s: Runner3DSession) needs {} {
     for i in 0..marker_ents.len() {
         let ent: plasma.entity.EntityId = marker_ents[i]
         let mk: TrackMarker = marker_vals[i]
-        if mk.divider_index < active_dividers {
-            let x: f32 = lane_divider_x(mk.divider_index, s.active_lanes)
-            s.transforms.insert(
-                ent,
-                plasma.math.Transform3D.from_trs(
-                    plasma.math.Vec3.new(x, 0.02f32, mk.z),
-                    plasma.math.Vec3.zero(),
-                    plasma.math.Vec3.new(0.12f32, 0.04f32, 3.2f32),
-                ),
-            )
+        let is_active: bool = mk.divider_index < active_dividers
+        let x: f32 = if is_active {
+            lane_divider_x(mk.divider_index, s.active_lanes)
         } else {
-            s.transforms.insert(
-                ent,
-                plasma.math.Transform3D.from_trs(
-                    plasma.math.Vec3.zero(),
-                    plasma.math.Vec3.zero(),
-                    plasma.math.Vec3.zero(),
-                ),
-            )
+            0.0f32
         }
+        s.transforms.insert(
+            ent,
+            plasma.math.Transform3D.from_trs(
+                plasma.math.Vec3.new(x, 0.02f32, mk.z),
+                plasma.math.Vec3.zero(),
+                plasma.math.Vec3.new(0.12f32, 0.04f32, 3.2f32),
+            ),
+        )
+        let _ = (try s.meshes.get_mut(ent) { mut m => m.visible = is_active }).ok()
     }
 
     let obs_ents: [plasma.entity.EntityId] = s.obstacles.entities()
@@ -439,7 +417,6 @@ priv fn populate_world(mut s: Runner3DSession) needs {} {
     s.meshes.clear()
     s.obstacles.clear()
     s.markers.clear()
-    s.scratch_despawn.clear()
 
     s.active_lanes = MIN_LANES
     s.target_lane = 1i32
@@ -449,7 +426,7 @@ priv fn populate_world(mut s: Runner3DSession) needs {} {
     s.player_roll = 0.0f32
     s.slide_timer = 0.0f32
     s.slide_queued = false
-    s.jump_buffer = 0.0f32
+    s.jump_buffer.clear()
     s.speed = BASE_SPEED
     s.distance_m = 0.0f32
     s.score = 0u32
@@ -512,6 +489,16 @@ priv fn populate_world(mut s: Runner3DSession) needs {} {
 
 /// Constructs a fresh `Runner3DSession` starting with 3 lanes (expandable up to 7).
 pub fn Runner3DSession.new(width_px: u32, height_px: u32) -> Runner3DSession needs {} {
+    let actions: plasma.input.ActionMap<RunnerAction> = plasma.input.ActionMap.new()
+    actions.bind_keys(.MoveLeft, [.ArrowLeft, .Char(std.text.Char('a'))])
+    actions.bind_keys(.MoveRight, [.ArrowRight, .Char(std.text.Char('d'))])
+    actions.bind_keys(.Jump, [.ArrowUp, .Char(std.text.Char('w')), .Space])
+    actions.bind_keys(.Slide, [.ArrowDown, .Char(std.text.Char('s'))])
+    actions.bind(.Reset, .Char(std.text.Char('r')))
+    actions.bind_keys(.ConfirmRestart, [.Space, .Enter])
+    actions.bind_keys(.AddLane, [.Char(std.text.Char(']')), .Char(std.text.Char('='))])
+    actions.bind_keys(.RemoveLane, [.Char(std.text.Char('[')), .Char(std.text.Char('-'))])
+
     let session: Runner3DSession = Runner3DSession {
         entities: plasma.entity.EntityAllocator.new(),
         transforms: plasma.storage.SparseSet.with_capacity(128),
@@ -528,6 +515,7 @@ pub fn Runner3DSession.new(width_px: u32, height_px: u32) -> Runner3DSession nee
         tick_state: plasma.schedule.TickState.new(FIXED_DELTA_SECONDS),
         accumulator: plasma.schedule.FixedStepAccumulator.new(0u64, 4),
         keyboard: plasma.input.KeyboardState.new(true),
+        actions: move actions,
         active_lanes: MIN_LANES,
         auto_expand_lanes: true,
         target_lane: 1i32,
@@ -537,7 +525,7 @@ pub fn Runner3DSession.new(width_px: u32, height_px: u32) -> Runner3DSession nee
         player_roll: 0.0f32,
         slide_timer: 0.0f32,
         slide_queued: false,
-        jump_buffer: 0.0f32,
+        jump_buffer: plasma.input.InputBuffer.new(JUMP_BUFFER_TICKS),
         speed: BASE_SPEED,
         distance_m: 0.0f32,
         score: 0u32,
@@ -549,8 +537,7 @@ pub fn Runner3DSession.new(width_px: u32, height_px: u32) -> Runner3DSession nee
         cam_y: 4.6f32,
         cam_z: 8.2f32,
         next_wave_dist: INITIAL_WAVE_DISTANCE,
-        rng_state: 0x51A7_9E37u64,
-        scratch_despawn: Vec.with_capacity(32),
+        rng: plasma.math.Rng.new(0x51A7_9E37u64),
         started: false,
         dirty: true,
     }
@@ -562,7 +549,7 @@ pub fn Runner3DSession.new(width_px: u32, height_px: u32) -> Runner3DSession nee
 
 /// Resets the current run while preserving `best_score` and camera/renderer settings.
 pub fn Runner3DSession.reset(mut s: Runner3DSession) needs {} {
-    s.rng_state = s.rng_state + 0x9E37u64
+    let _ = s.rng.next_u32()
     populate_world(mut s)
     rebuild_draw_list(mut s)
     s.dirty = false
@@ -571,14 +558,14 @@ pub fn Runner3DSession.reset(mut s: Runner3DSession) needs {} {
 /// Updates the active lane count (clamped to `[MIN_LANES, MAX_LANES]`), preserving the player's
 /// closest world X lane seamlessly.
 pub fn Runner3DSession.set_lane_count(mut s: Runner3DSession, lanes: u32) needs {} {
-    let clamped: u32 = clamp_u32(lanes, MIN_LANES, MAX_LANES)
+    let clamped: u32 = plasma.math.clamp_u32(lanes, MIN_LANES, MAX_LANES)
     if clamped == s.active_lanes {
         return
     }
     let old_lanes: u32 = s.active_lanes
     s.active_lanes = clamped
     if clamped == old_lanes + 2u32 {
-        s.target_lane = clamp_i32(s.target_lane + 1i32, 0i32, clamped.to_i32() - 1i32)
+        s.target_lane = plasma.math.clamp_i32(s.target_lane + 1i32, 0i32, clamped.to_i32() - 1i32)
     } else {
         // Pick the new lane whose center is closest to the player's current X position.
         let best_lane: i32 = 0i32
@@ -614,15 +601,15 @@ pub fn Runner3DSession.set_render_flags(mut s: Runner3DSession, flags: u32) need
 
 /// Updates renderer exposure (clamped to `[MIN_EXPOSURE, MAX_EXPOSURE]`) and rebuilds the 3D draw list.
 pub fn Runner3DSession.set_exposure(mut s: Runner3DSession, exposure: f32) needs {} {
-    s.render_settings.exposure = clamp_f32(exposure, MIN_EXPOSURE, MAX_EXPOSURE)
+    s.render_settings.exposure = plasma.math.clamp_f32(exposure, MIN_EXPOSURE, MAX_EXPOSURE)
     rebuild_draw_list(mut s)
     s.dirty = false
 }
 
 /// Updates camera vertical FOV in degrees (clamped to `[MIN_FOV_DEG, MAX_FOV_DEG]`) and rebuilds the 3D draw list.
 pub fn Runner3DSession.set_fov_deg(mut s: Runner3DSession, fov_deg: f32) needs {} {
-    let clamped_deg: f32 = clamp_f32(fov_deg, MIN_FOV_DEG, MAX_FOV_DEG)
-    s.camera.fov_y_rad = clamped_deg * DEG_TO_RAD
+    let clamped_deg: f32 = plasma.math.clamp_f32(fov_deg, MIN_FOV_DEG, MAX_FOV_DEG)
+    s.camera.fov_y_rad = clamped_deg * plasma.math.DEG_TO_RAD
     rebuild_draw_list(mut s)
     s.dirty = false
 }
@@ -648,53 +635,43 @@ pub fn Runner3DSession.push_focus(mut s: Runner3DSession, gained: bool) needs {}
 // --- Pure Fixed-Step Simulation Phases (`needs {}`) ---
 
 priv fn step_input_phase(mut s: Runner3DSession) needs {} {
-    if s.keyboard.just_pressed(.Char(std.text.Char('r'))) {
+    if s.actions.just_pressed(s.keyboard, .Reset) {
         s.reset()
         return
     }
 
     if s.game_over {
-        if s.keyboard.just_pressed(.Space)
-            || s.keyboard.just_pressed(.Enter) {
+        if s.actions.just_pressed(s.keyboard, .ConfirmRestart) {
             s.reset()
         }
         return
     }
 
     // Manual lane count adjustment (`[` / `-` to narrow, `]` / `=` to widen) for quick testing.
-    if s.keyboard.just_pressed(.Char(std.text.Char(']')))
-        || s.keyboard.just_pressed(.Char(std.text.Char('='))) {
+    if s.actions.just_pressed(s.keyboard, .AddLane) {
         s.set_lane_count(s.active_lanes + 1u32)
     }
-    if s.keyboard.just_pressed(.Char(std.text.Char('[')))
-        || s.keyboard.just_pressed(.Char(std.text.Char('-'))) {
+    if s.actions.just_pressed(s.keyboard, .RemoveLane) {
         if s.active_lanes > MIN_LANES {
             s.set_lane_count(s.active_lanes - 1u32)
         }
     }
 
-    let move_left: bool = s.keyboard.just_pressed(.ArrowLeft)
-        || s.keyboard.just_pressed(.Char(std.text.Char('a')))
-    let move_right: bool = s.keyboard.just_pressed(.ArrowRight)
-        || s.keyboard.just_pressed(.Char(std.text.Char('d')))
+    let move_left: bool = s.actions.just_pressed(s.keyboard, .MoveLeft)
+    let move_right: bool = s.actions.just_pressed(s.keyboard, .MoveRight)
     if move_left && !move_right {
-        s.target_lane = clamp_i32(s.target_lane - 1i32, 0i32, s.active_lanes.to_i32() - 1i32)
+        s.target_lane = plasma.math.clamp_i32(s.target_lane - 1i32, 0i32, s.active_lanes.to_i32() - 1i32)
     } else if move_right && !move_left {
-        s.target_lane = clamp_i32(s.target_lane + 1i32, 0i32, s.active_lanes.to_i32() - 1i32)
+        s.target_lane = plasma.math.clamp_i32(s.target_lane + 1i32, 0i32, s.active_lanes.to_i32() - 1i32)
     }
 
-    let jump_pressed: bool = s.keyboard.just_pressed(.ArrowUp)
-        || s.keyboard.just_pressed(.Char(std.text.Char('w')))
-        || s.keyboard.just_pressed(.Space)
-    if jump_pressed {
-        s.jump_buffer = JUMP_BUFFER_SEC
+    if s.actions.just_pressed(s.keyboard, .Jump) {
+        s.jump_buffer.trigger()
         s.slide_queued = false
     }
 
-    let slide_pressed: bool = s.keyboard.just_pressed(.ArrowDown)
-        || s.keyboard.just_pressed(.Char(std.text.Char('s')))
-    if slide_pressed {
-        s.jump_buffer = 0.0f32
+    if s.actions.just_pressed(s.keyboard, .Slide) {
+        s.jump_buffer.clear()
         if s.player_y > 0.001f32 {
             // Fast-fall slam into slide upon landing.
             if s.player_vy > FAST_FALL_VELOCITY {
@@ -710,30 +687,45 @@ priv fn step_input_phase(mut s: Runner3DSession) needs {} {
 
 priv fn check_collisions(s: Runner3DSession) -> bool needs {} {
     let (pw, ph, pd): (f32, f32, f32) = s.player_dimensions()
-    let px_min: f32 = s.player_x - pw * 0.5f32 + HITBOX_INSET_XZ
-    let px_max: f32 = s.player_x + pw * 0.5f32 - HITBOX_INSET_XZ
-    let py_min: f32 = s.player_y
-    let py_max: f32 = s.player_y + ph
-    let pz_min: f32 = -pd * 0.5f32 + HITBOX_INSET_XZ
-    let pz_max: f32 = pd * 0.5f32 - HITBOX_INSET_XZ
+    let player_box: plasma.math.Aabb3D = plasma.math.Aabb3D.from_center_half_extents(
+        plasma.math.Vec3.new(s.player_x, s.player_y + ph * 0.5f32, 0.0f32),
+        plasma.math.Vec3.new(
+            pw * 0.5f32 - HITBOX_INSET_XZ,
+            ph * 0.5f32,
+            pd * 0.5f32 - HITBOX_INSET_XZ,
+        ),
+    )
 
     let obs: [Obstacle] = s.obstacles.as_slice()
     for i in 0..obs.len() {
         let ob: Obstacle = obs[i]
-        let ox_min: f32 = ob.x - ob.half_w
-        let ox_max: f32 = ob.x + ob.half_w
-        let oy_min: f32 = ob.center_y - ob.half_h
-        let oy_max: f32 = ob.center_y + ob.half_h
-        let oz_min: f32 = ob.z - ob.half_d
-        let oz_max: f32 = ob.z + ob.half_d
-
-        if px_max > ox_min && px_min < ox_max
-            && py_max > oy_min && py_min < oy_max
-            && pz_max > oz_min && pz_min < oz_max {
+        let obs_box: plasma.math.Aabb3D = plasma.math.Aabb3D.from_center_half_extents(
+            plasma.math.Vec3.new(ob.x, ob.center_y, ob.z),
+            plasma.math.Vec3.new(ob.half_w, ob.half_h, ob.half_d),
+        )
+        if plasma.math.Aabb3D.intersects(player_box, obs_box) {
             return true
         }
     }
     false
+}
+
+priv fn advance_and_despawn_obstacles(
+    mut entities: plasma.entity.EntityAllocator,
+    mut transforms: plasma.storage.SparseSet<plasma.math.Transform3D>,
+    mut meshes: plasma.storage.SparseSet<plasma.render_3d.Mesh3D>,
+    mut obstacles: plasma.storage.SparseSet<Obstacle>,
+    step_dist: f32,
+) needs {} {
+    obstacles.retain_mut { id, mut ob =>
+        ob.z += step_dist
+        if ob.z > OBSTACLE_DESPAWN_Z {
+            let _ = plasma.storage.despawn_2(mut entities, id, mut transforms, mut meshes)
+            false
+        } else {
+            true
+        }
+    }
 }
 
 priv fn step_update_phase(mut s: Runner3DSession) needs {} {
@@ -745,7 +737,7 @@ priv fn step_update_phase(mut s: Runner3DSession) needs {} {
     }
 
     // Forward speed ramps smoothly with distance.
-    let target_speed: f32 = clamp_f32(BASE_SPEED + s.distance_m * SPEED_RAMP_PER_METER, BASE_SPEED, MAX_SPEED)
+    let target_speed: f32 = plasma.math.clamp_f32(BASE_SPEED + s.distance_m * SPEED_RAMP_PER_METER, BASE_SPEED, MAX_SPEED)
     s.speed = target_speed
     let step_dist: f32 = s.speed * FIXED_DT
     s.distance_m += step_dist
@@ -764,18 +756,12 @@ priv fn step_update_phase(mut s: Runner3DSession) needs {} {
     }
 
     // Jump buffer & vertical kinematics.
-    if s.jump_buffer > 0.0f32 {
-        s.jump_buffer -= FIXED_DT
-        if s.jump_buffer < 0.0f32 {
-            s.jump_buffer = 0.0f32
-        }
-    }
-
-    if s.jump_buffer > 0.0f32 && s.player_y <= 0.001f32 {
+    if s.player_y <= 0.001f32 && s.jump_buffer.consume() {
         s.player_vy = JUMP_VELOCITY
         s.slide_timer = 0.0f32
         s.slide_queued = false
-        s.jump_buffer = 0.0f32
+    } else {
+        s.jump_buffer.tick()
     }
 
     if s.player_y > 0.0f32 || s.player_vy != 0.0f32 {
@@ -801,26 +787,24 @@ priv fn step_update_phase(mut s: Runner3DSession) needs {} {
     // Smooth lateral lane interpolation + subtle banking roll.
     let desired_x: f32 = lane_center_x(s.target_lane, s.active_lanes)
     let dx: f32 = desired_x - s.player_x
-    let lane_alpha: f32 = clamp_f32(LANE_LERP_RATE * FIXED_DT, 0.0f32, 1.0f32)
-    s.player_x += dx * lane_alpha
+    s.player_x = plasma.math.damp(s.player_x, desired_x, LANE_LERP_RATE, FIXED_DT)
     if std.f32.abs(desired_x - s.player_x) < 0.002f32 {
         s.player_x = desired_x
     }
-    let target_roll: f32 = clamp_f32(-dx * 0.14f32, -0.32f32, 0.32f32)
-    s.player_roll += (target_roll - s.player_roll) * clamp_f32(14.0f32 * FIXED_DT, 0.0f32, 1.0f32)
+    let target_roll: f32 = plasma.math.clamp_f32(-dx * 0.14f32, -0.32f32, 0.32f32)
+    s.player_roll = plasma.math.damp(s.player_roll, target_roll, 14.0f32, FIXED_DT)
 
     // Smooth track width and camera pullback for wider tracks (up to 7 lanes).
     let desired_track_w: f32 = target_track_width(s.active_lanes)
-    s.visual_track_width += (desired_track_w - s.visual_track_width) * clamp_f32(TRACK_WIDTH_LERP_RATE * FIXED_DT, 0.0f32, 1.0f32)
+    s.visual_track_width = plasma.math.damp(s.visual_track_width, desired_track_w, TRACK_WIDTH_LERP_RATE, FIXED_DT)
 
     let extra_lanes: f32 = (s.active_lanes.to_f32() - MIN_LANES.to_f32())
     let desired_cam_x: f32 = s.player_x * 0.65f32
     let desired_cam_y: f32 = 4.6f32 + extra_lanes * 0.45f32
     let desired_cam_z: f32 = 8.2f32 + extra_lanes * 0.85f32
-    let cam_alpha: f32 = clamp_f32(CAMERA_LERP_RATE * FIXED_DT, 0.0f32, 1.0f32)
-    s.cam_x += (desired_cam_x - s.cam_x) * cam_alpha
-    s.cam_y += (desired_cam_y - s.cam_y) * cam_alpha
-    s.cam_z += (desired_cam_z - s.cam_z) * cam_alpha
+    s.cam_x = plasma.math.damp(s.cam_x, desired_cam_x, CAMERA_LERP_RATE, FIXED_DT)
+    s.cam_y = plasma.math.damp(s.cam_y, desired_cam_y, CAMERA_LERP_RATE, FIXED_DT)
+    s.cam_z = plasma.math.damp(s.cam_z, desired_cam_z, CAMERA_LERP_RATE, FIXED_DT)
 
     // Scroll lane-divider markers toward +Z and wrap seamlessly.
     let marker_span: f32 = MARKER_ROWS.to_f32() * MARKER_SPACING_Z
@@ -834,27 +818,13 @@ priv fn step_update_phase(mut s: Runner3DSession) needs {} {
         }
     }
 
-    // Advance obstacles toward +Z and collect those past the camera for despawn.
-    s.scratch_despawn.clear()
-    let obs_mut: [Obstacle] = s.obstacles.as_mut_slice()
-    for ob in mut obs_mut {
-        ob.z += step_dist
-    }
-    let obs_ents: [plasma.entity.EntityId] = s.obstacles.entities()
-    let obs_read: [Obstacle] = s.obstacles.as_slice()
-    for i in 0..obs_ents.len() {
-        if obs_read[i].z > OBSTACLE_DESPAWN_Z {
-            s.scratch_despawn.push(obs_ents[i])
-        }
-    }
-    for i in 0..s.scratch_despawn.len() {
-        despawn_obstacle_entity(mut s, s.scratch_despawn[i])
-    }
+    // Advance obstacles toward +Z and despawn those past the camera in place.
+    advance_and_despawn_obstacles(mut s.entities, mut s.transforms, mut s.meshes, mut s.obstacles, step_dist)
 
     // Spawn new obstacle waves on distance cadence scaled by current speed.
     if s.distance_m >= s.next_wave_dist {
         spawn_wave(mut s)
-        let wave_gap: f32 = clamp_f32(16.0f32 + (s.speed - BASE_SPEED) * 0.45f32, 15.0f32, 26.0f32)
+        let wave_gap: f32 = plasma.math.clamp_f32(16.0f32 + (s.speed - BASE_SPEED) * 0.45f32, 15.0f32, 26.0f32)
         s.next_wave_dist = s.distance_m + wave_gap
     }
 
@@ -943,14 +913,43 @@ priv fn sync_draw_list_buffer(mut host: WasmRunner3DHost) needs { WasmAlloc, std
     hdr_ptr.write(header)
 
     let uniforms_addr: u64 = base_addr + header.uniform_offset_bytes.to_u64()
-    let uniforms_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.SceneUniforms3D> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.SceneUniforms3D>(uniforms_addr)
-    uniforms_ptr.write(host.session.draw_list.uniforms())
+    let u_f32: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(uniforms_addr)
+    let u_u32: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(uniforms_addr)
+    let u: view plasma.rhi.webgpu.SceneUniforms3D = host.session.draw_list.uniforms()
+    for i in 0..16u64 {
+        u_f32.write_at(i, u.view_proj[i])
+    }
+    u_f32.write_at(16u64, u.camera_pos_x)
+    u_f32.write_at(17u64, u.camera_pos_y)
+    u_f32.write_at(18u64, u.camera_pos_z)
+    u_f32.write_at(19u64, u.camera_pad)
+    u_f32.write_at(20u64, u.light_dir_x)
+    u_f32.write_at(21u64, u.light_dir_y)
+    u_f32.write_at(22u64, u.light_dir_z)
+    u_f32.write_at(23u64, u.light_pad)
+    u_f32.write_at(24u64, u.clear_r)
+    u_f32.write_at(25u64, u.clear_g)
+    u_f32.write_at(26u64, u.clear_b)
+    u_f32.write_at(27u64, u.clear_a)
+    u_f32.write_at(28u64, u.viewport_w)
+    u_f32.write_at(29u64, u.viewport_h)
+    u_f32.write_at(30u64, u.time_sec)
+    u_u32.write_at(31u64, u.instance_count)
 
-    let inst_addr: u64 = base_addr + header.instance_offset_bytes.to_u64()
-    let inst_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.Instance3D> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.Instance3D>(inst_addr)
+    let inst_base: u64 = base_addr + header.instance_offset_bytes.to_u64()
+    let inst_stride: u64 = header.instance_stride_bytes.to_u64()
     let instances: [plasma.rhi.webgpu.Instance3D] = host.session.draw_list.instances_view()
     for i in 0..instances.len() {
-        inst_ptr.write_at(i, instances[i])
+        let row_addr: u64 = inst_base + i * inst_stride
+        let row_f32: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(row_addr)
+        let row_u32: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(row_addr)
+        for m in 0..16u64 {
+            row_f32.write_at(m, instances[i].model[m])
+        }
+        row_u32.write_at(16u64, instances[i].rgba)
+        row_u32.write_at(17u64, instances[i].mesh_kind)
+        row_u32.write_at(18u64, instances[i].material_flags)
+        row_u32.write_at(19u64, instances[i].pad0)
     }
 }
 
@@ -1137,7 +1136,7 @@ pub fn runner3d_set_fov_deg_milli(handle: u64, fov_deg_milli: u32) -> u32 {
 @export("runner3d_fov_deg_milli")
 pub fn runner3d_fov_deg_milli(handle: u64) -> u32 {
     std.hot.with_box<WasmRunner3DHost, u32>(handle) { host =>
-        (host.session.camera.fov_y_rad * RAD_TO_DEG * 1000.0f32).to_u32()
+        (host.session.camera.fov_y_rad * plasma.math.RAD_TO_DEG * 1000.0f32).to_u32()
     }
 }
 

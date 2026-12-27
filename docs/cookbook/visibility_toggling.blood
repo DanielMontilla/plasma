@@ -1,0 +1,88 @@
+namespace plasma.cookbook
+
+// Cookbook: Toggling 3D entity visibility without altering `Transform3D.scale`.
+//
+// Combines:
+// - `plasma.render_3d.Mesh3D.with_visible` to construct pre-hidden pooled meshes.
+// - `plasma.storage.SparseSet.get_mut` to toggle `mesh.visible` in place.
+// - `plasma.render_3d.sys_build_draw_list_3d` to verify hidden meshes are skipped while
+//   `Transform3D.scale` stays intact.
+
+/// Sets `mesh.visible` in place for `id`, returning `true` if the entity owns a `Mesh3D`.
+pub fn set_entity_visible(
+    mut meshes: plasma.storage.SparseSet<plasma.render_3d.Mesh3D>,
+    id: plasma.entity.EntityId,
+    visible: bool,
+) -> bool needs {} {
+    let res: Result<(), plasma.storage.StorageError> = try meshes.get_mut(id) { mut mesh =>
+        mesh.visible = visible
+    }
+    res.is_ok()
+}
+
+test "cookbook: toggling Mesh3D.visible preserves Transform3D.scale in draw list" {
+    let entities: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform3D> = plasma.storage.SparseSet.new()
+    let meshes: plasma.storage.SparseSet<plasma.render_3d.Mesh3D> = plasma.storage.SparseSet.new()
+
+    let red: u32 = plasma.rhi.pack_rgba(220u8, 60u8, 60u8, 255u8)
+    let cyan: u32 = plasma.rhi.pack_rgba(40u8, 200u8, 220u8, 255u8)
+    let custom_scale: plasma.math.Vec3 = plasma.math.Vec3.new(2.0f32, 3.0f32, 4.0f32)
+
+    let box_id: plasma.entity.EntityId = entities.spawn()?
+    let shield_id: plasma.entity.EntityId = entities.spawn()?
+
+    // Spawn `box_id` visible and `shield_id` pre-hidden via `Mesh3D.with_visible(false)`.
+    transforms.insert(
+        box_id,
+        plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(-1.0f32, 0.5f32, 0.0f32),
+            plasma.math.Vec3.zero(),
+            custom_scale,
+        ),
+    )
+    meshes.insert(box_id, plasma.render_3d.Mesh3D.box(red))
+
+    transforms.insert(
+        shield_id,
+        plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(1.0f32, 0.5f32, 0.0f32),
+            plasma.math.Vec3.zero(),
+            custom_scale,
+        ),
+    )
+    meshes.insert(shield_id, plasma.render_3d.Mesh3D.sphere(cyan).with_visible(false))
+
+    let cam: plasma.render_3d.Camera3D = plasma.render_3d.Camera3D.new(1280u32, 720u32)
+    let light: plasma.math.Vec3 = plasma.math.Vec3.new(0.4f32, 0.85f32, 0.5f32)
+    let list: plasma.render_3d.DrawList3D = plasma.render_3d.DrawList3D.new()
+
+    // Frame 1: only `box_id` is visible.
+    plasma.render_3d.sys_build_draw_list_3d(transforms, meshes, cam, light, 0.0f32, mut list)
+    assert list.header().instance_count == 1u32
+    assert list.instances_view()[0].rgba == red
+
+    // Frame 2: hide `box_id` and show `shield_id` in place via `get_mut`.
+    assert set_entity_visible(mut meshes, box_id, false)
+    assert set_entity_visible(mut meshes, shield_id, true)
+    plasma.render_3d.sys_build_draw_list_3d(transforms, meshes, cam, light, 0.016f32, mut list)
+    assert list.header().instance_count == 1u32
+    assert list.instances_view()[0].rgba == cyan
+
+    // Both entities keep their original Transform3D.scale untouched.
+    if transforms.get_view(box_id) is .Some(t_box) {
+        assert t_box.scale == custom_scale
+    } else {
+        assert false
+    }
+    if transforms.get_view(shield_id) is .Some(t_shield) {
+        assert t_shield.scale == custom_scale
+    } else {
+        assert false
+    }
+
+    // Frame 3: show `box_id` again; both meshes render.
+    assert set_entity_visible(mut meshes, box_id, true)
+    plasma.render_3d.sys_build_draw_list_3d(transforms, meshes, cam, light, 0.032f32, mut list)
+    assert list.header().instance_count == 2u32
+}

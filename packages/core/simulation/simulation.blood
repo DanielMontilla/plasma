@@ -42,6 +42,17 @@ pub fn SimWorld.new() -> SimWorld needs {} {
     }
 }
 
+/// Despawns `id` from the world's entity allocator and all component columns.
+pub fn SimWorld.despawn(mut world: SimWorld, id: plasma.entity.EntityId) -> bool needs {} {
+    plasma.storage.despawn_3(
+        mut world.entities,
+        id,
+        mut world.positions,
+        mut world.velocities,
+        mut world.healths,
+    )
+}
+
 /// Pure movement integration system operating only on `(mut Position, Velocity)`.
 pub fn sys_integrate_movement(
     mut positions: plasma.storage.SparseSet<Position>,
@@ -83,14 +94,13 @@ pub fn sys_flush_despawns(
     commands.drain { command =>
         match command {
             .Despawn(entity) => {
-                match try entities.despawn(entity) {
-                    .Ok(_) => {
-                        let _ = positions.delete(entity)
-                        let _ = velocities.delete(entity)
-                        let _ = healths.delete(entity)
-                    },
-                    .Err(.StaleGeneration) | .Err(.InvalidIndex) | .Err(.AllocatorExhausted) => {},
-                }
+                let _ = plasma.storage.despawn_3(
+                    mut entities,
+                    entity,
+                    mut positions,
+                    mut velocities,
+                    mut healths,
+                )
             },
             .ClearEntity(entity) => {
                 let _ = positions.delete(entity)

@@ -26,21 +26,32 @@ pub fn Material3D.solid(rgba: u32) -> Material3D needs {} {
 pub struct Mesh3D {
     pub kind: MeshKind
     pub material: Material3D
+    pub visible: bool
 }
 
-/// Constructs a `Mesh3D` with explicit primitive `kind` and `material`.
+/// Constructs a visible `Mesh3D` with explicit primitive `kind` and `material`.
 pub fn Mesh3D.new(kind: MeshKind, material: Material3D) -> Mesh3D needs {} {
-    Mesh3D { kind, material }
+    Mesh3D { kind, material, visible: true }
 }
 
-/// Constructs a solid-color unit box `Mesh3D`.
+/// Constructs a solid-color visible unit box `Mesh3D`.
 pub fn Mesh3D.box(rgba: u32) -> Mesh3D needs {} {
-    Mesh3D { kind: .Box, material: Material3D.solid(rgba) }
+    Mesh3D { kind: .Box, material: Material3D.solid(rgba), visible: true }
 }
 
-/// Constructs a solid-color unit sphere `Mesh3D`.
+/// Constructs a solid-color visible unit sphere `Mesh3D`.
 pub fn Mesh3D.sphere(rgba: u32) -> Mesh3D needs {} {
-    Mesh3D { kind: .Sphere, material: Material3D.solid(rgba) }
+    Mesh3D { kind: .Sphere, material: Material3D.solid(rgba), visible: true }
+}
+
+/// Returns a copy of `mesh` with `visible` updated.
+pub fn Mesh3D.with_visible(mesh: Mesh3D, visible: bool) -> Mesh3D needs {} {
+    Mesh3D { kind: mesh.kind, material: mesh.material, visible }
+}
+
+/// Constructs a hidden `Mesh3D` (`visible: false`) with explicit primitive `kind` and `material`.
+pub fn Mesh3D.hidden(kind: MeshKind, material: Material3D) -> Mesh3D needs {} {
+    Mesh3D { kind, material, visible: false }
 }
 
 /// Pure 3D renderer settings serialized into `DrawList3DHeader.flags` and `SceneUniforms3D`.
@@ -281,8 +292,8 @@ pub fn DrawList3D.begin_frame(
 }
 
 /// Appends `inst` to the current frame's 3D draw list.
-pub fn DrawList3D.push_instance(mut list: DrawList3D, inst: plasma.rhi.webgpu.Instance3D) needs {} {
-    list.instances.push(inst)
+pub fn DrawList3D.push_instance(mut list: DrawList3D, move inst: plasma.rhi.webgpu.Instance3D) needs {} {
+    list.instances.push(move inst)
 }
 
 /// Finalizes the frame, aligning `total_bytes` to `plasma.rhi.WEBGPU_ROW_ALIGN`, incrementing `revision`,
@@ -310,8 +321,8 @@ pub fn DrawList3D.header(list: DrawList3D) -> plasma.rhi.webgpu.DrawList3DHeader
     list.header
 }
 
-/// Returns the current `SceneUniforms3D`.
-pub fn DrawList3D.uniforms(list: DrawList3D) -> plasma.rhi.webgpu.SceneUniforms3D needs {} {
+/// Borrows the current `SceneUniforms3D` in place.
+pub fn DrawList3D.uniforms(list: DrawList3D) -> view plasma.rhi.webgpu.SceneUniforms3D from { list } needs {} {
     list.uniforms
 }
 
@@ -325,21 +336,21 @@ pub fn DrawList3D.total_bytes(list: DrawList3D) -> u64 needs {} {
     list.header.total_bytes.to_u64()
 }
 
-/// Pure ECS system (`needs {}`): collects `(Transform3D, Mesh3D)` entities into `list`, skipping zero-scale entities.
+/// Pure ECS system (`needs {}`): collects visible `(Transform3D, Mesh3D)` entities into `list`, skipping hidden and zero-scale entities.
 pub fn sys_collect_meshes(
     transforms: plasma.storage.SparseSet<plasma.math.Transform3D>,
     meshes: plasma.storage.SparseSet<Mesh3D>,
     mut list: DrawList3D,
 ) needs {} {
     plasma.storage.query_2(transforms, meshes) { _entity, t, m =>
-        if t.scale.x != 0.0f32 || t.scale.y != 0.0f32 || t.scale.z != 0.0f32 {
+        if m.visible && (t.scale.x != 0.0f32 || t.scale.y != 0.0f32 || t.scale.z != 0.0f32) {
             let model: plasma.math.Mat4 = t.to_mat4()
             let mesh_kind: u32 = match m.kind {
                 .Box => plasma.rhi.webgpu.MESH_KIND_BOX,
                 .Sphere => plasma.rhi.webgpu.MESH_KIND_SPHERE,
             }
             list.push_instance(
-                plasma.rhi.webgpu.Instance3D {
+                move plasma.rhi.webgpu.Instance3D {
                     model: model.m,
                     rgba: m.material.rgba,
                     mesh_kind,
