@@ -1,0 +1,257 @@
+namespace plasma.app
+
+test "app config builders configure fields and preserve exposure" {
+    let custom_clear: u32 = plasma.rhi.pack_rgba(20u8, 30u8, 40u8, 255u8)
+    let custom_settings: plasma.render_3d.RenderSettings3D = plasma.render_3d.RenderSettings3D {
+        msaa_4x: true,
+        blueprint_grid: false,
+        depth_fog: true,
+        specular: false,
+        backface_cull: true,
+        exposure: 1.35f32,
+    }
+    let flags_only: u32 = plasma.rhi.webgpu.RENDER_FLAG_3D_DEPTH_FOG | plasma.rhi.webgpu.RENDER_FLAG_3D_SPECULAR
+    let light: plasma.math.Vec3 = plasma.math.Vec3.new(0.2f32, 0.8f32, 0.5f32)
+
+    let cfg: AppConfig = AppConfig.default()
+        .with_title("Demo Game")
+        .with_viewport(800u32, 600u32)
+        .with_clear_rgba(custom_clear)
+        .with_tick_rate_hz(120u32)
+        .with_render_settings_3d(custom_settings)
+        .with_render_flags_3d(flags_only)
+        .with_light_dir(light)
+        .with_floor_y(-1.25f32)
+
+    assert cfg.title == "Demo Game"
+    assert cfg.viewport_width == 800u32
+    assert cfg.viewport_height == 600u32
+    assert cfg.clear_rgba == custom_clear
+    assert cfg.tick_rate_hz == 120u32
+    assert !cfg.render_settings_3d.msaa_4x
+    assert !cfg.render_settings_3d.blueprint_grid
+    assert cfg.render_settings_3d.depth_fog
+    assert cfg.render_settings_3d.specular
+    assert !cfg.render_settings_3d.backface_cull
+    assert cfg.render_settings_3d.exposure == 1.35f32
+    assert cfg.light_dir == light
+    assert cfg.floor_y == -1.25f32
+}
+
+test "spawn 2d and 3d camera entities and switch active camera" {
+    let app: App = App.new(AppConfig.default())
+    assert app.active_camera().is_none()
+    assert app.active_camera_entity().is_none()
+
+    let cam_2d: Camera = Camera.orthographic_2d(10.0f32, -5.0f32, 2.0f32).with_rotation_2d(0.25f32)
+    let .Some(id_2d) = app.spawn_camera(cam_2d) else {
+        assert false
+        return
+    }
+    assert app.active_camera_entity() == .Some(id_2d)
+    assert app.active_camera() is .Some(c) && c.mode() == .Mode2D
+
+    let cam_3d: Camera = Camera.perspective_3d(
+        plasma.math.Vec3.new(0.0f32, 3.0f32, 8.0f32),
+        plasma.math.Vec3.zero(),
+        0.7853982f32,
+        0.1f32,
+        100.0f32,
+    ).with_up(plasma.math.Vec3.unit_y())
+    let .Some(id_3d) = app.spawn_camera(cam_3d) else {
+        assert false
+        return
+    }
+    // Spawning an active camera deactivates the previous one.
+    assert app.active_camera_entity() == .Some(id_3d)
+    assert app.active_camera() is .Some(c) && c.mode() == .Mode3D
+
+    // Switch back to the 2D camera.
+    assert app.set_active_camera(id_2d)
+    assert app.active_camera_entity() == .Some(id_2d)
+    assert app.active_camera() is .Some(c) && c.mode() == .Mode2D
+
+    // Switching to an unknown entity fails without changing the active camera.
+    let .Some(non_camera) = app.spawn_entity() else {
+        assert false
+        return
+    }
+    assert !app.set_active_camera(non_camera)
+    assert app.active_camera_entity() == .Some(id_2d)
+}
+
+test "render_frame succeeds for 2d camera on webgpu canvas2d and tui" {
+    let app: App = App.new(AppConfig.default().with_viewport(640u32, 480u32))
+    let .Some(_) = app.spawn_camera(Camera.orthographic_2d(0.0f32, 0.0f32, 1.0f32)) else {
+        assert false
+        return
+    }
+    let .Some(box_id) = app.spawn_entity() else {
+        assert false
+        return
+    }
+    app.transforms_2d.insert(box_id, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+    app.quads.insert(box_id, plasma.render_2d.Quad.rect(40.0f32, 20.0f32, plasma.rhi.pack_rgba(255u8, 0u8, 0u8, 255u8)))
+
+    let m1: CameraMode = app.render_frame(.Web, .WebGpu) catch {
+        _ => {
+            assert false
+            .Mode3D
+        },
+    }
+    assert m1 == .Mode2D
+    assert app.active_draw_mode == .Mode2D
+    assert !app.is_dirty()
+    assert app.draw_list_2d.header().magic == plasma.rhi.webgpu.DRAW_LIST_MAGIC
+    assert app.draw_list_2d.header().instance_count == 1u32
+    assert app.draw_list_2d.header().viewport_width == 640u32
+    assert app.draw_list_2d.header().viewport_height == 480u32
+
+    let m2: CameraMode = app.render_frame(.Web, .Canvas2D) catch {
+        _ => {
+            assert false
+            .Mode3D
+        },
+    }
+    assert m2 == .Mode2D
+    assert app.draw_list_2d.header().instance_count == 1u32
+
+    let m3: CameraMode = app.render_frame(.Tui, .TuiGrid) catch {
+        _ => {
+            assert false
+            .Mode3D
+        },
+    }
+    assert m3 == .Mode2D
+    assert app.draw_list_2d.header().instance_count == 1u32
+}
+
+test "render_frame succeeds for 3d camera on webgpu and webgl2" {
+    let app: App = App.new(AppConfig.default().with_viewport(1280u32, 720u32))
+    let .Some(_) = app.spawn_camera(
+        Camera.perspective_3d(
+            plasma.math.Vec3.new(0.0f32, 2.0f32, 6.0f32),
+            plasma.math.Vec3.zero(),
+            0.7853982f32,
+            0.1f32,
+            100.0f32,
+        ),
+    ) else {
+        assert false
+        return
+    }
+    let .Some(cube_id) = app.spawn_entity() else {
+        assert false
+        return
+    }
+    app.transforms_3d.insert(cube_id, plasma.math.Transform3D.from_xyz(0.0f32, 0.0f32, 0.0f32))
+    app.meshes_3d.insert(cube_id, plasma.render_3d.Mesh3D.box(plasma.rhi.pack_rgba(50u8, 180u8, 255u8, 255u8)))
+
+    let m1: CameraMode = app.render_frame(.Web, .WebGpu) catch {
+        _ => {
+            assert false
+            .Mode2D
+        },
+    }
+    assert m1 == .Mode3D
+    assert app.active_draw_mode == .Mode3D
+    assert !app.is_dirty()
+    assert app.draw_list_3d.header().magic == plasma.rhi.webgpu.DRAW_LIST_3D_MAGIC
+    assert app.draw_list_3d.header().instance_count == 1u32
+    assert app.draw_list_3d.header().viewport_width == 1280u32
+    assert app.draw_list_3d.header().viewport_height == 720u32
+
+    let m2: CameraMode = app.render_frame(.Web, .WebGl2) catch {
+        _ => {
+            assert false
+            .Mode2D
+        },
+    }
+    assert m2 == .Mode3D
+    assert app.draw_list_3d.header().instance_count == 1u32
+}
+
+test "render_frame rejects unsupported target and renderer combinations" {
+    let app_3d: App = App.new(AppConfig.default())
+    let .Some(_) = app_3d.spawn_camera(
+        Camera.perspective_3d(
+            plasma.math.Vec3.new(0.0f32, 2.0f32, 6.0f32),
+            plasma.math.Vec3.zero(),
+            0.7853982f32,
+            0.1f32,
+            100.0f32,
+        ),
+    ) else {
+        assert false
+        return
+    }
+
+    let tui_res: Result<CameraMode, CameraError> = try app_3d.render_frame(.Tui, .TuiGrid)
+    assert tui_res == .Err(.UnsupportedForTarget { mode: .Mode3D, target: .Tui })
+
+    let canvas_res: Result<CameraMode, CameraError> = try app_3d.render_frame(.Web, .Canvas2D)
+    assert canvas_res == .Err(.UnsupportedForRenderer { mode: .Mode3D, renderer: .Canvas2D })
+
+    let app_2d: App = App.new(AppConfig.default())
+    let .Some(_) = app_2d.spawn_camera(Camera.orthographic_2d(0.0f32, 0.0f32, 1.0f32)) else {
+        assert false
+        return
+    }
+
+    let webgl2_res: Result<CameraMode, CameraError> = try app_2d.render_frame(.Web, .WebGl2)
+    assert webgl2_res == .Err(.UnsupportedForRenderer { mode: .Mode2D, renderer: .WebGl2 })
+}
+
+test "render_frame fails with NoActiveCamera when no camera entity exists" {
+    let app: App = App.new(AppConfig.default())
+    let res: Result<CameraMode, CameraError> = try app.render_frame(.Web, .WebGpu)
+    assert res == .Err(.NoActiveCamera)
+}
+
+test "advance_clock and end_tick step deterministically and clear keyboard edges" {
+    let app: App = App.new(AppConfig.default().with_tick_rate_hz(50u32))
+    let interval_ns: u64 = app.tick_interval_ns()
+    assert interval_ns == 20_000_000u64
+
+    // First call anchors the clock without executing ticks.
+    assert app.advance_clock(1_000_000_000u64) == 0u64
+    assert app.tick_state.tick == 0u64
+
+    // Advance by 2.5 ticks -> runs 2 ticks.
+    let ticks: u64 = app.advance_clock(1_050_000_000u64)
+    assert ticks == 2u64
+    assert app.tick_state.tick == 2u64
+
+    // Ingest a key press and verify end_tick clears just_pressed while keeping is_held and advancing sim_time_sec.
+    app.ingest_key(
+        plasma.input.KeyboardEvent {
+            key: .Space,
+            phase: .Press,
+            mods: plasma.input.Modifiers.none(),
+        },
+    )
+    assert app.keyboard.just_pressed(.Space)
+    assert app.keyboard.is_held(.Space)
+
+    app.end_tick()
+    assert !app.keyboard.just_pressed(.Space)
+    assert app.keyboard.is_held(.Space)
+    assert app.sim_time_sec > 0.019f32 && app.sim_time_sec < 0.021f32
+
+    // Focus loss releases held keys.
+    app.ingest_focus(.Lost)
+    assert !app.keyboard.is_held(.Space)
+    assert app.keyboard.just_released(.Space)
+
+    // reset_world clears entities/cameras/time while preserving config and keyboard.
+    let .Some(_) = app.spawn_camera(Camera.orthographic_2d(0.0f32, 0.0f32, 1.0f32)) else {
+        assert false
+        return
+    }
+    app.reset_world()
+    assert app.entities.alive_count() == 0u32
+    assert app.active_camera().is_none()
+    assert app.sim_time_sec == 0.0f32
+    assert app.config.tick_rate_hz == 50u32
+    assert app.is_dirty()
+}

@@ -18,7 +18,6 @@ export type GameProject = {
   readonly packageName: string
   readonly slug: string
   readonly wasmFilename: string
-  readonly webDir: string
 }
 
 export type BuildSpec = {

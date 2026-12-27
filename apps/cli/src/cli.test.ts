@@ -3,7 +3,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { Effect, Exit } from "effect"
-import { buildGame } from "./build.ts"
+import { buildGame, generateWebShimPackage } from "./build.ts"
 import { runPlsmCli } from "./cli.ts"
 import { formatCliEvent, isValidGameName } from "./model.ts"
 import {
@@ -102,7 +102,7 @@ Package {
 
   test("findWorkspaceRoot walks up to workspace.blood", () => {
     expect(findWorkspaceRoot(RUNNER_3D_DIR)).toBe(REPO_ROOT)
-    expect(findWorkspaceRoot(path.join(RUNNER_3D_DIR, "web"))).toBe(REPO_ROOT)
+    expect(findWorkspaceRoot(path.join(REPO_ROOT, "apps", "cli"))).toBe(REPO_ROOT)
   })
 
   test("discoverGameProject resolves games/runner_3d", async () => {
@@ -112,8 +112,7 @@ Package {
     expect(project.workspaceRoot).toBe(REPO_ROOT)
     expect(project.packageName).toBe("games.runner_3d")
     expect(project.slug).toBe("runner_3d")
-    expect(project.wasmFilename).toBe("runner_3d.wasm")
-    expect(project.webDir).toBe(path.join(RUNNER_3D_DIR, "web"))
+    expect(project.wasmFilename).toBe("app.wasm")
   })
 
   test("discoverGameProject fails with actionable error outside a game directory", async () => {
@@ -125,10 +124,10 @@ Package {
 describe("server helpers", () => {
   test("mimeTypeFor maps known extensions and falls back to octet-stream", () => {
     expect(mimeTypeFor("/index.html")).toBe("text/html; charset=utf-8")
-    expect(mimeTypeFor("/host.js")).toBe("text/javascript; charset=utf-8")
+    expect(mimeTypeFor("/index.js")).toBe("text/javascript; charset=utf-8")
     expect(mimeTypeFor("/mod.mjs")).toBe("text/javascript; charset=utf-8")
     expect(mimeTypeFor("/style.css")).toBe("text/css; charset=utf-8")
-    expect(mimeTypeFor("/game.wasm")).toBe("application/wasm")
+    expect(mimeTypeFor("/app.wasm")).toBe("application/wasm")
     expect(mimeTypeFor("/data.json")).toBe("application/json; charset=utf-8")
     expect(mimeTypeFor("/icon.svg")).toBe("image/svg+xml")
     expect(mimeTypeFor("/sprite.png")).toBe("image/png")
@@ -142,8 +141,8 @@ describe("server helpers", () => {
       resolveSafeFilePath({ rootDir: root, requestPathname: "/" }),
     ).toBe(path.resolve(root, "index.html"))
     expect(
-      resolveSafeFilePath({ rootDir: root, requestPathname: "/host.js" }),
-    ).toBe(path.resolve(root, "host.js"))
+      resolveSafeFilePath({ rootDir: root, requestPathname: "/index.js" }),
+    ).toBe(path.resolve(root, "index.js"))
     expect(
       resolveSafeFilePath({
         rootDir: root,
@@ -160,22 +159,34 @@ describe("server helpers", () => {
 })
 
 describe("templates", () => {
-  test("generateGameTemplate produces expected files", () => {
+  test("generateGameTemplate produces only pure target-agnostic Blood files", () => {
     const raw = "demo_game"
     if (!isValidGameName(raw)) {
       throw new Error("Expected valid game name")
     }
     const files = generateGameTemplate(raw)
     const paths = files.map((f) => f.relativePath)
-    expect(paths).toEqual([
-      "package.blood",
-      "main.blood",
-      "web/index.html",
-      "web/host.js",
-    ])
+    expect(paths).toEqual(["package.blood", "main.blood"])
     expect(files[0]?.content).toContain('name: "games.demo_game"')
+    expect(files[0]?.content).not.toContain("ffi:")
     expect(files[1]?.content).toContain("namespace games.demo_game")
-    expect(files[3]?.content).toContain("./demo_game.wasm")
+    expect(files[1]?.content).toContain("pub fn init() -> (plasma.app.App, GameState)")
+    expect(files[1]?.content).toContain("pub fn update(mut app: plasma.app.App, mut state: GameState, dt: f32)")
+  })
+
+  test("generateWebShimPackage emits plasma_* C-ABI shim for any game package", () => {
+    const { packageBlood, mainBlood } = generateWebShimPackage({
+      shimPackageName: "plasma.shim.demo_game_web_1",
+      gamePackageName: "games.demo_game",
+    })
+    expect(packageBlood).toContain('name: "plasma.shim.demo_game_web_1"')
+    expect(packageBlood).toContain('Dep { name: "games.demo_game" }')
+    expect(packageBlood).toContain('symbols: ["plasma_*", "blood_alloc", "blood_free"]')
+    expect(mainBlood).toContain("games.demo_game.init()")
+    expect(mainBlood).toContain("games.demo_game.update(")
+    expect(mainBlood).toContain('@export("plasma_init")')
+    expect(mainBlood).toContain('@export("plasma_step")')
+    expect(mainBlood).toContain('@export("plasma_draw_list_ptr")')
   })
 
   test("scaffoldGame refuses to overwrite a non-empty directory", async () => {
@@ -198,7 +209,7 @@ describe("templates", () => {
 
 describe("end-to-end build & scaffold integration", () => {
   test(
-    "builds games/runner_3d into a temp directory with valid WASM magic and web assets",
+    "builds games/runner_3d into a temp directory with valid WASM magic and canonical web runtime",
     async () => {
       const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "plsm-runner3d-"))
       try {
@@ -214,7 +225,7 @@ describe("end-to-end build & scaffold integration", () => {
           }),
         )
 
-        expect(result.wasmPath).toBe(path.join(outDir, "runner_3d.wasm"))
+        expect(result.wasmPath).toBe(path.join(outDir, "app.wasm"))
         expect(fs.existsSync(result.wasmPath)).toBe(true)
 
         const bytes = fs.readFileSync(result.wasmPath)
@@ -224,12 +235,9 @@ describe("end-to-end build & scaffold integration", () => {
         expect(bytes[2]).toBe(0x73) // 's'
         expect(bytes[3]).toBe(0x6d) // 'm'
 
-        expect(result.copiedAssets).toContain("index.html")
-        expect(result.copiedAssets).toContain("host.js")
-        expect(result.copiedAssets).toContain("presenter.js")
+        expect(result.copiedAssets).toEqual(["index.html", "index.js"])
         expect(fs.existsSync(path.join(outDir, "index.html"))).toBe(true)
-        expect(fs.existsSync(path.join(outDir, "host.js"))).toBe(true)
-        expect(fs.existsSync(path.join(outDir, "presenter.js"))).toBe(true)
+        expect(fs.existsSync(path.join(outDir, "index.js"))).toBe(true)
       } finally {
         fs.rmSync(outDir, { recursive: true, force: true })
       }
@@ -251,6 +259,7 @@ describe("end-to-end build & scaffold integration", () => {
         expect(newCode).toBe(0)
         expect(fs.existsSync(path.join(gameDir, "package.blood"))).toBe(true)
         expect(fs.existsSync(path.join(gameDir, "main.blood"))).toBe(true)
+        expect(fs.existsSync(path.join(gameDir, "web"))).toBe(false)
 
         const relPkg = `games/${gameName}`
 
@@ -277,7 +286,7 @@ describe("end-to-end build & scaffold integration", () => {
         expect(buildCode).toBe(0)
 
         const buildDir = path.join(gameDir, "build")
-        const wasmPath = path.join(buildDir, `${gameName}.wasm`)
+        const wasmPath = path.join(buildDir, "app.wasm")
         expect(fs.existsSync(wasmPath)).toBe(true)
         const wasmBytes = fs.readFileSync(wasmPath)
         expect(wasmBytes[0]).toBe(0x00)
@@ -296,9 +305,15 @@ describe("end-to-end build & scaffold integration", () => {
             "text/html; charset=utf-8",
           )
           const indexHtml = await indexRes.text()
-          expect(indexHtml).toContain(gameName)
+          expect(indexHtml).toContain("./index.js")
 
-          const wasmRes = await fetch(`${serverHandle.url}${gameName}.wasm`)
+          const jsRes = await fetch(`${serverHandle.url}index.js`)
+          expect(jsRes.status).toBe(200)
+          expect(jsRes.headers.get("content-type")).toBe(
+            "text/javascript; charset=utf-8",
+          )
+
+          const wasmRes = await fetch(`${serverHandle.url}app.wasm`)
           expect(wasmRes.status).toBe(200)
           expect(wasmRes.headers.get("content-type")).toBe("application/wasm")
           const servedWasm = new Uint8Array(await wasmRes.arrayBuffer())
