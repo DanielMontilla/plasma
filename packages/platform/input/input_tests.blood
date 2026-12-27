@@ -195,3 +195,154 @@ test "late Repeat after Release and two-key release never stick keys held" {
     keyboard.clear_edges()
     assert das.step(keyboard, left_keys, right_keys) == 0
 }
+
+@derive(Copy, Eq, Hash, Show)
+priv enum TestAction {
+    MoveLeft
+    MoveRight
+    Jump
+}
+
+test "ActionMap supports multi-key bindings, idempotent bind, unbind, clear, and keyboard queries" {
+    let map: ActionMap<TestAction> = ActionMap.new()
+    assert map.len() == 0
+
+    let left_keys: [KeyCode; 2] = [.ArrowLeft, .Char(std.text.Char('a'))]
+    map.bind_keys(.MoveLeft, left_keys)
+    map.bind(.MoveRight, .ArrowRight)
+    map.bind(.Jump, .Space)
+    assert map.len() == 4
+
+    // Idempotent duplicate bind does not increase binding count.
+    map.bind(.MoveLeft, .ArrowLeft)
+    map.bind_keys(.MoveLeft, left_keys)
+    assert map.len() == 4
+
+    let keyboard: KeyboardState = KeyboardState.new(true)
+
+    // Press 'a' -> MoveLeft is held & just_pressed; MoveRight/Jump are not.
+    keyboard.ingest(KeyboardEvent { key: .Char(std.text.Char('a')), phase: .Press, mods: Modifiers.none() })
+    assert map.is_held(keyboard, .MoveLeft)
+    assert map.just_pressed(keyboard, .MoveLeft)
+    assert !map.just_released(keyboard, .MoveLeft)
+    assert !map.repeated(keyboard, .MoveLeft)
+    assert !map.is_held(keyboard, .MoveRight)
+    assert !map.just_pressed(keyboard, .Jump)
+
+    // Next tick: Repeat on ArrowLeft triggers repeated(MoveLeft); 'a' stays held.
+    keyboard.clear_edges()
+    keyboard.ingest(KeyboardEvent { key: .ArrowLeft, phase: .Repeat, mods: Modifiers.none() })
+    assert map.is_held(keyboard, .MoveLeft)
+    assert !map.just_pressed(keyboard, .MoveLeft)
+    assert map.repeated(keyboard, .MoveLeft)
+
+    // Release 'a' -> just_released(MoveLeft) is true and no longer held.
+    keyboard.clear_edges()
+    keyboard.ingest(KeyboardEvent { key: .Char(std.text.Char('a')), phase: .Release, mods: Modifiers.none() })
+    assert !map.is_held(keyboard, .MoveLeft)
+    assert map.just_released(keyboard, .MoveLeft)
+    assert !map.repeated(keyboard, .MoveLeft)
+
+    // Unbind returns true when found and false when absent.
+    assert map.unbind(.MoveLeft, .Char(std.text.Char('a')))
+    assert !map.unbind(.MoveLeft, .Char(std.text.Char('a')))
+    assert map.len() == 3
+
+    // Remaining ArrowLeft binding still works after unbinding 'a'.
+    keyboard.clear_edges()
+    keyboard.ingest(KeyboardEvent { key: .ArrowLeft, phase: .Press, mods: Modifiers.none() })
+    assert map.is_held(keyboard, .MoveLeft)
+    assert map.just_pressed(keyboard, .MoveLeft)
+
+    // clear_action removes all bindings for MoveLeft without affecting other actions.
+    map.bind(.MoveLeft, .Char(std.text.Char('a')))
+    assert map.len() == 4
+    map.clear_action(.MoveLeft)
+    assert map.len() == 2
+    assert !map.is_held(keyboard, .MoveLeft)
+
+    // clear removes everything.
+    map.clear()
+    assert map.len() == 0
+
+    // Works with non-Copy action types (e.g., `str`) as well.
+    let named: ActionMap<str> = ActionMap.new()
+    named.bind("jump", .Space)
+    named.bind("jump", .Space)
+    assert named.len() == 1
+    assert named.unbind("jump", .Space)
+    assert named.len() == 0
+}
+
+test "InputBuffer handles trigger, tick countdown, consume, refresh, update, clear, and zero window" {
+    let buf: InputBuffer = InputBuffer.new(3)
+    assert buf.window_ticks == 3
+    assert !buf.is_active()
+    assert buf.remaining() == 0
+    assert !buf.consume()
+
+    // Trigger and tick down to expiry.
+    buf.trigger()
+    assert buf.is_active()
+    assert buf.remaining() == 3
+
+    buf.tick()
+    assert buf.is_active()
+    assert buf.remaining() == 2
+
+    buf.tick()
+    assert buf.is_active()
+    assert buf.remaining() == 1
+
+    buf.tick()
+    assert !buf.is_active()
+    assert buf.remaining() == 0
+
+    // Extra ticks stay at 0 (no underflow).
+    buf.tick()
+    assert buf.remaining() == 0
+    assert !buf.consume()
+
+    // Consume before expiry returns true and clears buffer.
+    buf.trigger()
+    buf.tick()
+    assert buf.remaining() == 2
+    assert buf.consume()
+    assert !buf.is_active()
+    assert buf.remaining() == 0
+    assert !buf.consume()
+
+    // Re-trigger refreshes full window.
+    buf.trigger()
+    buf.tick()
+    buf.tick()
+    assert buf.remaining() == 1
+    buf.trigger()
+    assert buf.remaining() == 3
+
+    // update(true) triggers; update(false) ticks.
+    buf.clear()
+    assert !buf.is_active()
+    buf.update(true)
+    assert buf.remaining() == 3
+    buf.update(false)
+    assert buf.remaining() == 2
+    buf.update(true)
+    assert buf.remaining() == 3
+    buf.clear()
+    assert !buf.is_active()
+    assert buf.remaining() == 0
+
+    // Zero-window edge case stays inactive even when triggered.
+    let zero: InputBuffer = InputBuffer.new(0)
+    assert !zero.is_active()
+    assert zero.remaining() == 0
+    zero.trigger()
+    assert !zero.is_active()
+    assert zero.remaining() == 0
+    assert !zero.consume()
+    zero.update(true)
+    assert !zero.is_active()
+    zero.update(false)
+    assert zero.remaining() == 0
+}
