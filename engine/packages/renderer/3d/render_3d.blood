@@ -583,8 +583,8 @@ priv fn default_header_3d() -> plasma.rhi.drawlist.DrawList3DHeader needs {} {
         instance_stride_bytes: plasma.rhi.drawlist.INSTANCE_3D_BYTES,
         culled_count: 0u32,
         total_bytes: plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES,
-        pad0: 0u32,
-        pad1: 0u32,
+        section_table_offset_bytes: 0u32,
+        section_count: 0u32,
     }
 }
 
@@ -771,7 +771,7 @@ pub fn sys_collect_meshes(
                             rgba: m.material.rgba,
                             mesh_kind: plasma.rhi.drawlist.MESH_KIND_SPHERE,
                             material_flags: m.material.flags,
-                            pad0: 0u32,
+                            mesh_id: 0u32,
                         },
                     )
                 },
@@ -789,7 +789,7 @@ pub fn sys_collect_meshes(
                             rgba: m.material.rgba,
                             mesh_kind: plasma.rhi.drawlist.MESH_KIND_BOX,
                             material_flags: m.material.flags,
-                            pad0: 0u32,
+                            mesh_id: 0u32,
                         },
                     )
                 },

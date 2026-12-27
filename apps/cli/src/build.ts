@@ -135,7 +135,7 @@ priv fn sync_draw_list_3d(mut host: WasmAppHost) needs { WasmAlloc, std.Unsafe }
         row_u32.write_at(16u64, instances[i].rgba)
         row_u32.write_at(17u64, instances[i].mesh_kind)
         row_u32.write_at(18u64, instances[i].material_flags)
-        row_u32.write_at(19u64, instances[i].pad0)
+        row_u32.write_at(19u64, instances[i].mesh_id)
     }
 }
 

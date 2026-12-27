@@ -230,7 +230,7 @@ test "rasterize_3d depth test occludes farther mesh regardless of submission ord
             rgba: near_red,
             mesh_kind: MESH_KIND_BOX,
             material_flags: 0u32,
-            pad0: 0u32,
+            mesh_id: 0u32,
         },
     )
     list_a.push_instance(
@@ -243,7 +243,7 @@ test "rasterize_3d depth test occludes farther mesh regardless of submission ord
             rgba: far_blue,
             mesh_kind: MESH_KIND_SPHERE,
             material_flags: 0u32,
-            pad0: 0u32,
+            mesh_id: 0u32,
         },
     )
     list_a.finish_frame()
@@ -261,7 +261,7 @@ test "rasterize_3d depth test occludes farther mesh regardless of submission ord
             rgba: far_blue,
             mesh_kind: MESH_KIND_SPHERE,
             material_flags: 0u32,
-            pad0: 0u32,
+            mesh_id: 0u32,
         },
     )
     list_b.push_instance(
@@ -274,7 +274,7 @@ test "rasterize_3d depth test occludes farther mesh regardless of submission ord
             rgba: near_red,
             mesh_kind: MESH_KIND_BOX,
             material_flags: 0u32,
-            pad0: 0u32,
+            mesh_id: 0u32,
         },
     )
     list_b.finish_frame()

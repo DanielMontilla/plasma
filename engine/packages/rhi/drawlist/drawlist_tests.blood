@@ -34,6 +34,19 @@ test "DrawList3DHeader, SceneUniforms3D, and Instance3D C-ABI sizes and alignmen
     assert INSTANCE_3D_OFFSET_BYTES % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
     assert SCENE_UNIFORMS_3D_BYTES % 16u32 == 0u32
     assert INSTANCE_3D_BYTES % 16u32 == 0u32
+
+    assert std.mem.size_of<DrawListSectionDesc>() == DRAW_LIST_SECTION_DESC_BYTES.to_u64()
+    assert std.mem.size_of<DrawListSectionDesc>() == 16u64
+    assert std.mem.align_of<DrawListSectionDesc>() == 4u64
+
+    assert std.mem.size_of<MeshDesc3D>() == MESH_DESC_3D_BYTES.to_u64()
+    assert std.mem.size_of<MeshDesc3D>() == 16u64
+    assert std.mem.align_of<MeshDesc3D>() == 4u64
+
+    assert std.mem.size_of<Vertex3D>() == VERTEX_3D_BYTES.to_u64()
+    assert std.mem.size_of<Vertex3D>() == 48u64
+    assert std.mem.align_of<Vertex3D>() == 4u64
+    assert VERTEX_3D_BYTES % 16u32 == 0u32
 }
 
 test "abi.C and abi.Wgsl declarations verify 2D and 3D draw-list layouts" {
@@ -64,4 +77,18 @@ test "abi.C and abi.Wgsl declarations verify 2D and 3D draw-list layouts" {
     assert w_hdr3d.contains("DrawList3DHeader") && w_hdr3d.contains("64")
     assert w_uni3d.contains("SceneUniforms3D") && w_uni3d.contains("128")
     assert w_inst3d.contains("Instance3D") && w_inst3d.contains("80")
+
+    let c_sec: str = abi.C.c_decl(Option<DrawListSectionDesc>.None)
+    let c_desc: str = abi.C.c_decl(Option<MeshDesc3D>.None)
+    let c_vert: str = abi.C.c_decl(Option<Vertex3D>.None)
+    assert c_sec.contains("DrawListSectionDesc") && c_sec.contains("16")
+    assert c_desc.contains("MeshDesc3D") && c_desc.contains("16")
+    assert c_vert.contains("Vertex3D") && c_vert.contains("48")
+
+    let w_sec: str = abi.Wgsl.wgsl_decl(Option<DrawListSectionDesc>.None)
+    let w_desc: str = abi.Wgsl.wgsl_decl(Option<MeshDesc3D>.None)
+    let w_vert: str = abi.Wgsl.wgsl_decl(Option<Vertex3D>.None)
+    assert w_sec.contains("DrawListSectionDesc") && w_sec.contains("16")
+    assert w_desc.contains("MeshDesc3D") && w_desc.contains("16")
+    assert w_vert.contains("Vertex3D") && w_vert.contains("48")
 }

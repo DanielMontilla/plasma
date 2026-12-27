@@ -145,6 +145,22 @@ pub const INSTANCE_3D_OFFSET_BYTES: u32 = 512u32
 pub const MESH_KIND_BOX: u32 = 0u32
 /// Mesh primitive kind for a unit sphere.
 pub const MESH_KIND_SPHERE: u32 = 1u32
+/// Mesh primitive kind for a custom indexed mesh referenced by `Instance3D.mesh_id`.
+pub const MESH_KIND_CUSTOM: u32 = 2u32
+
+/// Byte size of `DrawListSectionDesc` (`4 * 4 = 16` bytes).
+pub const DRAW_LIST_SECTION_DESC_BYTES: u32 = 16u32
+/// Byte size of `MeshDesc3D` (`4 * 4 = 16` bytes).
+pub const MESH_DESC_3D_BYTES: u32 = 16u32
+/// Byte stride of `Vertex3D` (`12 * 4 = 48` bytes).
+pub const VERTEX_3D_BYTES: u32 = 48u32
+
+/// Optional 3D draw-list section kind for `MeshDesc3D[]` descriptors.
+pub const SECTION_KIND_MESH_DESCS_3D: u32 = 1u32
+/// Optional 3D draw-list section kind for `Vertex3D[]` vertex data.
+pub const SECTION_KIND_VERTICES_3D: u32 = 2u32
+/// Optional 3D draw-list section kind for `u32[]` triangle index data.
+pub const SECTION_KIND_INDICES_3D: u32 = 3u32
 
 /// `DrawList3DHeader.flags` bit: enable 4x MSAA antialiasing.
 pub const RENDER_FLAG_3D_MSAA_4X: u32 = 1u32
@@ -179,8 +195,8 @@ pub struct DrawList3DHeader {
     pub instance_stride_bytes: u32
     pub culled_count: u32
     pub total_bytes: u32
-    pub pad0: u32
-    pub pad1: u32
+    pub section_table_offset_bytes: u32
+    pub section_count: u32
 }
 
 /// Stable 128-byte `@repr(C)` per-frame 3D uniform block matching WGSL `mat4x4<f32>` and `vec4` alignment.
@@ -214,5 +230,43 @@ pub struct Instance3D {
     pub rgba: u32
     pub mesh_kind: u32
     pub material_flags: u32
-    pub pad0: u32
+    pub mesh_id: u32
+}
+
+/// Stable 16-byte `@repr(C)` descriptor for an optional 256-byte-aligned draw-list section.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq, Hash, Show)
+pub struct DrawListSectionDesc {
+    pub kind: u32
+    pub offset_bytes: u32
+    pub count: u32
+    pub stride_bytes: u32
+}
+
+/// Stable 16-byte `@repr(C)` mesh range descriptor referencing the vertex and index sections.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq, Hash, Show)
+pub struct MeshDesc3D {
+    pub first_vertex: u32
+    pub vertex_count: u32
+    pub first_index: u32
+    pub index_count: u32
+}
+
+/// Stable 48-byte `@repr(C)` 3D mesh vertex (`position`, `normal`, `uv`, `tangent` with handedness `w`).
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq, Show)
+pub struct Vertex3D {
+    pub pos_x: f32
+    pub pos_y: f32
+    pub pos_z: f32
+    pub normal_x: f32
+    pub normal_y: f32
+    pub normal_z: f32
+    pub uv_x: f32
+    pub uv_y: f32
+    pub tangent_x: f32
+    pub tangent_y: f32
+    pub tangent_z: f32
+    pub tangent_w: f32
 }
