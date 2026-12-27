@@ -1,8 +1,0 @@
-/// `plasma.rhi.webgpu`: pure `@repr(C)` WebGPU draw-list buffer ABI layouts (`caps: []`).
-Package {
-    name: "plasma.rhi.webgpu"
-    caps: []
-    deps: [
-        Dep { name: "plasma.rhi" }
-    ]
-}

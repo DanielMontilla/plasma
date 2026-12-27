@@ -1,6 +1,32 @@
-namespace plasma.rhi.webgpu
+namespace plasma.rhi.drawlist
 
-// --- WebGPU Draw-List ABI Constants (`needs {}`) ---
+// --- Backend-Neutral Draw-List ABI Versioning & Extension Rules ---
+//
+// `plasma.rhi.drawlist` defines a binary draw-list format readable by any backend
+// (software rasterizer, WebGPU, WebGL2, Canvas2D, Metal, Vulkan, D3D12).
+//
+// Versioning rules:
+// 1. Exact major version check: consumers MUST validate `magic` (`PL2G` / `PL3G`)
+//    and `version` (`DRAW_LIST_VERSION` / `DRAW_LIST_3D_VERSION`) before reading
+//    any payload. Any breaking change to header offsets, struct field layouts,
+//    strides, or required sections MUST increment `DRAW_LIST_VERSION` (2D) or
+//    `DRAW_LIST_3D_VERSION` (3D).
+// 2. Non-breaking section extensions (textures, vertex/index buffers, post-processing):
+//    - Core sections (`SceneUniforms`, `Instance2D[]` / `Instance3D[]`) are addressed
+//      via explicit `(offset_bytes, bytes/count)` fields aligned to
+//      `plasma.rhi.WEBGPU_ROW_ALIGN` (256 bytes).
+//    - Reserved header words `pad0` and `pad1` MUST be `0u32` in v1. Future
+//      optional sections extend the ABI without breaking v1 consumers by using
+//      `pad0` as `section_table_offset_bytes` and `pad1` as `section_count`,
+//      pointing to a 256-byte-aligned table of typed section descriptors appended
+//      after the instance buffer and accounted for in `total_bytes`.
+//    - Consumers that only understand v1 ignore unknown optional sections and
+//      continue reading `uniform_offset_bytes` and `instance_offset_bytes`.
+//    - If a new section is mandatory for correct rendering (cannot be safely
+//      skipped by v1 consumers), the producer MUST bump `DRAW_LIST_VERSION` /
+//      `DRAW_LIST_3D_VERSION` so older consumers fail fast.
+
+// --- 2D Draw-List ABI Constants (`needs {}`) ---
 
 /// ASCII "PL2G" magic tag validating `DrawListHeader` in linear memory.
 pub const DRAW_LIST_MAGIC: u32 = 0x504C_3247
@@ -32,7 +58,7 @@ pub const INSTANCE_KIND_SPRITE: u32 = 3u32
 
 /// Stable 64-byte `@repr(C)` header describing a GPU-aligned 2D draw list in linear memory.
 @repr(C)
-@derive(Copy, Eq, Hash, Show)
+@derive(abi.C, abi.Wgsl, Copy, Eq, Hash, Show)
 pub struct DrawListHeader {
     pub magic: u32
     pub version: u32
@@ -54,7 +80,7 @@ pub struct DrawListHeader {
 
 /// Stable 64-byte `@repr(C)` per-frame uniform block matching WGSL `vec4` alignment.
 @repr(C)
-@derive(Copy, Eq, Show)
+@derive(abi.C, abi.Wgsl, Copy, Eq, Show)
 pub struct SceneUniforms {
     pub viewport_w: f32
     pub viewport_h: f32
@@ -76,7 +102,7 @@ pub struct SceneUniforms {
 
 /// Stable 64-byte `@repr(C)` per-instance GPU record matching WGSL storage-buffer layout.
 @repr(C)
-@derive(Copy, Eq, Show)
+@derive(abi.C, abi.Wgsl, Copy, Eq, Show)
 pub struct Instance2D {
     pub pos_x: f32
     pub pos_y: f32
@@ -96,7 +122,7 @@ pub struct Instance2D {
     pub flags: u32
 }
 
-// --- WebGPU 3D Draw-List ABI Constants (`needs {}`) ---
+// --- 3D Draw-List ABI Constants (`needs {}`) ---
 
 /// ASCII "PL3G" magic tag validating `DrawList3DHeader` in linear memory.
 pub const DRAW_LIST_3D_MAGIC: u32 = 0x504C_3347
@@ -137,7 +163,7 @@ pub const RENDER_FLAGS_3D_DEFAULT: u32 = 31u32
 
 /// Stable 64-byte `@repr(C)` header describing a GPU-aligned 3D draw list in linear memory.
 @repr(C)
-@derive(Copy, Eq, Hash, Show)
+@derive(abi.C, abi.Wgsl, Copy, Eq, Hash, Show)
 pub struct DrawList3DHeader {
     pub magic: u32
     pub version: u32
@@ -159,7 +185,7 @@ pub struct DrawList3DHeader {
 
 /// Stable 128-byte `@repr(C)` per-frame 3D uniform block matching WGSL `mat4x4<f32>` and `vec4` alignment.
 @repr(C)
-@derive(Eq, Show)
+@derive(abi.C, abi.Wgsl, Eq, Show)
 pub struct SceneUniforms3D {
     pub view_proj: [f32; 16]
     pub camera_pos_x: f32
@@ -182,7 +208,7 @@ pub struct SceneUniforms3D {
 
 /// Stable 80-byte `@repr(C)` per-instance 3D GPU record matching WGSL storage-buffer layout.
 @repr(C)
-@derive(Eq, Show)
+@derive(abi.C, abi.Wgsl, Eq, Show)
 pub struct Instance3D {
     pub model: [f32; 16]
     pub rgba: u32

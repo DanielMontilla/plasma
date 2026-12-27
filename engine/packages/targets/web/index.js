@@ -1,6 +1,6 @@
 // Canonical zero-dependency Plasma Web target runtime (WebGPU 2D/3D with WebGL2 3D & Canvas 2D fallbacks).
 
-// --- Draw-List ABI Constants ---
+// --- Draw-List ABI Constants (matches `plasma.rhi.drawlist`) ---
 
 export const DRAW_LIST_MAGIC = 0x504c3247;
 export const DRAW_LIST_VERSION = 1;

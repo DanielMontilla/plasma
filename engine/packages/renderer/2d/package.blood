@@ -7,6 +7,6 @@ Package {
         Dep { name: "plasma.storage" }
         Dep { name: "plasma.math" }
         Dep { name: "plasma.rhi" }
-        Dep { name: "plasma.rhi.webgpu" }
+        Dep { name: "plasma.rhi.drawlist" }
     ]
 }

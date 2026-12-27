@@ -2,26 +2,26 @@ namespace examples.paddle_3d_webgpu
 
 test "initial scene builds valid 256B-aligned DrawList3D with paddle blade, handle, and ball" {
     let s: Paddle3DSession = Paddle3DSession.new(1280u32, 720u32)
-    let hdr: plasma.rhi.webgpu.DrawList3DHeader = s.draw_list.header()
-    let instances: [plasma.rhi.webgpu.Instance3D] = s.draw_list.instances_view()
+    let hdr: plasma.rhi.drawlist.DrawList3DHeader = s.draw_list.header()
+    let instances: [plasma.rhi.drawlist.Instance3D] = s.draw_list.instances_view()
 
-    assert hdr.magic == plasma.rhi.webgpu.DRAW_LIST_3D_MAGIC
-    assert hdr.version == plasma.rhi.webgpu.DRAW_LIST_3D_VERSION
+    assert hdr.magic == plasma.rhi.drawlist.DRAW_LIST_3D_MAGIC
+    assert hdr.version == plasma.rhi.drawlist.DRAW_LIST_3D_VERSION
     assert hdr.viewport_width == 1280u32
     assert hdr.viewport_height == 720u32
     assert hdr.clear_rgba == plasma.rhi.pack_rgba(14u8, 18u8, 25u8, 255u8)
-    assert hdr.flags == plasma.rhi.webgpu.RENDER_FLAGS_3D_DEFAULT
+    assert hdr.flags == plasma.rhi.drawlist.RENDER_FLAGS_3D_DEFAULT
     assert hdr.instance_count >= 3u32
     assert hdr.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
-    assert hdr.uniform_offset_bytes == plasma.rhi.webgpu.UNIFORM_3D_OFFSET_BYTES
-    assert hdr.instance_offset_bytes == plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES
+    assert hdr.uniform_offset_bytes == plasma.rhi.drawlist.UNIFORM_3D_OFFSET_BYTES
+    assert hdr.instance_offset_bytes == plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES
 
     let boxes: u32 = 0u32
     let spheres: u32 = 0u32
     for i in 0..instances.len() {
-        if instances[i].mesh_kind == plasma.rhi.webgpu.MESH_KIND_BOX {
+        if instances[i].mesh_kind == plasma.rhi.drawlist.MESH_KIND_BOX {
             boxes += 1u32
-        } else if instances[i].mesh_kind == plasma.rhi.webgpu.MESH_KIND_SPHERE {
+        } else if instances[i].mesh_kind == plasma.rhi.drawlist.MESH_KIND_SPHERE {
             spheres += 1u32
         }
     }
@@ -121,7 +121,7 @@ test "A/D and Left/Right move paddle around 360 degree circle with camera center
 
 test "render settings and FOV updates propagate to DrawList3DHeader and Camera3D" {
     let s: Paddle3DSession = Paddle3DSession.new(1280u32, 720u32)
-    let custom_flags: u32 = plasma.rhi.webgpu.RENDER_FLAG_3D_BLUEPRINT_GRID | plasma.rhi.webgpu.RENDER_FLAG_3D_SPECULAR
+    let custom_flags: u32 = plasma.rhi.drawlist.RENDER_FLAG_3D_BLUEPRINT_GRID | plasma.rhi.drawlist.RENDER_FLAG_3D_SPECULAR
     s.set_render_flags(custom_flags)
     s.set_exposure(1.25f32)
     s.set_fov_deg(65.0f32)

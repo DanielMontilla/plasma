@@ -1,0 +1,67 @@
+namespace plasma.rhi.drawlist
+
+test "DrawListHeader, SceneUniforms, and Instance2D C-ABI sizes are 64 bytes" {
+    assert std.mem.size_of<DrawListHeader>() == DRAW_LIST_HEADER_BYTES.to_u64()
+    assert std.mem.size_of<DrawListHeader>() == 64u64
+    assert std.mem.align_of<DrawListHeader>() == 4u64
+
+    assert std.mem.size_of<SceneUniforms>() == SCENE_UNIFORMS_BYTES.to_u64()
+    assert std.mem.size_of<SceneUniforms>() == 64u64
+    assert std.mem.align_of<SceneUniforms>() == 4u64
+
+    assert std.mem.size_of<Instance2D>() == INSTANCE_2D_BYTES.to_u64()
+    assert std.mem.size_of<Instance2D>() == 64u64
+    assert std.mem.align_of<Instance2D>() == 4u64
+
+    assert UNIFORM_OFFSET_BYTES % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert INSTANCE_OFFSET_BYTES % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+}
+
+test "DrawList3DHeader, SceneUniforms3D, and Instance3D C-ABI sizes and alignments" {
+    assert std.mem.size_of<DrawList3DHeader>() == DRAW_LIST_3D_HEADER_BYTES.to_u64()
+    assert std.mem.size_of<DrawList3DHeader>() == 64u64
+    assert std.mem.align_of<DrawList3DHeader>() == 4u64
+
+    assert std.mem.size_of<SceneUniforms3D>() == SCENE_UNIFORMS_3D_BYTES.to_u64()
+    assert std.mem.size_of<SceneUniforms3D>() == 128u64
+    assert std.mem.align_of<SceneUniforms3D>() == 4u64
+
+    assert std.mem.size_of<Instance3D>() == INSTANCE_3D_BYTES.to_u64()
+    assert std.mem.size_of<Instance3D>() == 80u64
+    assert std.mem.align_of<Instance3D>() == 4u64
+
+    assert UNIFORM_3D_OFFSET_BYTES % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert INSTANCE_3D_OFFSET_BYTES % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert SCENE_UNIFORMS_3D_BYTES % 16u32 == 0u32
+    assert INSTANCE_3D_BYTES % 16u32 == 0u32
+}
+
+test "abi.C and abi.Wgsl declarations verify 2D and 3D draw-list layouts" {
+    let c_hdr2d: str = abi.C.c_decl(Option<DrawListHeader>.None)
+    let c_uni2d: str = abi.C.c_decl(Option<SceneUniforms>.None)
+    let c_inst2d: str = abi.C.c_decl(Option<Instance2D>.None)
+    let c_hdr3d: str = abi.C.c_decl(Option<DrawList3DHeader>.None)
+    let c_uni3d: str = abi.C.c_decl(Option<SceneUniforms3D>.None)
+    let c_inst3d: str = abi.C.c_decl(Option<Instance3D>.None)
+
+    assert c_hdr2d.contains("DrawListHeader") && c_hdr2d.contains("64")
+    assert c_uni2d.contains("SceneUniforms") && c_uni2d.contains("64")
+    assert c_inst2d.contains("Instance2D") && c_inst2d.contains("64")
+    assert c_hdr3d.contains("DrawList3DHeader") && c_hdr3d.contains("64")
+    assert c_uni3d.contains("SceneUniforms3D") && c_uni3d.contains("128")
+    assert c_inst3d.contains("Instance3D") && c_inst3d.contains("80")
+
+    let w_hdr2d: str = abi.Wgsl.wgsl_decl(Option<DrawListHeader>.None)
+    let w_uni2d: str = abi.Wgsl.wgsl_decl(Option<SceneUniforms>.None)
+    let w_inst2d: str = abi.Wgsl.wgsl_decl(Option<Instance2D>.None)
+    let w_hdr3d: str = abi.Wgsl.wgsl_decl(Option<DrawList3DHeader>.None)
+    let w_uni3d: str = abi.Wgsl.wgsl_decl(Option<SceneUniforms3D>.None)
+    let w_inst3d: str = abi.Wgsl.wgsl_decl(Option<Instance3D>.None)
+
+    assert w_hdr2d.contains("DrawListHeader") && w_hdr2d.contains("64")
+    assert w_uni2d.contains("SceneUniforms") && w_uni2d.contains("64")
+    assert w_inst2d.contains("Instance2D") && w_inst2d.contains("64")
+    assert w_hdr3d.contains("DrawList3DHeader") && w_hdr3d.contains("64")
+    assert w_uni3d.contains("SceneUniforms3D") && w_uni3d.contains("128")
+    assert w_inst3d.contains("Instance3D") && w_inst3d.contains("80")
+}

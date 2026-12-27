@@ -36,16 +36,16 @@ test "initial scene builds valid 256B-aligned DrawList3D with box primitives and
     }
     assert mode == .Mode3D
 
-    let hdr: plasma.rhi.webgpu.DrawList3DHeader = app.draw_list_3d.header()
-    let instances: [plasma.rhi.webgpu.Instance3D] = app.draw_list_3d.instances_view()
+    let hdr: plasma.rhi.drawlist.DrawList3DHeader = app.draw_list_3d.header()
+    let instances: [plasma.rhi.drawlist.Instance3D] = app.draw_list_3d.instances_view()
 
-    assert hdr.magic == plasma.rhi.webgpu.DRAW_LIST_3D_MAGIC
-    assert hdr.version == plasma.rhi.webgpu.DRAW_LIST_3D_VERSION
+    assert hdr.magic == plasma.rhi.drawlist.DRAW_LIST_3D_MAGIC
+    assert hdr.version == plasma.rhi.drawlist.DRAW_LIST_3D_VERSION
     assert hdr.viewport_width == DEFAULT_VIEWPORT_W
     assert hdr.viewport_height == DEFAULT_VIEWPORT_H
     assert hdr.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
-    assert hdr.uniform_offset_bytes == plasma.rhi.webgpu.UNIFORM_3D_OFFSET_BYTES
-    assert hdr.instance_offset_bytes == plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES
+    assert hdr.uniform_offset_bytes == plasma.rhi.drawlist.UNIFORM_3D_OFFSET_BYTES
+    assert hdr.instance_offset_bytes == plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES
     assert state.active_lanes == 3u32
     assert state.target_lane == 1i32
     assert !state.game_over
@@ -53,7 +53,7 @@ test "initial scene builds valid 256B-aligned DrawList3D with box primitives and
     // Player + track + 2 curbs + 2 active lane dividers * 10 rows = 24 box instances.
     assert hdr.instance_count == 24u32
     for i in 0..instances.len() {
-        assert instances[i].mesh_kind == plasma.rhi.webgpu.MESH_KIND_BOX
+        assert instances[i].mesh_kind == plasma.rhi.drawlist.MESH_KIND_BOX
     }
 }
 

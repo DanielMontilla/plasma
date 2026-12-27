@@ -245,41 +245,41 @@ pub fn Camera2D.is_circle_visible(cam: Camera2D, wx: f32, wy: f32, world_radius:
 priv struct TaggedInstance {
     layer: i32
     order: u32
-    inst: plasma.rhi.webgpu.Instance2D
+    inst: plasma.rhi.drawlist.Instance2D
 }
 
 /// Retained pure 2D draw-list builder producing stably z-sorted `Instance2D` records and GPU-aligned headers.
 pub struct DrawList2D {
-    priv header: plasma.rhi.webgpu.DrawListHeader
-    priv uniforms: plasma.rhi.webgpu.SceneUniforms
+    priv header: plasma.rhi.drawlist.DrawListHeader
+    priv uniforms: plasma.rhi.drawlist.SceneUniforms
     priv pending: Vec<TaggedInstance>
-    priv instances: Vec<plasma.rhi.webgpu.Instance2D>
+    priv instances: Vec<plasma.rhi.drawlist.Instance2D>
     priv culled_count: u32
 }
 
-priv fn default_header() -> plasma.rhi.webgpu.DrawListHeader needs {} {
-    plasma.rhi.webgpu.DrawListHeader {
-        magic: plasma.rhi.webgpu.DRAW_LIST_MAGIC,
-        version: plasma.rhi.webgpu.DRAW_LIST_VERSION,
+priv fn default_header() -> plasma.rhi.drawlist.DrawListHeader needs {} {
+    plasma.rhi.drawlist.DrawListHeader {
+        magic: plasma.rhi.drawlist.DRAW_LIST_MAGIC,
+        version: plasma.rhi.drawlist.DRAW_LIST_VERSION,
         revision: 0u32,
         flags: 0u32,
         viewport_width: 0u32,
         viewport_height: 0u32,
         clear_rgba: 0u32,
-        uniform_offset_bytes: plasma.rhi.webgpu.UNIFORM_OFFSET_BYTES,
-        uniform_bytes: plasma.rhi.webgpu.SCENE_UNIFORMS_BYTES,
-        instance_offset_bytes: plasma.rhi.webgpu.INSTANCE_OFFSET_BYTES,
+        uniform_offset_bytes: plasma.rhi.drawlist.UNIFORM_OFFSET_BYTES,
+        uniform_bytes: plasma.rhi.drawlist.SCENE_UNIFORMS_BYTES,
+        instance_offset_bytes: plasma.rhi.drawlist.INSTANCE_OFFSET_BYTES,
         instance_count: 0u32,
-        instance_stride_bytes: plasma.rhi.webgpu.INSTANCE_2D_BYTES,
+        instance_stride_bytes: plasma.rhi.drawlist.INSTANCE_2D_BYTES,
         culled_count: 0u32,
-        total_bytes: plasma.rhi.webgpu.INSTANCE_OFFSET_BYTES,
+        total_bytes: plasma.rhi.drawlist.INSTANCE_OFFSET_BYTES,
         pad0: 0u32,
         pad1: 0u32,
     }
 }
 
-priv fn default_uniforms() -> plasma.rhi.webgpu.SceneUniforms needs {} {
-    plasma.rhi.webgpu.SceneUniforms {
+priv fn default_uniforms() -> plasma.rhi.drawlist.SceneUniforms needs {} {
+    plasma.rhi.drawlist.SceneUniforms {
         viewport_w: 0.0f32,
         viewport_h: 0.0f32,
         cam_x: 0.0f32,
@@ -329,7 +329,7 @@ pub fn DrawList2D.begin_frame(mut list: DrawList2D, camera: Camera2D, time_sec: 
     list.header.clear_rgba = camera.clear_rgba
     list.header.instance_count = 0u32
     list.header.culled_count = 0u32
-    list.header.total_bytes = plasma.rhi.webgpu.INSTANCE_OFFSET_BYTES
+    list.header.total_bytes = plasma.rhi.drawlist.INSTANCE_OFFSET_BYTES
 
     list.uniforms.viewport_w = camera.viewport_width.to_f32()
     list.uniforms.viewport_h = camera.viewport_height.to_f32()
@@ -347,7 +347,7 @@ pub fn DrawList2D.begin_frame(mut list: DrawList2D, camera: Camera2D, time_sec: 
 }
 
 /// Enqueues `inst` at draw `layer`, preserving submission order for tie-breaking.
-pub fn DrawList2D.push_instance(mut list: DrawList2D, layer: i32, inst: plasma.rhi.webgpu.Instance2D) needs {} {
+pub fn DrawList2D.push_instance(mut list: DrawList2D, layer: i32, inst: plasma.rhi.drawlist.Instance2D) needs {} {
     let order: u32 = list.pending.len().to_u32()
     list.pending.push(TaggedInstance { layer, order, inst })
 }
@@ -381,17 +381,17 @@ pub fn DrawList2D.finish_frame(mut list: DrawList2D) needs {} {
     }
 
     let count: u32 = list.instances.len().to_u32()
-    let raw_bytes: u32 = plasma.rhi.webgpu.INSTANCE_OFFSET_BYTES + count * plasma.rhi.webgpu.INSTANCE_2D_BYTES
+    let raw_bytes: u32 = plasma.rhi.drawlist.INSTANCE_OFFSET_BYTES + count * plasma.rhi.drawlist.INSTANCE_2D_BYTES
     let aligned_bytes: u32 = plasma.rhi.align_up_u32(raw_bytes, plasma.rhi.WEBGPU_ROW_ALIGN) ?? raw_bytes
 
-    list.header.magic = plasma.rhi.webgpu.DRAW_LIST_MAGIC
-    list.header.version = plasma.rhi.webgpu.DRAW_LIST_VERSION
+    list.header.magic = plasma.rhi.drawlist.DRAW_LIST_MAGIC
+    list.header.version = plasma.rhi.drawlist.DRAW_LIST_VERSION
     list.header.revision += 1u32
-    list.header.uniform_offset_bytes = plasma.rhi.webgpu.UNIFORM_OFFSET_BYTES
-    list.header.uniform_bytes = plasma.rhi.webgpu.SCENE_UNIFORMS_BYTES
-    list.header.instance_offset_bytes = plasma.rhi.webgpu.INSTANCE_OFFSET_BYTES
+    list.header.uniform_offset_bytes = plasma.rhi.drawlist.UNIFORM_OFFSET_BYTES
+    list.header.uniform_bytes = plasma.rhi.drawlist.SCENE_UNIFORMS_BYTES
+    list.header.instance_offset_bytes = plasma.rhi.drawlist.INSTANCE_OFFSET_BYTES
     list.header.instance_count = count
-    list.header.instance_stride_bytes = plasma.rhi.webgpu.INSTANCE_2D_BYTES
+    list.header.instance_stride_bytes = plasma.rhi.drawlist.INSTANCE_2D_BYTES
     list.header.culled_count = list.culled_count
     list.header.total_bytes = aligned_bytes
 
@@ -400,17 +400,17 @@ pub fn DrawList2D.finish_frame(mut list: DrawList2D) needs {} {
 }
 
 /// Returns the current `DrawListHeader`.
-pub fn DrawList2D.header(list: DrawList2D) -> plasma.rhi.webgpu.DrawListHeader needs {} {
+pub fn DrawList2D.header(list: DrawList2D) -> plasma.rhi.drawlist.DrawListHeader needs {} {
     list.header
 }
 
 /// Returns the current `SceneUniforms`.
-pub fn DrawList2D.uniforms(list: DrawList2D) -> plasma.rhi.webgpu.SceneUniforms needs {} {
+pub fn DrawList2D.uniforms(list: DrawList2D) -> plasma.rhi.drawlist.SceneUniforms needs {} {
     list.uniforms
 }
 
 /// Borrows the sorted contiguous `Instance2D` slice for the finalized frame.
-pub fn DrawList2D.instances_view(list: DrawList2D) -> [plasma.rhi.webgpu.Instance2D] needs {} {
+pub fn DrawList2D.instances_view(list: DrawList2D) -> [plasma.rhi.drawlist.Instance2D] needs {} {
     list.instances.view_of()
 }
 
@@ -436,13 +436,13 @@ pub fn sys_collect_quads(
             } else {
                 let (sin_rot, cos_rot): (f32, f32) = std.f32.sin_cos(t.rotation)
                 let kind: u32 = match q.shape {
-                    .Rect => plasma.rhi.webgpu.INSTANCE_KIND_RECT,
-                    .Circle => plasma.rhi.webgpu.INSTANCE_KIND_CIRCLE,
-                    .Ring => plasma.rhi.webgpu.INSTANCE_KIND_RING,
+                    .Rect => plasma.rhi.drawlist.INSTANCE_KIND_RECT,
+                    .Circle => plasma.rhi.drawlist.INSTANCE_KIND_CIRCLE,
+                    .Ring => plasma.rhi.drawlist.INSTANCE_KIND_RING,
                 }
                 list.push_instance(
                     q.layer,
-                    plasma.rhi.webgpu.Instance2D {
+                    plasma.rhi.drawlist.Instance2D {
                         pos_x: t.x,
                         pos_y: t.y,
                         half_w,
@@ -484,7 +484,7 @@ pub fn sys_collect_sprites(
                 let (sin_rot, cos_rot): (f32, f32) = std.f32.sin_cos(t.rotation)
                 list.push_instance(
                     s.layer,
-                    plasma.rhi.webgpu.Instance2D {
+                    plasma.rhi.drawlist.Instance2D {
                         pos_x: t.x,
                         pos_y: t.y,
                         half_w,
@@ -498,7 +498,7 @@ pub fn sys_collect_sprites(
                         uv_w: s.uv_w,
                         uv_h: s.uv_h,
                         rgba: s.tint_rgba,
-                        kind: plasma.rhi.webgpu.INSTANCE_KIND_SPRITE,
+                        kind: plasma.rhi.drawlist.INSTANCE_KIND_SPRITE,
                         atlas_id: s.atlas_id,
                         flags: 0u32,
                     },

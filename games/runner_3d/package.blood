@@ -12,6 +12,6 @@ Package {
         Dep { name: "plasma.render_3d" }
     ]
     test_deps: [
-        Dep { name: "plasma.rhi.webgpu" }
+        Dep { name: "plasma.rhi.drawlist" }
     ]
 }

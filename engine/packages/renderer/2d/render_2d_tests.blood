@@ -74,7 +74,7 @@ test "frustum culling skips offscreen entities and camera rotation brings offscr
     assert list.header().instance_count == 1u32
     assert list.header().culled_count == 2u32
     assert list.instances_view().len() == 1u64
-    assert list.instances_view()[0].kind == plasma.rhi.webgpu.INSTANCE_KIND_RECT
+    assert list.instances_view()[0].kind == plasma.rhi.drawlist.INSTANCE_KIND_RECT
 
     let cam_rot: Camera2D = Camera2D {
         x: 0.0f32,
@@ -123,7 +123,7 @@ test "deterministic z-layer sorting orders ascending with stable submission tie-
     let cam: Camera2D = Camera2D.new(640u32, 480u32)
     sys_build_draw_list(transforms, quads, sprites, cam, 0.0f32, mut list)
 
-    let insts: [plasma.rhi.webgpu.Instance2D] = list.instances_view()
+    let insts: [plasma.rhi.drawlist.Instance2D] = list.instances_view()
     assert insts.len() == 4u64
     assert insts[0].rgba == c_neg10
     assert insts[1].rgba == c_0
@@ -139,7 +139,7 @@ test "DrawListHeader offsets and total_bytes stay 256-byte aligned and revision 
     list.begin_frame(cam, 0.5f32)
     list.push_instance(
         0,
-        plasma.rhi.webgpu.Instance2D {
+        plasma.rhi.drawlist.Instance2D {
             pos_x: 0.0f32,
             pos_y: 0.0f32,
             half_w: 16.0f32,
@@ -153,16 +153,16 @@ test "DrawListHeader offsets and total_bytes stay 256-byte aligned and revision 
             uv_w: 1.0f32,
             uv_h: 1.0f32,
             rgba: plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8),
-            kind: plasma.rhi.webgpu.INSTANCE_KIND_RECT,
+            kind: plasma.rhi.drawlist.INSTANCE_KIND_RECT,
             atlas_id: 0u32,
             flags: 0u32,
         },
     )
     list.finish_frame()
 
-    let h1: plasma.rhi.webgpu.DrawListHeader = list.header()
-    assert h1.magic == plasma.rhi.webgpu.DRAW_LIST_MAGIC
-    assert h1.version == plasma.rhi.webgpu.DRAW_LIST_VERSION
+    let h1: plasma.rhi.drawlist.DrawListHeader = list.header()
+    assert h1.magic == plasma.rhi.drawlist.DRAW_LIST_MAGIC
+    assert h1.version == plasma.rhi.drawlist.DRAW_LIST_VERSION
     assert h1.revision == 1u32
     assert h1.uniform_offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
     assert h1.instance_offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
@@ -174,10 +174,10 @@ test "DrawListHeader offsets and total_bytes stay 256-byte aligned and revision 
 
     list.begin_frame(cam, 1.0f32)
     list.finish_frame()
-    let h2: plasma.rhi.webgpu.DrawListHeader = list.header()
+    let h2: plasma.rhi.drawlist.DrawListHeader = list.header()
     assert h2.revision == 2u32
     assert h2.instance_count == 0u32
-    assert h2.total_bytes == plasma.rhi.webgpu.INSTANCE_OFFSET_BYTES
+    assert h2.total_bytes == plasma.rhi.drawlist.INSTANCE_OFFSET_BYTES
     assert h2.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
     assert list.uniforms().revision == 2u32
 }

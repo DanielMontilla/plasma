@@ -10,7 +10,7 @@ test "app config builders configure fields and preserve exposure" {
         backface_cull: true,
         exposure: 1.35f32,
     }
-    let flags_only: u32 = plasma.rhi.webgpu.RENDER_FLAG_3D_DEPTH_FOG | plasma.rhi.webgpu.RENDER_FLAG_3D_SPECULAR
+    let flags_only: u32 = plasma.rhi.drawlist.RENDER_FLAG_3D_DEPTH_FOG | plasma.rhi.drawlist.RENDER_FLAG_3D_SPECULAR
     let light: plasma.math.Vec3 = plasma.math.Vec3.new(0.2f32, 0.8f32, 0.5f32)
 
     let cfg: AppConfig = AppConfig.default()
@@ -102,7 +102,7 @@ test "render_frame succeeds for 2d camera on webgpu canvas2d and tui" {
     assert m1 == .Mode2D
     assert app.active_draw_mode == .Mode2D
     assert !app.is_dirty()
-    assert app.draw_list_2d.header().magic == plasma.rhi.webgpu.DRAW_LIST_MAGIC
+    assert app.draw_list_2d.header().magic == plasma.rhi.drawlist.DRAW_LIST_MAGIC
     assert app.draw_list_2d.header().instance_count == 1u32
     assert app.draw_list_2d.header().viewport_width == 640u32
     assert app.draw_list_2d.header().viewport_height == 480u32
@@ -156,7 +156,7 @@ test "render_frame succeeds for 3d camera on webgpu and webgl2" {
     assert m1 == .Mode3D
     assert app.active_draw_mode == .Mode3D
     assert !app.is_dirty()
-    assert app.draw_list_3d.header().magic == plasma.rhi.webgpu.DRAW_LIST_3D_MAGIC
+    assert app.draw_list_3d.header().magic == plasma.rhi.drawlist.DRAW_LIST_3D_MAGIC
     assert app.draw_list_3d.header().instance_count == 1u32
     assert app.draw_list_3d.header().viewport_width == 1280u32
     assert app.draw_list_3d.header().viewport_height == 720u32
