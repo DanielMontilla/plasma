@@ -16,6 +16,7 @@ import { CliError, Command, Flag } from "effect/cli"
 import { ChildProcessSpawner } from "effect/process"
 
 const WEB_TARGET_NAMES = [
+  "runner3d",
   "paddle3d",
   "dino",
   "render2d",
@@ -45,6 +46,12 @@ type NativeTarget = {
 type TargetSpec = WebTarget | NativeTarget
 
 const TARGETS = {
+  runner3d: {
+    kind: "web",
+    name: "runner3d",
+    packageDir: "games/runner_3d",
+    wasmOutput: "games/runner_3d/web/runner_3d.wasm",
+  },
   paddle3d: {
     kind: "web",
     name: "paddle3d",
