@@ -216,6 +216,29 @@ pub fn Vec3.lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 needs {} {
     }
 }
 
+/// Returns `true` if all three components of `v` are finite (`!NaN && !Inf`).
+pub fn Vec3.is_finite(v: Vec3) -> bool needs {} {
+    std.f32.is_finite(v.x) && std.f32.is_finite(v.y) && std.f32.is_finite(v.z)
+}
+
+/// Component-wise minimum of `a` and `b`.
+pub fn Vec3.min(a: Vec3, b: Vec3) -> Vec3 needs {} {
+    Vec3 {
+        x: if a.x < b.x { a.x } else { b.x },
+        y: if a.y < b.y { a.y } else { b.y },
+        z: if a.z < b.z { a.z } else { b.z },
+    }
+}
+
+/// Component-wise maximum of `a` and `b`.
+pub fn Vec3.max(a: Vec3, b: Vec3) -> Vec3 needs {} {
+    Vec3 {
+        x: if a.x > b.x { a.x } else { b.x },
+        y: if a.y > b.y { a.y } else { b.y },
+        z: if a.z > b.z { a.z } else { b.z },
+    }
+}
+
 /// Column-major 4x4 floating-point matrix (`m[col * 4 + row]`), matching WGSL `mat4x4<f32>`.
 @derive(Copy, Eq, Show)
 pub struct Mat4 {
@@ -763,4 +786,182 @@ pub fn Quat.to_euler_xyz(q: Quat) -> Vec3 needs {} {
         let rx: f32 = std.f32.atan2(-r01, r11)
         Vec3 { x: rx, y: ry, z: 0.0f32 }
     }
+}
+
+// --- Pure 3D Plane & View-Frustum Culling Primitives (`needs {}`) ---
+
+/// Normalized 3D plane (`dot(normal, p) + d >= 0` defines the inside half-space).
+@derive(Copy, Eq, Show)
+pub struct Plane {
+    pub normal: Vec3
+    pub d: f32
+}
+
+/// Constructs a normalized `Plane` from `normal` and `d`.
+/// Returns a zero normal and `0.0f32` when `normal` is degenerate or any input is non-finite.
+pub fn Plane.new(normal: Vec3, d: f32) -> Plane needs {} {
+    let len: f32 = Vec3.length(normal)
+    if !std.f32.is_finite(len) || !std.f32.is_finite(d) || len <= 1.0e-8f32 {
+        return Plane { normal: Vec3.zero(), d: 0.0f32 }
+    }
+    let inv: f32 = 1.0f32 / len
+    let nd: f32 = d * inv
+    let nn: Vec3 = Vec3.scale(normal, inv)
+    if !std.f32.is_finite(nd) || !Vec3.is_finite(nn) {
+        return Plane { normal: Vec3.zero(), d: 0.0f32 }
+    }
+    Plane { normal: nn, d: nd }
+}
+
+/// Constructs a normalized `Plane` from raw plane equation coefficients `(x, y, z, d)`.
+pub fn Plane.from_coeffs(x: f32, y: f32, z: f32, d: f32) -> Plane needs {} {
+    Plane.new(Vec3.new(x, y, z), d)
+}
+
+/// Signed distance from `pt` to `p` (`dot(p.normal, pt) + p.d`).
+pub fn Plane.signed_distance(p: Plane, pt: Vec3) -> f32 needs {} {
+    Vec3.dot(p.normal, pt) + p.d
+}
+
+/// Six normalized Gribb-Hartmann view-frustum planes extracted for WebGPU `[0, 1]` ZO clip depth.
+/// Plane order: `[Left, Right, Bottom, Top, Near, Far]`.
+@derive(Eq, Show)
+pub struct Frustum {
+    pub planes: [Plane; 6]
+    pub valid: bool
+}
+
+/// Returns an invalid empty `Frustum` with zeroed planes.
+pub fn Frustum.invalid() -> Frustum needs {} {
+    let z: Plane = Plane { normal: Vec3.zero(), d: 0.0f32 }
+    Frustum {
+        planes: [z, z, z, z, z, z],
+        valid: false,
+    }
+}
+
+/// Extracts six normalized Gribb-Hartmann frustum planes from column-major `vp` (`P * V`)
+/// using WebGPU `[0, 1]` clip-space depth.
+pub fn Frustum.from_view_proj(vp: Mat4) -> Frustum needs {} {
+    let r0x: f32 = vp.m[0]
+    let r0y: f32 = vp.m[4]
+    let r0z: f32 = vp.m[8]
+    let r0w: f32 = vp.m[12]
+
+    let r1x: f32 = vp.m[1]
+    let r1y: f32 = vp.m[5]
+    let r1z: f32 = vp.m[9]
+    let r1w: f32 = vp.m[13]
+
+    let r2x: f32 = vp.m[2]
+    let r2y: f32 = vp.m[6]
+    let r2z: f32 = vp.m[10]
+    let r2w: f32 = vp.m[14]
+
+    let r3x: f32 = vp.m[3]
+    let r3y: f32 = vp.m[7]
+    let r3z: f32 = vp.m[11]
+    let r3w: f32 = vp.m[15]
+
+    let planes: [Plane; 6] = [
+        Plane.from_coeffs(r3x + r0x, r3y + r0y, r3z + r0z, r3w + r0w),
+        Plane.from_coeffs(r3x - r0x, r3y - r0y, r3z - r0z, r3w - r0w),
+        Plane.from_coeffs(r3x + r1x, r3y + r1y, r3z + r1z, r3w + r1w),
+        Plane.from_coeffs(r3x - r1x, r3y - r1y, r3z - r1z, r3w - r1w),
+        Plane.from_coeffs(r2x, r2y, r2z, r2w),
+        Plane.from_coeffs(r3x - r2x, r3y - r2y, r3z - r2z, r3w - r2w),
+    ]
+    let valid: bool = true
+    for i in 0..6u64 {
+        let p: Plane = planes[i]
+        if !Vec3.is_finite(p.normal) || !std.f32.is_finite(p.d) || Vec3.length_squared(p.normal) <= 1.0e-6f32 {
+            valid = false
+        }
+    }
+    Frustum { planes, valid }
+}
+
+/// Returns `true` if `pt` lies inside or on the boundary of `f`.
+pub fn Frustum.contains_point(f: Frustum, pt: Vec3) -> bool needs {} {
+    if !f.valid || !Vec3.is_finite(pt) {
+        return false
+    }
+    for i in 0..6u64 {
+        if Plane.signed_distance(f.planes[i], pt) < -1.0e-5f32 {
+            return false
+        }
+    }
+    true
+}
+
+/// Returns `true` if the sphere `(center, radius)` intersects or lies inside `f`.
+pub fn Frustum.intersects_sphere(f: Frustum, center: Vec3, radius: f32) -> bool needs {} {
+    if !f.valid || !Vec3.is_finite(center) || !std.f32.is_finite(radius) || radius < 0.0f32 {
+        return false
+    }
+    for i in 0..6u64 {
+        if Plane.signed_distance(f.planes[i], center) < -radius {
+            return false
+        }
+    }
+    true
+}
+
+/// Returns `true` if axis-aligned bounding box `box` intersects or lies inside `f` (p-vertex test).
+pub fn Frustum.intersects_aabb(f: Frustum, box: Aabb3D) -> bool needs {} {
+    if !f.valid || !Vec3.is_finite(box.min) || !Vec3.is_finite(box.max) {
+        return false
+    }
+    if box.min.x > box.max.x || box.min.y > box.max.y || box.min.z > box.max.z {
+        return false
+    }
+    for i in 0..6u64 {
+        let p: Plane = f.planes[i]
+        let px: f32 = if p.normal.x >= 0.0f32 { box.max.x } else { box.min.x }
+        let py: f32 = if p.normal.y >= 0.0f32 { box.max.y } else { box.min.y }
+        let pz: f32 = if p.normal.z >= 0.0f32 { box.max.z } else { box.min.z }
+        if Plane.signed_distance(p, Vec3.new(px, py, pz)) < -1.0e-5f32 {
+            return false
+        }
+    }
+    true
+}
+
+/// Tests `local_box` transformed by `world` against `f` via its conservative world-space AABB.
+pub fn Frustum.intersects_transformed_aabb(f: Frustum, local_box: Aabb3D, world: Mat4) -> bool needs {} {
+    if !f.valid || !Vec3.is_finite(local_box.min) || !Vec3.is_finite(local_box.max) {
+        return false
+    }
+    if local_box.min.x > local_box.max.x
+        || local_box.min.y > local_box.max.y
+        || local_box.min.z > local_box.max.z {
+        return false
+    }
+    let mn: Vec3 = local_box.min
+    let mx: Vec3 = local_box.max
+    let corners: [Vec3; 8] = [
+        Vec3.new(mn.x, mn.y, mn.z),
+        Vec3.new(mx.x, mn.y, mn.z),
+        Vec3.new(mn.x, mx.y, mn.z),
+        Vec3.new(mx.x, mx.y, mn.z),
+        Vec3.new(mn.x, mn.y, mx.z),
+        Vec3.new(mx.x, mn.y, mx.z),
+        Vec3.new(mn.x, mx.y, mx.z),
+        Vec3.new(mx.x, mx.y, mx.z),
+    ]
+    let w0: Vec3 = Mat4.transform_point(world, corners[0u64])
+    if !Vec3.is_finite(w0) {
+        return false
+    }
+    let wmin: Vec3 = w0
+    let wmax: Vec3 = w0
+    for ci in 1..8u64 {
+        let wp: Vec3 = Mat4.transform_point(world, corners[ci])
+        if !Vec3.is_finite(wp) {
+            return false
+        }
+        wmin = Vec3.min(wmin, wp)
+        wmax = Vec3.max(wmax, wp)
+    }
+    Frustum.intersects_aabb(f, Aabb3D { min: wmin, max: wmax })
 }

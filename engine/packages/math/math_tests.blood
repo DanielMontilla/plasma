@@ -462,3 +462,132 @@ test "Transform3D yaw-pitch-roll and quat helpers match matrix composition" {
     )
     assert mat4_approx_eq(Transform3D.to_mat4(t3), expected3, 1.0e-4f32)
 }
+
+test "Vec3.is_finite, Vec3.min, and Vec3.max" {
+    let a: Vec3 = Vec3.new(1.0f32, -4.0f32, 3.0f32)
+    let b: Vec3 = Vec3.new(-2.0f32, 5.0f32, 3.0f32)
+    assert Vec3.is_finite(a)
+    assert !Vec3.is_finite(Vec3.new(std.f32.NAN, 0.0f32, 0.0f32))
+    assert !Vec3.is_finite(Vec3.new(0.0f32, std.f32.INFINITY, 0.0f32))
+    assert !Vec3.is_finite(Vec3.new(0.0f32, 0.0f32, std.f32.NEG_INFINITY))
+
+    assert Vec3.min(a, b) == Vec3.new(-2.0f32, -4.0f32, 3.0f32)
+    assert Vec3.max(a, b) == Vec3.new(1.0f32, 5.0f32, 3.0f32)
+}
+
+test "Plane normalization, signed_distance, and degenerate inputs" {
+    let p: Plane = Plane.new(Vec3.new(0.0f32, 3.0f32, 4.0f32), -10.0f32)
+    assert vec3_approx_eq(p.normal, Vec3.new(0.0f32, 0.6f32, 0.8f32), 1.0e-5f32)
+    assert approx_eq(p.d, -2.0f32, 1.0e-5f32)
+    assert approx_eq(Plane.signed_distance(p, Vec3.zero()), -2.0f32, 1.0e-5f32)
+    assert approx_eq(Plane.signed_distance(p, Vec3.new(0.0f32, 0.0f32, 2.5f32)), 0.0f32, 1.0e-5f32)
+    assert Plane.signed_distance(p, Vec3.new(0.0f32, 10.0f32, 0.0f32)) > 0.0f32
+
+    let p2: Plane = Plane.from_coeffs(2.0f32, 0.0f32, 0.0f32, -6.0f32)
+    assert vec3_approx_eq(p2.normal, Vec3.unit_x(), 1.0e-5f32)
+    assert approx_eq(p2.d, -3.0f32, 1.0e-5f32)
+
+    // Degenerate zero or non-finite inputs produce a zero plane.
+    let zero_p: Plane = Plane.new(Vec3.zero(), 5.0f32)
+    assert zero_p.normal == Vec3.zero()
+    assert zero_p.d == 0.0f32
+    let nan_p: Plane = Plane.from_coeffs(1.0f32, 0.0f32, 0.0f32, std.f32.NAN)
+    assert nan_p.normal == Vec3.zero()
+    assert nan_p.d == 0.0f32
+}
+
+test "Frustum extraction and point, sphere, AABB, and transformed AABB tests across all 6 planes" {
+    // Camera at origin looking down -Z: fov_y = 90 deg, aspect = 1.0, near = 1.0, far = 20.0.
+    // At depth d (z = -d), visible x and y span [-d, +d].
+    let view: Mat4 = Mat4.look_at(Vec3.zero(), Vec3.new(0.0f32, 0.0f32, -1.0f32), Vec3.unit_y())
+    let proj: Mat4 = Mat4.perspective(std.f32.HALF_PI, 1.0f32, 1.0f32, 20.0f32)
+    let vp: Mat4 = Mat4.mul(proj, view)
+    let f: Frustum = Frustum.from_view_proj(vp)
+    assert f.valid
+
+    // Points: inside and outside each of the 6 planes (Left, Right, Bottom, Top, Near, Far).
+    assert Frustum.contains_point(f, Vec3.new(0.0f32, 0.0f32, -5.0f32))
+    assert Frustum.contains_point(f, Vec3.new(4.5f32, -4.5f32, -5.0f32))
+    assert !Frustum.contains_point(f, Vec3.new(-6.0f32, 0.0f32, -5.0f32))  // outside Left
+    assert !Frustum.contains_point(f, Vec3.new(6.0f32, 0.0f32, -5.0f32))   // outside Right
+    assert !Frustum.contains_point(f, Vec3.new(0.0f32, -6.0f32, -5.0f32))  // outside Bottom
+    assert !Frustum.contains_point(f, Vec3.new(0.0f32, 6.0f32, -5.0f32))   // outside Top
+    assert !Frustum.contains_point(f, Vec3.new(0.0f32, 0.0f32, -0.5f32))   // before Near
+    assert !Frustum.contains_point(f, Vec3.new(0.0f32, 0.0f32, 2.0f32))    // behind camera
+    assert !Frustum.contains_point(f, Vec3.new(0.0f32, 0.0f32, -25.0f32))  // beyond Far
+    assert !Frustum.contains_point(f, Vec3.new(std.f32.NAN, 0.0f32, -5.0f32))
+
+    // Spheres: inside, straddling boundary, outside each plane, negative/NaN radius.
+    assert Frustum.intersects_sphere(f, Vec3.new(0.0f32, 0.0f32, -10.0f32), 1.0f32)
+    assert Frustum.intersects_sphere(f, Vec3.new(5.5f32, 0.0f32, -5.0f32), 1.0f32)  // straddling Right
+    assert !Frustum.intersects_sphere(f, Vec3.new(8.0f32, 0.0f32, -5.0f32), 1.0f32) // outside Right
+    assert !Frustum.intersects_sphere(f, Vec3.new(-8.0f32, 0.0f32, -5.0f32), 1.0f32) // outside Left
+    assert !Frustum.intersects_sphere(f, Vec3.new(0.0f32, -8.0f32, -5.0f32), 1.0f32) // outside Bottom
+    assert !Frustum.intersects_sphere(f, Vec3.new(0.0f32, 8.0f32, -5.0f32), 1.0f32)  // outside Top
+    assert Frustum.intersects_sphere(f, Vec3.new(0.0f32, 0.0f32, -0.5f32), 0.75f32)  // straddling Near
+    assert !Frustum.intersects_sphere(f, Vec3.new(0.0f32, 0.0f32, 2.0f32), 0.5f32)   // behind camera
+    assert Frustum.intersects_sphere(f, Vec3.new(0.0f32, 0.0f32, -20.5f32), 1.0f32)  // straddling Far
+    assert !Frustum.intersects_sphere(f, Vec3.new(0.0f32, 0.0f32, -22.0f32), 1.0f32) // beyond Far
+    assert !Frustum.intersects_sphere(f, Vec3.new(0.0f32, 0.0f32, -5.0f32), -0.1f32) // negative radius
+    assert !Frustum.intersects_sphere(f, Vec3.new(0.0f32, 0.0f32, -5.0f32), std.f32.NAN)
+
+    // AABBs: inside, straddling, outside all 6 planes, inverted box.
+    let inside_box: Aabb3D = Aabb3D.from_center_half_extents(Vec3.new(0.0f32, 0.0f32, -5.0f32), Vec3.new(0.5f32, 0.5f32, 0.5f32))
+    let straddle_left: Aabb3D = Aabb3D.from_center_half_extents(Vec3.new(-5.5f32, 0.0f32, -5.0f32), Vec3.new(1.0f32, 0.5f32, 0.5f32))
+    let out_left: Aabb3D = Aabb3D.from_center_half_extents(Vec3.new(-8.0f32, 0.0f32, -5.0f32), Vec3.new(0.5f32, 0.5f32, 0.5f32))
+    let out_right: Aabb3D = Aabb3D.from_center_half_extents(Vec3.new(8.0f32, 0.0f32, -5.0f32), Vec3.new(0.5f32, 0.5f32, 0.5f32))
+    let out_bottom: Aabb3D = Aabb3D.from_center_half_extents(Vec3.new(0.0f32, -8.0f32, -5.0f32), Vec3.new(0.5f32, 0.5f32, 0.5f32))
+    let out_top: Aabb3D = Aabb3D.from_center_half_extents(Vec3.new(0.0f32, 8.0f32, -5.0f32), Vec3.new(0.5f32, 0.5f32, 0.5f32))
+    let out_near: Aabb3D = Aabb3D.from_center_half_extents(Vec3.new(0.0f32, 0.0f32, 0.0f32), Vec3.new(0.5f32, 0.5f32, 0.5f32))
+    let out_far: Aabb3D = Aabb3D.from_center_half_extents(Vec3.new(0.0f32, 0.0f32, -22.0f32), Vec3.new(0.5f32, 0.5f32, 0.5f32))
+    assert Frustum.intersects_aabb(f, inside_box)
+    assert Frustum.intersects_aabb(f, straddle_left)
+    assert !Frustum.intersects_aabb(f, out_left)
+    assert !Frustum.intersects_aabb(f, out_right)
+    assert !Frustum.intersects_aabb(f, out_bottom)
+    assert !Frustum.intersects_aabb(f, out_top)
+    assert !Frustum.intersects_aabb(f, out_near)
+    assert !Frustum.intersects_aabb(f, out_far)
+
+    let inverted_box: Aabb3D = Aabb3D { min: Vec3.new(1.0f32, 1.0f32, -4.0f32), max: Vec3.new(-1.0f32, -1.0f32, -6.0f32) }
+    assert !Frustum.intersects_aabb(f, inverted_box)
+
+    // Transformed AABB: unit box translated, rotated, and scaled.
+    let unit_box: Aabb3D = Aabb3D.from_center_half_extents(Vec3.zero(), Vec3.new(0.5f32, 0.5f32, 0.5f32))
+    let world_in: Mat4 = Mat4.from_trs(
+        Vec3.new(0.0f32, 0.0f32, -5.0f32),
+        Vec3.new(0.4f32, 0.7f32, 0.2f32),
+        Vec3.new(2.0f32, 1.0f32, 1.5f32),
+    )
+    let world_out: Mat4 = Mat4.from_trs(
+        Vec3.new(0.0f32, 0.0f32, 5.0f32),
+        Vec3.new(0.4f32, 0.7f32, 0.2f32),
+        Vec3.new(1.0f32, 1.0f32, 1.0f32),
+    )
+    // Rotated long bar at x = 6.2, z = -5.0: unrotated half-x = 0.5 stays outside right plane (x = 5.0),
+    // but scaled along X by 4.0 (half-x = 2.0) and rotated 45 deg around Y reaches into the frustum.
+    let world_rotated_in: Mat4 = Mat4.from_trs(
+        Vec3.new(6.2f32, 0.0f32, -5.0f32),
+        Vec3.new(0.0f32, 0.785398f32, 0.0f32),
+        Vec3.new(4.0f32, 1.0f32, 1.0f32),
+    )
+    assert Frustum.intersects_transformed_aabb(f, unit_box, world_in)
+    assert !Frustum.intersects_transformed_aabb(f, unit_box, world_out)
+    assert Frustum.intersects_transformed_aabb(f, unit_box, world_rotated_in)
+
+    // Degenerate zero matrix yields invalid frustum that rejects all queries.
+    let zero_mat: Mat4 = Mat4 {
+        m: [
+            0.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 0.0f32,
+        ],
+    }
+    let bad: Frustum = Frustum.from_view_proj(zero_mat)
+    assert !bad.valid
+    assert !Frustum.contains_point(bad, Vec3.zero())
+    assert !Frustum.intersects_sphere(bad, Vec3.zero(), 10.0f32)
+    assert !Frustum.intersects_aabb(bad, inside_box)
+    assert !Frustum.intersects_transformed_aabb(bad, unit_box, world_in)
+}
