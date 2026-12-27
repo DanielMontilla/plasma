@@ -1,0 +1,610 @@
+namespace plasma.app
+
+// --- Target, Renderer, and Unified Camera Types (`needs {}`) ---
+
+/// Execution target hosting a Plasma application.
+@derive(Copy, Eq, Hash, Show)
+pub enum TargetKind {
+    Web
+    Tui
+    Headless
+}
+
+/// Active rendering backend selected by the target host.
+@derive(Copy, Eq, Hash, Show)
+pub enum RendererKind {
+    WebGpu
+    WebGl2
+    Canvas2D
+    TuiGrid
+    Null
+}
+
+/// Dimensional projection mode of a `Camera` component.
+@derive(Copy, Eq, Hash, Show)
+pub enum CameraMode {
+    Mode2D
+    Mode3D
+}
+
+/// Typed errors returned when validating or rendering an active `Camera`.
+@derive(Copy, Eq, Hash, Show)
+pub enum CameraError {
+    UnsupportedForTarget { mode: CameraMode, target: TargetKind }
+    UnsupportedForRenderer { mode: CameraMode, renderer: RendererKind }
+    NoActiveCamera
+}
+
+/// Projection parameters for a unified `Camera` component.
+@derive(Copy, Eq, Show)
+pub enum CameraProjection {
+    Orthographic2D { zoom: f32, rotation: f32 }
+    Perspective3D {
+        target: plasma.math.Vec3
+        up: plasma.math.Vec3
+        fov_y_rad: f32
+        near: f32
+        far: f32
+    }
+}
+
+/// Unified 2D/3D camera ECS component stored in `App.cameras`.
+@derive(Copy, Eq, Show)
+pub struct Camera {
+    pub projection: CameraProjection
+    pub position: plasma.math.Vec3
+    pub clear_rgba: u32
+    pub active: bool
+}
+
+priv fn default_clear_rgba() -> u32 needs {} {
+    plasma.rhi.pack_rgba(11u8, 15u8, 25u8, 255u8)
+}
+
+/// Constructs an active 2D orthographic `Camera` centered at `(x, y)` with `zoom`.
+pub fn Camera.orthographic_2d(x: f32, y: f32, zoom: f32) -> Camera needs {} {
+    Camera {
+        projection: .Orthographic2D { zoom, rotation: 0.0f32 },
+        position: plasma.math.Vec3.new(x, y, 0.0f32),
+        clear_rgba: default_clear_rgba(),
+        active: true,
+    }
+}
+
+/// Constructs an active 3D perspective `Camera` at `position` looking at `target`.
+pub fn Camera.perspective_3d(
+    position: plasma.math.Vec3,
+    target: plasma.math.Vec3,
+    fov_y_rad: f32,
+    near: f32,
+    far: f32,
+) -> Camera needs {} {
+    Camera {
+        projection: .Perspective3D {
+            target,
+            up: plasma.math.Vec3.unit_y(),
+            fov_y_rad,
+            near,
+            far,
+        },
+        position,
+        clear_rgba: default_clear_rgba(),
+        active: true,
+    }
+}
+
+/// Returns a copy of `cam` with its clear color set to `rgba`.
+pub fn Camera.with_clear_rgba(cam: Camera, rgba: u32) -> Camera needs {} {
+    Camera {
+        projection: cam.projection,
+        position: cam.position,
+        clear_rgba: rgba,
+        active: cam.active,
+    }
+}
+
+/// Returns a copy of `cam` with its `active` flag set to `active`.
+pub fn Camera.with_active(cam: Camera, active: bool) -> Camera needs {} {
+    Camera {
+        projection: cam.projection,
+        position: cam.position,
+        clear_rgba: cam.clear_rgba,
+        active,
+    }
+}
+
+/// Returns a copy of `cam` with 2D rotation updated when orthographic; leaves perspective cameras unchanged.
+pub fn Camera.with_rotation_2d(cam: Camera, rotation: f32) -> Camera needs {} {
+    let projection: CameraProjection = match cam.projection {
+        .Orthographic2D { zoom, rotation: _ } => .Orthographic2D { zoom, rotation },
+        .Perspective3D { target, up, fov_y_rad, near, far } => .Perspective3D { target, up, fov_y_rad, near, far },
+    }
+    Camera {
+        projection,
+        position: cam.position,
+        clear_rgba: cam.clear_rgba,
+        active: cam.active,
+    }
+}
+
+/// Returns a copy of `cam` with 3D `up` vector updated when perspective; leaves orthographic cameras unchanged.
+pub fn Camera.with_up(cam: Camera, up: plasma.math.Vec3) -> Camera needs {} {
+    let projection: CameraProjection = match cam.projection {
+        .Orthographic2D { zoom, rotation } => .Orthographic2D { zoom, rotation },
+        .Perspective3D { target, up: _, fov_y_rad, near, far } => .Perspective3D { target, up, fov_y_rad, near, far },
+    }
+    Camera {
+        projection,
+        position: cam.position,
+        clear_rgba: cam.clear_rgba,
+        active: cam.active,
+    }
+}
+
+/// Returns the `CameraMode` corresponding to `cam.projection`.
+pub fn Camera.mode(cam: Camera) -> CameraMode needs {} {
+    match cam.projection {
+        .Orthographic2D { .. } => .Mode2D,
+        .Perspective3D { .. } => .Mode3D,
+    }
+}
+
+/// Converts an orthographic `Camera` to a `plasma.render_2d.Camera2D` for the given viewport, or `.None` if 3D.
+pub fn Camera.to_camera_2d(
+    cam: Camera,
+    viewport_width: u32,
+    viewport_height: u32,
+) -> Option<plasma.render_2d.Camera2D> needs {} {
+    match cam.projection {
+        .Orthographic2D { zoom, rotation } => .Some(
+            plasma.render_2d.Camera2D {
+                x: cam.position.x,
+                y: cam.position.y,
+                zoom,
+                rotation,
+                viewport_width,
+                viewport_height,
+                clear_rgba: cam.clear_rgba,
+            },
+        ),
+        .Perspective3D { .. } => .None,
+    }
+}
+
+/// Converts a perspective `Camera` to a `plasma.render_3d.Camera3D` for the given viewport, or `.None` if 2D.
+pub fn Camera.to_camera_3d(
+    cam: Camera,
+    viewport_width: u32,
+    viewport_height: u32,
+) -> Option<plasma.render_3d.Camera3D> needs {} {
+    match cam.projection {
+        .Orthographic2D { .. } => .None,
+        .Perspective3D { target, up, fov_y_rad, near, far } => .Some(
+            plasma.render_3d.Camera3D {
+                position: cam.position,
+                target,
+                up,
+                fov_y_rad,
+                near,
+                far,
+                viewport_width,
+                viewport_height,
+                clear_rgba: cam.clear_rgba,
+            },
+        ),
+    }
+}
+
+/// Validates that `mode` is supported by both `target` and `renderer`.
+pub fn validate_camera_support(
+    mode: CameraMode,
+    target: TargetKind,
+    renderer: RendererKind,
+) needs {} fails { CameraError } {
+    match target {
+        .Tui => {
+            if mode is .Mode3D {
+                fail .UnsupportedForTarget { mode, target }
+            }
+        },
+        .Web | .Headless => {},
+    }
+
+    match renderer {
+        .WebGpu | .Null => {},
+        .WebGl2 => {
+            if mode is .Mode2D {
+                fail .UnsupportedForRenderer { mode, renderer }
+            }
+        },
+        .Canvas2D | .TuiGrid => {
+            if mode is .Mode3D {
+                fail .UnsupportedForRenderer { mode, renderer }
+            }
+        },
+    }
+}
+
+// --- Application Configuration (`needs {}`) ---
+
+/// Target-agnostic configuration for a Plasma `App`.
+@derive(Eq, Show)
+pub struct AppConfig {
+    pub title: str
+    pub viewport_width: u32
+    pub viewport_height: u32
+    pub clear_rgba: u32
+    pub tick_rate_hz: u32
+    pub render_settings_3d: plasma.render_3d.RenderSettings3D
+    pub light_dir: plasma.math.Vec3
+    pub floor_y: f32
+}
+
+/// Returns the default `AppConfig` (1280x720, dark slate clear color, 60 Hz, default 3D settings).
+pub fn AppConfig.default() -> AppConfig needs {} {
+    AppConfig {
+        title: "Plasma App",
+        viewport_width: 1280u32,
+        viewport_height: 720u32,
+        clear_rgba: default_clear_rgba(),
+        tick_rate_hz: 60u32,
+        render_settings_3d: plasma.render_3d.RenderSettings3D.default(),
+        light_dir: plasma.math.Vec3.new(0.35f32, 0.9f32, 0.45f32),
+        floor_y: -0.55f32,
+    }
+}
+
+/// Sets the application title on `cfg`.
+pub fn AppConfig.with_title(move cfg: AppConfig, move title: str) -> AppConfig needs {} {
+    cfg.title = move title
+    move cfg
+}
+
+/// Sets the initial viewport dimensions on `cfg`.
+pub fn AppConfig.with_viewport(move cfg: AppConfig, width: u32, height: u32) -> AppConfig needs {} {
+    cfg.viewport_width = width
+    cfg.viewport_height = height
+    move cfg
+}
+
+/// Sets the default clear color on `cfg`.
+pub fn AppConfig.with_clear_rgba(move cfg: AppConfig, rgba: u32) -> AppConfig needs {} {
+    cfg.clear_rgba = rgba
+    move cfg
+}
+
+/// Sets the fixed-timestep tick rate in Hz on `cfg`.
+pub fn AppConfig.with_tick_rate_hz(move cfg: AppConfig, hz: u32) -> AppConfig needs {} {
+    cfg.tick_rate_hz = hz
+    move cfg
+}
+
+/// Replaces `render_settings_3d` on `cfg`.
+pub fn AppConfig.with_render_settings_3d(
+    move cfg: AppConfig,
+    settings: plasma.render_3d.RenderSettings3D,
+) -> AppConfig needs {} {
+    cfg.render_settings_3d = settings
+    move cfg
+}
+
+/// Updates boolean 3D render flags on `cfg` while preserving `exposure`.
+pub fn AppConfig.with_render_flags_3d(move cfg: AppConfig, flags: u32) -> AppConfig needs {} {
+    let exposure: f32 = cfg.render_settings_3d.exposure
+    let next: plasma.render_3d.RenderSettings3D = plasma.render_3d.RenderSettings3D.from_flags(flags)
+    cfg.render_settings_3d = plasma.render_3d.RenderSettings3D {
+        msaa_4x: next.msaa_4x,
+        blueprint_grid: next.blueprint_grid,
+        depth_fog: next.depth_fog,
+        specular: next.specular,
+        backface_cull: next.backface_cull,
+        exposure,
+    }
+    move cfg
+}
+
+/// Sets the directional light vector for 3D rendering on `cfg`.
+pub fn AppConfig.with_light_dir(move cfg: AppConfig, dir: plasma.math.Vec3) -> AppConfig needs {} {
+    cfg.light_dir = dir
+    move cfg
+}
+
+/// Sets the 3D floor plane elevation on `cfg`.
+pub fn AppConfig.with_floor_y(move cfg: AppConfig, floor_y: f32) -> AppConfig needs {} {
+    cfg.floor_y = floor_y
+    move cfg
+}
+
+// --- Target-Agnostic Application Harness (`needs {}`) ---
+
+priv const DEFAULT_MAX_STEPS_PER_FRAME: u64 = 4u64
+
+/// Pure target-agnostic application state composing ECS columns, input, fixed-step clock,
+/// and 2D/3D draw-list builders.
+pub struct App {
+    pub config: AppConfig
+    pub entities: plasma.entity.EntityAllocator
+    pub transforms_2d: plasma.storage.SparseSet<plasma.math.Transform2D>
+    pub quads: plasma.storage.SparseSet<plasma.render_2d.Quad>
+    pub sprites: plasma.storage.SparseSet<plasma.render_2d.Sprite>
+    pub transforms_3d: plasma.storage.SparseSet<plasma.math.Transform3D>
+    pub meshes_3d: plasma.storage.SparseSet<plasma.render_3d.Mesh3D>
+    pub cameras: plasma.storage.SparseSet<Camera>
+    pub keyboard: plasma.input.KeyboardState
+    pub mouse: plasma.input.MouseState
+    pub draw_list_2d: plasma.render_2d.DrawList2D
+    pub draw_list_3d: plasma.render_3d.DrawList3D
+    pub tick_state: plasma.schedule.TickState
+    pub accumulator: plasma.schedule.FixedStepAccumulator
+    pub sim_time_sec: f32
+    pub active_draw_mode: CameraMode
+    priv started: bool
+    priv dirty: bool
+}
+
+/// Creates a new `App` from `config`, clamping viewport dimensions and tick rate to at least `1`.
+pub fn App.new(move config: AppConfig) -> App needs {} {
+    let vw: u32 = if config.viewport_width > 0u32 { config.viewport_width } else { 1u32 }
+    let vh: u32 = if config.viewport_height > 0u32 { config.viewport_height } else { 1u32 }
+    let hz: u32 = if config.tick_rate_hz > 0u32 { config.tick_rate_hz } else { 1u32 }
+    config.viewport_width = vw
+    config.viewport_height = vh
+    config.tick_rate_hz = hz
+
+    let fixed_dt: f64 = 1.0 / hz.to_f64()
+
+    App {
+        config: move config,
+        entities: plasma.entity.EntityAllocator.new(),
+        transforms_2d: plasma.storage.SparseSet.new(),
+        quads: plasma.storage.SparseSet.new(),
+        sprites: plasma.storage.SparseSet.new(),
+        transforms_3d: plasma.storage.SparseSet.new(),
+        meshes_3d: plasma.storage.SparseSet.new(),
+        cameras: plasma.storage.SparseSet.new(),
+        keyboard: plasma.input.KeyboardState.new(true),
+        mouse: plasma.input.MouseState.new(),
+        draw_list_2d: plasma.render_2d.DrawList2D.new(),
+        draw_list_3d: plasma.render_3d.DrawList3D.new(),
+        tick_state: plasma.schedule.TickState.new(fixed_dt),
+        accumulator: plasma.schedule.FixedStepAccumulator.new(0u64, DEFAULT_MAX_STEPS_PER_FRAME),
+        sim_time_sec: 0.0f32,
+        active_draw_mode: .Mode2D,
+        started: false,
+        dirty: true,
+    }
+}
+
+/// Spawns a new entity from `app.entities`, returning `.None` if the allocator is exhausted.
+pub fn App.spawn_entity(mut app: App) -> Option<plasma.entity.EntityId> needs {} {
+    match try app.entities.spawn() {
+        .Ok(id) => .Some(id),
+        .Err(_) => .None,
+    }
+}
+
+/// Spawns a new entity with `camera` in `app.cameras`.
+/// When `camera.active` is `true`, deactivates all previously existing cameras so only one stays active.
+pub fn App.spawn_camera(mut app: App, camera: Camera) -> Option<plasma.entity.EntityId> needs {} {
+    let .Some(id) = app.spawn_entity() else {
+        return .None
+    }
+    if camera.active {
+        plasma.storage.query_1_mut(mut app.cameras) { _entity, mut existing =>
+            existing.active = false
+        }
+    }
+    app.cameras.insert(id, camera)
+    app.dirty = true
+    .Some(id)
+}
+
+/// Returns the first active `Camera` component in `app.cameras`, or `.None` if none is active.
+pub fn App.active_camera(app: App) -> Option<Camera> needs {} {
+    let cams: [Camera] = app.cameras.as_slice()
+    for i in 0..cams.len() {
+        if cams[i].active {
+            return .Some(cams[i])
+        }
+    }
+    .None
+}
+
+/// Returns the `EntityId` of the first active camera in `app.cameras`, or `.None` if none is active.
+pub fn App.active_camera_entity(app: App) -> Option<plasma.entity.EntityId> needs {} {
+    let ids: [plasma.entity.EntityId] = app.cameras.entities()
+    let cams: [Camera] = app.cameras.as_slice()
+    let n: u64 = if ids.len() < cams.len() { ids.len() } else { cams.len() }
+    for i in 0..n {
+        if cams[i].active {
+            return .Some(ids[i])
+        }
+    }
+    .None
+}
+
+/// Makes `entity` the sole active camera if it exists in `app.cameras`.
+/// Returns `true` when found and activated, or `false` without changing existing cameras.
+pub fn App.set_active_camera(mut app: App, entity: plasma.entity.EntityId) -> bool needs {} {
+    if !app.cameras.contains(entity) {
+        return false
+    }
+    plasma.storage.query_1_mut(mut app.cameras) { id, mut cam =>
+        cam.active = id == entity
+    }
+    app.dirty = true
+    true
+}
+
+/// Returns the fixed simulation timestep in seconds as `f32`.
+pub fn App.fixed_dt(app: App) -> f32 needs {} {
+    let hz: u32 = if app.config.tick_rate_hz > 0u32 { app.config.tick_rate_hz } else { 1u32 }
+    1.0f32 / hz.to_f32()
+}
+
+/// Returns the fixed simulation tick interval in integer nanoseconds (at least `1`).
+pub fn App.tick_interval_ns(app: App) -> u64 needs {} {
+    let hz: u64 = if app.config.tick_rate_hz > 0u32 { app.config.tick_rate_hz.to_u64() } else { 1u64 }
+    let interval: u64 = plasma.schedule.NANOSECONDS_PER_SECOND / hz
+    if interval > 0u64 { interval } else { 1u64 }
+}
+
+/// Updates the viewport dimensions (clamped to at least `1x1`) and marks the frame dirty.
+pub fn App.resize(mut app: App, width_px: u32, height_px: u32) needs {} {
+    app.config.viewport_width = if width_px > 0u32 { width_px } else { 1u32 }
+    app.config.viewport_height = if height_px > 0u32 { height_px } else { 1u32 }
+    app.dirty = true
+}
+
+/// Updates boolean 3D render flags while preserving the current exposure, and marks the frame dirty.
+pub fn App.set_render_flags_3d(mut app: App, flags: u32) needs {} {
+    let exposure: f32 = app.config.render_settings_3d.exposure
+    let next: plasma.render_3d.RenderSettings3D = plasma.render_3d.RenderSettings3D.from_flags(flags)
+    app.config.render_settings_3d = plasma.render_3d.RenderSettings3D {
+        msaa_4x: next.msaa_4x,
+        blueprint_grid: next.blueprint_grid,
+        depth_fog: next.depth_fog,
+        specular: next.specular,
+        backface_cull: next.backface_cull,
+        exposure,
+    }
+    app.dirty = true
+}
+
+/// Sets the 3D render exposure clamped to `[0.5, 1.8]` (defaulting to `1.0` if non-finite) and marks the frame dirty.
+pub fn App.set_exposure_3d(mut app: App, exposure: f32) needs {} {
+    let clamped: f32 = if !std.f32.is_finite(exposure) {
+        1.0f32
+    } else if exposure < 0.5f32 {
+        0.5f32
+    } else if exposure > 1.8f32 {
+        1.8f32
+    } else {
+        exposure
+    }
+    app.config.render_settings_3d.exposure = clamped
+    app.dirty = true
+}
+
+/// Ingests a `KeyboardEvent` into `app.keyboard` and marks the frame dirty.
+pub fn App.ingest_key(mut app: App, ev: plasma.input.KeyboardEvent) needs {} {
+    app.keyboard.ingest(ev)
+    app.dirty = true
+}
+
+/// Ingests a `FocusEvent` into `app.keyboard` and marks the frame dirty.
+pub fn App.ingest_focus(mut app: App, ev: plasma.input.FocusEvent) needs {} {
+    app.keyboard.ingest_focus(ev)
+    app.dirty = true
+}
+
+/// Marks the application frame as needing re-render.
+pub fn App.mark_dirty(mut app: App) needs {} {
+    app.dirty = true
+}
+
+/// Returns `true` when the application frame has pending changes to render.
+pub fn App.is_dirty(app: App) -> bool needs {} {
+    app.dirty
+}
+
+/// Advances the monotonic fixed-step clock to `now_ns` and returns the number of fixed ticks to run.
+/// The first call anchors the accumulator at `now_ns` and returns `0`.
+pub fn App.advance_clock(mut app: App, now_ns: u64) -> u64 needs {} {
+    if !app.started {
+        let max_steps: u64 = if app.accumulator.max_ticks_per_step > 0u64 {
+            app.accumulator.max_ticks_per_step
+        } else {
+            DEFAULT_MAX_STEPS_PER_FRAME
+        }
+        app.accumulator = plasma.schedule.FixedStepAccumulator.new(now_ns, max_steps)
+        app.started = true
+        return 0u64
+    }
+
+    if app.tick_state.fixed_delta_seconds <= 0.0 {
+        let hz: u32 = if app.config.tick_rate_hz > 0u32 { app.config.tick_rate_hz } else { 1u32 }
+        app.tick_state.fixed_delta_seconds = 1.0 / hz.to_f64()
+    }
+    if app.accumulator.max_ticks_per_step == 0u64 {
+        app.accumulator.max_ticks_per_step = DEFAULT_MAX_STEPS_PER_FRAME
+    }
+
+    let interval_ns: u64 = app.tick_interval_ns()
+    plasma.schedule.step_fixed_updates(
+        mut app.accumulator,
+        mut app.tick_state,
+        now_ns,
+        interval_ns,
+    ) { _phase, _state => {} }
+}
+
+/// Finalizes a fixed simulation tick by clearing per-tick keyboard edges and advancing `sim_time_sec`.
+pub fn App.end_tick(mut app: App) needs {} {
+    app.keyboard.clear_edges()
+    app.sim_time_sec += app.fixed_dt()
+}
+
+/// Validates the active camera against `(target, renderer)` and builds either `draw_list_2d` or `draw_list_3d`.
+pub fn App.render_frame(
+    mut app: App,
+    target: TargetKind,
+    renderer: RendererKind,
+) -> CameraMode needs {} fails { CameraError } {
+    let .Some(cam) = app.active_camera() else {
+        fail .NoActiveCamera
+    }
+    validate_camera_support(cam.mode(), target, renderer)?
+
+    let vw: u32 = if app.config.viewport_width > 0u32 { app.config.viewport_width } else { 1u32 }
+    let vh: u32 = if app.config.viewport_height > 0u32 { app.config.viewport_height } else { 1u32 }
+
+    match cam.projection {
+        .Orthographic2D { .. } => {
+            let .Some(cam_2d) = cam.to_camera_2d(vw, vh) else {
+                fail .NoActiveCamera
+            }
+            plasma.render_2d.sys_build_draw_list(
+                app.transforms_2d,
+                app.quads,
+                app.sprites,
+                cam_2d,
+                app.sim_time_sec,
+                mut app.draw_list_2d,
+            )
+            app.active_draw_mode = .Mode2D
+            app.dirty = false
+            .Mode2D
+        },
+        .Perspective3D { .. } => {
+            let .Some(cam_3d) = cam.to_camera_3d(vw, vh) else {
+                fail .NoActiveCamera
+            }
+            plasma.render_3d.sys_build_draw_list_3d_with_settings(
+                app.transforms_3d,
+                app.meshes_3d,
+                cam_3d,
+                app.config.light_dir,
+                app.sim_time_sec,
+                app.config.render_settings_3d,
+                mut app.draw_list_3d,
+            )
+            app.active_draw_mode = .Mode3D
+            app.dirty = false
+            .Mode3D
+        },
+    }
+}
+
+/// Clears all world entities, component columns, and `sim_time_sec`, preserving `config` and `keyboard`.
+pub fn App.reset_world(mut app: App) needs {} {
+    app.entities = plasma.entity.EntityAllocator.new()
+    app.transforms_2d.clear()
+    app.quads.clear()
+    app.sprites.clear()
+    app.transforms_3d.clear()
+    app.meshes_3d.clear()
+    app.cameras.clear()
+    app.sim_time_sec = 0.0f32
+    app.dirty = true
+}

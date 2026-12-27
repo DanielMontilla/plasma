@@ -1,0 +1,16 @@
+/// `plasma.app`: target-agnostic application harness, unified `Camera` entity, and typed target/renderer validation.
+Package {
+    name: "plasma.app"
+    caps: []
+    deps: [
+        Dep { name: "plasma.entity" }
+        Dep { name: "plasma.storage" }
+        Dep { name: "plasma.schedule" }
+        Dep { name: "plasma.math" }
+        Dep { name: "plasma.input" }
+        Dep { name: "plasma.rhi" }
+        Dep { name: "plasma.rhi.webgpu" }
+        Dep { name: "plasma.render_2d" }
+        Dep { name: "plasma.render_3d" }
+    ]
+}
