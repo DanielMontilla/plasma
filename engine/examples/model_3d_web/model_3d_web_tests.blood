@@ -12,5 +12,7 @@ test "model_3d_web initializes GLB and OBJ custom meshes alongside built-in prim
     assert hdr.section_table_offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
 
     update(mut app, mut state, 1.0f32 / 60.0f32)
-    assert state.angle > 0.45f32
+    assert state.angle > 0.35f32
+    assert app.mesh_registry.vertices_view().len() > 2000u64
+    assert app.mesh_registry.indices_view().len() > 11800u64
 }
