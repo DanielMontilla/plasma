@@ -14,3 +14,9 @@ Plasma builds on ideas and tooling from several projects.
 - [Shipyard](https://github.com/leudz/shipyard) is a reference for sparse-set storage, generational entity IDs, and explicit column views.
 - [Flecs](https://github.com/SanderMertens/flecs) is a reference for explicit pipeline phases, deterministic command queues, and ID encoding.
 - [EnTT](https://github.com/skypjack/entt) is a reference for owning-group sparse-set sorting.
+
+## License
+
+Plasma is licensed under the PolyForm Noncommercial License 1.0.0 (`PolyForm-Noncommercial-1.0.0`). See [LICENSE](LICENSE) for the full terms.
+
+Commercial use requires a separate written license. See [COMMERCIAL.md](COMMERCIAL.md) for details.
