@@ -55,7 +55,7 @@ test "DrawList3D header magic, version, offsets, alignment, revision, and defaul
     list.begin_frame(cam, plasma.math.Vec3.zero(), 1.25f32)
     let ident: plasma.math.Mat4 = plasma.math.Mat4.identity()
     list.push_instance(
-        plasma.rhi.webgpu.Instance3D {
+        move plasma.rhi.webgpu.Instance3D {
             model: ident.m,
             rgba: plasma.rhi.pack_rgba(255u8, 128u8, 64u8, 255u8),
             mesh_kind: plasma.rhi.webgpu.MESH_KIND_BOX,
@@ -82,7 +82,7 @@ test "DrawList3D header magic, version, offsets, alignment, revision, and defaul
     assert h1.total_bytes == 768u32
     assert list.total_bytes() == 768u64
 
-    let u1: plasma.rhi.webgpu.SceneUniforms3D = list.uniforms()
+    let u1: view plasma.rhi.webgpu.SceneUniforms3D = list.uniforms()
     assert u1.instance_count == 1u32
     assert approx_eq(u1.time_sec, 1.25f32, 0.0001f32)
     assert approx_eq(u1.viewport_w, 1280.0f32, 0.0001f32)
@@ -102,7 +102,7 @@ test "DrawList3D header magic, version, offsets, alignment, revision, and defaul
     assert h2.total_bytes == plasma.rhi.webgpu.INSTANCE_3D_OFFSET_BYTES
     assert h2.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
 
-    let u2: plasma.rhi.webgpu.SceneUniforms3D = list.uniforms()
+    let u2: view plasma.rhi.webgpu.SceneUniforms3D = list.uniforms()
     assert u2.instance_count == 0u32
     assert approx_eq(u2.light_dir_x, 0.0f32, 0.0001f32)
     assert approx_eq(u2.light_dir_y, 0.6f32, 0.0001f32)
@@ -206,4 +206,63 @@ test "RenderSettings3D packs and unpacks DrawList3DHeader flags and exposure" {
 
     assert list.header().flags == flags
     assert approx_eq(list.uniforms().light_pad, 1.35f32, 0.0001f32)
+}
+
+test "Mesh3D.visible hides and shows entities without modifying Transform3D.scale" {
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform3D> = plasma.storage.SparseSet.new()
+    let meshes: plasma.storage.SparseSet<Mesh3D> = plasma.storage.SparseSet.new()
+
+    let visible_rgba: u32 = plasma.rhi.pack_rgba(30u8, 64u8, 175u8, 255u8)
+    let toggled_rgba: u32 = plasma.rhi.pack_rgba(234u8, 88u8, 12u8, 255u8)
+    let hidden_rgba: u32 = plasma.rhi.pack_rgba(16u8, 185u8, 129u8, 255u8)
+
+    let non_zero_scale: plasma.math.Vec3 = plasma.math.Vec3.new(1.5f32, 2.0f32, 0.75f32)
+    let tf_a: plasma.math.Transform3D = plasma.math.Transform3D.from_trs(
+        plasma.math.Vec3.new(0.0f32, 1.0f32, 0.0f32),
+        plasma.math.Vec3.zero(),
+        non_zero_scale,
+    )
+    let tf_b: plasma.math.Transform3D = plasma.math.Transform3D.from_trs(
+        plasma.math.Vec3.new(2.0f32, 0.0f32, -1.0f32),
+        plasma.math.Vec3.zero(),
+        non_zero_scale,
+    )
+    let tf_c: plasma.math.Transform3D = plasma.math.Transform3D.from_trs(
+        plasma.math.Vec3.new(-2.0f32, 0.0f32, 1.0f32),
+        plasma.math.Vec3.zero(),
+        non_zero_scale,
+    )
+
+    let e_a: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e_a, tf_a)
+    meshes.insert(e_a, Mesh3D.box(visible_rgba))
+
+    let e_b: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e_b, tf_b)
+    meshes.insert(e_b, Mesh3D.sphere(toggled_rgba).with_visible(false))
+
+    let e_c: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e_c, tf_c)
+    meshes.insert(e_c, Mesh3D.hidden(.Box, Material3D.solid(hidden_rgba)))
+
+    let list: DrawList3D = DrawList3D.new()
+    let cam: Camera3D = Camera3D.new(800u32, 600u32)
+    let light: plasma.math.Vec3 = plasma.math.Vec3.new(0.0f32, 1.0f32, 0.0f32)
+
+    sys_build_draw_list_3d(transforms, meshes, cam, light, 0.0f32, mut list)
+    assert list.instances_view().len() == 1u64
+    assert list.instances_view()[0].rgba == visible_rgba
+    assert transforms.get(e_b)?.scale == non_zero_scale
+    assert transforms.get(e_c)?.scale == non_zero_scale
+
+    // Show e_b and hide e_a in place without touching Transform3D.
+    meshes.get_mut(e_b) { mut m => m.visible = true }?
+    meshes.get_mut(e_a) { mut m => m.visible = false }?
+
+    sys_build_draw_list_3d(transforms, meshes, cam, light, 1.0f32, mut list)
+    assert list.instances_view().len() == 1u64
+    assert list.instances_view()[0].rgba == toggled_rgba
+    assert transforms.get(e_a)?.scale == non_zero_scale
+    assert transforms.get(e_b)?.scale == non_zero_scale
 }

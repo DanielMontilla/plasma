@@ -581,14 +581,43 @@ priv fn sync_draw_list_buffer(mut host: WasmPaddle3DHost) needs { WasmAlloc, std
     hdr_ptr.write(header)
 
     let uniforms_addr: u64 = base_addr + header.uniform_offset_bytes.to_u64()
-    let uniforms_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.SceneUniforms3D> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.SceneUniforms3D>(uniforms_addr)
-    uniforms_ptr.write(host.session.draw_list.uniforms())
+    let u_f32: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(uniforms_addr)
+    let u_u32: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(uniforms_addr)
+    let u: view plasma.rhi.webgpu.SceneUniforms3D = host.session.draw_list.uniforms()
+    for i in 0..16u64 {
+        u_f32.write_at(i, u.view_proj[i])
+    }
+    u_f32.write_at(16u64, u.camera_pos_x)
+    u_f32.write_at(17u64, u.camera_pos_y)
+    u_f32.write_at(18u64, u.camera_pos_z)
+    u_f32.write_at(19u64, u.camera_pad)
+    u_f32.write_at(20u64, u.light_dir_x)
+    u_f32.write_at(21u64, u.light_dir_y)
+    u_f32.write_at(22u64, u.light_dir_z)
+    u_f32.write_at(23u64, u.light_pad)
+    u_f32.write_at(24u64, u.clear_r)
+    u_f32.write_at(25u64, u.clear_g)
+    u_f32.write_at(26u64, u.clear_b)
+    u_f32.write_at(27u64, u.clear_a)
+    u_f32.write_at(28u64, u.viewport_w)
+    u_f32.write_at(29u64, u.viewport_h)
+    u_f32.write_at(30u64, u.time_sec)
+    u_u32.write_at(31u64, u.instance_count)
 
-    let inst_addr: u64 = base_addr + header.instance_offset_bytes.to_u64()
-    let inst_ptr: std.ffi.MutPtr<plasma.rhi.webgpu.Instance3D> = std.ffi.MutPtr.from_raw<plasma.rhi.webgpu.Instance3D>(inst_addr)
+    let inst_base: u64 = base_addr + header.instance_offset_bytes.to_u64()
+    let inst_stride: u64 = header.instance_stride_bytes.to_u64()
     let instances: [plasma.rhi.webgpu.Instance3D] = host.session.draw_list.instances_view()
     for i in 0..instances.len() {
-        inst_ptr.write_at(i, instances[i])
+        let row_addr: u64 = inst_base + i * inst_stride
+        let row_f32: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(row_addr)
+        let row_u32: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(row_addr)
+        for m in 0..16u64 {
+            row_f32.write_at(m, instances[i].model[m])
+        }
+        row_u32.write_at(16u64, instances[i].rgba)
+        row_u32.write_at(17u64, instances[i].mesh_kind)
+        row_u32.write_at(18u64, instances[i].material_flags)
+        row_u32.write_at(19u64, instances[i].pad0)
     }
 }
 
