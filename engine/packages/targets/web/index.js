@@ -24,6 +24,15 @@ export const WEBGPU_ROW_ALIGN = 256;
 
 export const MESH_KIND_BOX = 0;
 export const MESH_KIND_SPHERE = 1;
+export const MESH_KIND_CUSTOM = 2;
+
+export const DRAW_LIST_SECTION_DESC_BYTES = 16;
+export const MESH_DESC_3D_BYTES = 16;
+export const VERTEX_3D_BYTES = 48;
+
+export const SECTION_KIND_MESH_DESCS_3D = 1;
+export const SECTION_KIND_VERTICES_3D = 2;
+export const SECTION_KIND_INDICES_3D = 3;
 
 export const RENDER_FLAG_3D_MSAA_4X = 1;
 export const RENDER_FLAG_3D_BLUEPRINT_GRID = 2;
@@ -194,8 +203,8 @@ export function readDrawList2DView(memory, headerPtr) {
     instanceStrideBytes,
     culledCount: hdr[12],
     totalBytes: hdr[13],
-    pad0: hdr[14],
-    pad1: hdr[15],
+    sectionTableOffsetBytes: hdr[14],
+    sectionCount: hdr[15],
   };
 
   const uniformBytesView = new Uint8Array(memory.buffer, ptr + uniformOffsetBytes, uniformBytes);
@@ -207,7 +216,48 @@ export function readDrawList2DView(memory, headerPtr) {
   const instanceF32 = new Float32Array(memory.buffer, ptr + instanceOffsetBytes, instanceWords);
   const instanceU32 = new Uint32Array(memory.buffer, ptr + instanceOffsetBytes, instanceWords);
 
-  return { header, uniformBytesView, uniformF32, instanceBytesView, instanceF32, instanceU32 };
+  let meshDescs = null;
+  let meshVerticesBytes = null;
+  let meshIndicesBytes = null;
+
+  if (header.sectionCount > 0 && header.sectionTableOffsetBytes > 0) {
+    if (header.sectionTableOffsetBytes % WEBGPU_ROW_ALIGN !== 0) {
+      throw new Error("DrawList3DHeader sectionTableOffsetBytes is not 256-byte aligned");
+    }
+    const secWords = new Uint32Array(
+      memory.buffer,
+      ptr + header.sectionTableOffsetBytes,
+      header.sectionCount * 4,
+    );
+    for (let s = 0; s < header.sectionCount; s++) {
+      const kind = secWords[s * 4];
+      const offsetBytes = secWords[s * 4 + 1];
+      const count = secWords[s * 4 + 2];
+      const strideBytes = secWords[s * 4 + 3];
+      if (offsetBytes % WEBGPU_ROW_ALIGN !== 0) {
+        throw new Error(`DrawList3D section ${s} offsetBytes is not 256-byte aligned`);
+      }
+      if (kind === SECTION_KIND_MESH_DESCS_3D && strideBytes === MESH_DESC_3D_BYTES && count > 0) {
+        meshDescs = new Uint32Array(memory.buffer, ptr + offsetBytes, count * 4);
+      } else if (kind === SECTION_KIND_VERTICES_3D && strideBytes === VERTEX_3D_BYTES && count > 0) {
+        meshVerticesBytes = new Uint8Array(memory.buffer, ptr + offsetBytes, count * strideBytes);
+      } else if (kind === SECTION_KIND_INDICES_3D && strideBytes === 4 && count > 0) {
+        meshIndicesBytes = new Uint8Array(memory.buffer, ptr + offsetBytes, count * 4);
+      }
+    }
+  }
+
+  return {
+    header,
+    uniformBytesView,
+    uniformF32,
+    instanceBytesView,
+    instanceF32,
+    instanceU32,
+    meshDescs,
+    meshVerticesBytes,
+    meshIndicesBytes,
+  };
 }
 
 export function readDrawList3DView(memory, headerPtr) {
@@ -251,8 +301,8 @@ export function readDrawList3DView(memory, headerPtr) {
     instanceStrideBytes,
     culledCount: hdr[12],
     totalBytes: hdr[13],
-    pad0: hdr[14],
-    pad1: hdr[15],
+    sectionTableOffsetBytes: hdr[14],
+    sectionCount: hdr[15],
   };
 
   const uniformBytesView = new Uint8Array(memory.buffer, ptr + uniformOffsetBytes, uniformBytes);
@@ -264,7 +314,48 @@ export function readDrawList3DView(memory, headerPtr) {
   const instanceF32 = new Float32Array(memory.buffer, ptr + instanceOffsetBytes, instanceWords);
   const instanceU32 = new Uint32Array(memory.buffer, ptr + instanceOffsetBytes, instanceWords);
 
-  return { header, uniformBytesView, uniformF32, instanceBytesView, instanceF32, instanceU32 };
+  let meshDescs = null;
+  let meshVerticesBytes = null;
+  let meshIndicesBytes = null;
+
+  if (header.sectionCount > 0 && header.sectionTableOffsetBytes > 0) {
+    if (header.sectionTableOffsetBytes % WEBGPU_ROW_ALIGN !== 0) {
+      throw new Error("DrawList3DHeader sectionTableOffsetBytes is not 256-byte aligned");
+    }
+    const secWords = new Uint32Array(
+      memory.buffer,
+      ptr + header.sectionTableOffsetBytes,
+      header.sectionCount * 4,
+    );
+    for (let s = 0; s < header.sectionCount; s++) {
+      const kind = secWords[s * 4];
+      const offsetBytes = secWords[s * 4 + 1];
+      const count = secWords[s * 4 + 2];
+      const strideBytes = secWords[s * 4 + 3];
+      if (offsetBytes % WEBGPU_ROW_ALIGN !== 0) {
+        throw new Error(`DrawList3D section ${s} offsetBytes is not 256-byte aligned`);
+      }
+      if (kind === SECTION_KIND_MESH_DESCS_3D && strideBytes === MESH_DESC_3D_BYTES && count > 0) {
+        meshDescs = new Uint32Array(memory.buffer, ptr + offsetBytes, count * 4);
+      } else if (kind === SECTION_KIND_VERTICES_3D && strideBytes === VERTEX_3D_BYTES && count > 0) {
+        meshVerticesBytes = new Uint8Array(memory.buffer, ptr + offsetBytes, count * strideBytes);
+      } else if (kind === SECTION_KIND_INDICES_3D && strideBytes === 4 && count > 0) {
+        meshIndicesBytes = new Uint8Array(memory.buffer, ptr + offsetBytes, count * 4);
+      }
+    }
+  }
+
+  return {
+    header,
+    uniformBytesView,
+    uniformF32,
+    instanceBytesView,
+    instanceF32,
+    instanceU32,
+    meshDescs,
+    meshVerticesBytes,
+    meshIndicesBytes,
+  };
 }
 
 // --- Procedural 3D Unit Meshes ---
@@ -636,8 +727,14 @@ export async function createWebGpu3DPresenter(canvas, { floorY = -0.55 } = {}) {
   let currentCullMode = "";
   let bgPipeline = null;
   let meshPipeline = null;
+  let customMeshPipeline = null;
   let bgBindGroup = null;
   let meshBindGroup = null;
+  let customMeshBindGroup = null;
+  let customVertexBuffer = null;
+  let customVertexCapacity = 0;
+  let customIndexBuffer = null;
+  let customIndexCapacity = 0;
   let msaaColorTexture = null;
   let depthTexture = null;
   let texWidth = 0;
@@ -646,7 +743,7 @@ export async function createWebGpu3DPresenter(canvas, { floorY = -0.55 } = {}) {
   let destroyed = false;
 
   const rebuildBindGroups = () => {
-    if (!bgPipeline || !meshPipeline) return;
+    if (!bgPipeline || !meshPipeline || !customMeshPipeline) return;
     bgBindGroup = device.createBindGroup({
       layout: bgPipeline.getBindGroupLayout(0),
       entries: [
@@ -662,10 +759,18 @@ export async function createWebGpu3DPresenter(canvas, { floorY = -0.55 } = {}) {
         { binding: 2, resource: { buffer: extraUniformBuffer, offset: 0, size: RENDER_EXTRA_UNIFORMS_BYTES } },
       ],
     });
+    customMeshBindGroup = device.createBindGroup({
+      layout: customMeshPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuffer, offset: 0, size: SCENE_UNIFORMS_3D_BYTES } },
+        { binding: 1, resource: { buffer: instanceBuffer } },
+        { binding: 2, resource: { buffer: extraUniformBuffer, offset: 0, size: RENDER_EXTRA_UNIFORMS_BYTES } },
+      ],
+    });
   };
 
   const ensurePipelines = (sampleCount, cullMode) => {
-    if (bgPipeline && meshPipeline && currentSampleCount === sampleCount && currentCullMode === cullMode) {
+    if (bgPipeline && meshPipeline && customMeshPipeline && currentSampleCount === sampleCount && currentCullMode === cullMode) {
       return;
     }
     currentSampleCount = sampleCount;
@@ -701,7 +806,55 @@ export async function createWebGpu3DPresenter(canvas, { floorY = -0.55 } = {}) {
       multisample: { count: sampleCount },
     });
 
+    customMeshPipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: {
+        module: meshShaderModule,
+        entryPoint: "vs_main",
+        buffers: [
+          {
+            arrayStride: VERTEX_3D_BYTES,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: "float32x3" },
+              { shaderLocation: 1, offset: 12, format: "float32x3" },
+            ],
+          },
+        ],
+      },
+      fragment: { module: meshShaderModule, entryPoint: "fs_main", targets: [{ format }] },
+      primitive: { topology: "triangle-list", cullMode, frontFace: "ccw" },
+      depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
+      multisample: { count: sampleCount },
+    });
+
     rebuildBindGroups();
+  };
+
+  const ensureCustomMeshBuffers = (vertsBytes, indicesBytes) => {
+    if (vertsBytes && vertsBytes.byteLength > 0) {
+      const alignedLen = (vertsBytes.byteLength + 3) & ~3;
+      if (!customVertexBuffer || alignedLen > customVertexCapacity) {
+        if (customVertexBuffer) customVertexBuffer.destroy();
+        customVertexCapacity = nextPow2(Math.max(4096, alignedLen));
+        customVertexBuffer = device.createBuffer({
+          size: customVertexCapacity,
+          usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        });
+      }
+      device.queue.writeBuffer(customVertexBuffer, 0, vertsBytes);
+    }
+    if (indicesBytes && indicesBytes.byteLength > 0) {
+      const alignedLen = (indicesBytes.byteLength + 3) & ~3;
+      if (!customIndexBuffer || alignedLen > customIndexCapacity) {
+        if (customIndexBuffer) customIndexBuffer.destroy();
+        customIndexCapacity = nextPow2(Math.max(1024, alignedLen));
+        customIndexBuffer = device.createBuffer({
+          size: customIndexCapacity,
+          usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        });
+      }
+      device.queue.writeBuffer(customIndexBuffer, 0, indicesBytes);
+    }
   };
 
   const ensureInstanceCapacity = (needed) => {
@@ -749,7 +902,16 @@ export async function createWebGpu3DPresenter(canvas, { floorY = -0.55 } = {}) {
 
   const render = (scene, dpr = 1) => {
     if (destroyed || !scene) return;
-    const { header, uniformBytesView, uniformF32, instanceBytesView, instanceU32 } = scene;
+    const {
+      header,
+      uniformBytesView,
+      uniformF32,
+      instanceBytesView,
+      instanceU32,
+      meshDescs,
+      meshVerticesBytes,
+      meshIndicesBytes,
+    } = scene;
 
     const effectiveFlags = header.flags >>> 0;
     const sampleCount = (effectiveFlags & RENDER_FLAG_3D_MSAA_4X) !== 0 ? 4 : 1;
@@ -780,6 +942,9 @@ export async function createWebGpu3DPresenter(canvas, { floorY = -0.55 } = {}) {
       ensureInstanceCapacity(header.instanceCount);
       device.queue.writeBuffer(instanceBuffer, 0, instanceBytesView);
     }
+    if (meshDescs && meshVerticesBytes && meshIndicesBytes) {
+      ensureCustomMeshBuffers(meshVerticesBytes, meshIndicesBytes);
+    }
 
     const encoder = device.createCommandEncoder();
     const swapchainView = context.getCurrentTexture().createView();
@@ -805,18 +970,47 @@ export async function createWebGpu3DPresenter(canvas, { floorY = -0.55 } = {}) {
     pass.draw(3, 1, 0, 0);
 
     if (header.instanceCount > 0) {
-      pass.setPipeline(meshPipeline);
-      pass.setBindGroup(0, meshBindGroup);
       let activeKind = -1;
+      let activePipeline = -1;
       for (let i = 0; i < header.instanceCount; i++) {
         const meshKind = instanceU32[i * 20 + 17];
-        if (meshKind === MESH_KIND_SPHERE) {
+        if (meshKind === MESH_KIND_CUSTOM) {
+          if (!meshDescs || !customVertexBuffer || !customIndexBuffer) continue;
+          const meshId = instanceU32[i * 20 + 19];
+          const descBase = meshId * 4;
+          if (descBase + 3 >= meshDescs.length) continue;
+          const firstVertex = meshDescs[descBase];
+          const firstIndex = meshDescs[descBase + 2];
+          const indexCount = meshDescs[descBase + 3];
+          if (indexCount === 0) continue;
+          if (activePipeline !== 1) {
+            pass.setPipeline(customMeshPipeline);
+            pass.setBindGroup(0, customMeshBindGroup);
+            pass.setVertexBuffer(0, customVertexBuffer);
+            pass.setIndexBuffer(customIndexBuffer, "uint32");
+            activePipeline = 1;
+            activeKind = MESH_KIND_CUSTOM;
+          }
+          pass.drawIndexed(indexCount, 1, firstIndex, firstVertex, i);
+        } else if (meshKind === MESH_KIND_SPHERE) {
+          if (activePipeline !== 0) {
+            pass.setPipeline(meshPipeline);
+            pass.setBindGroup(0, meshBindGroup);
+            activePipeline = 0;
+            activeKind = -1;
+          }
           if (activeKind !== MESH_KIND_SPHERE) {
             pass.setVertexBuffer(0, sphereBuffer);
             activeKind = MESH_KIND_SPHERE;
           }
           pass.draw(sphereVertexCount, 1, 0, i);
         } else {
+          if (activePipeline !== 0) {
+            pass.setPipeline(meshPipeline);
+            pass.setBindGroup(0, meshBindGroup);
+            activePipeline = 0;
+            activeKind = -1;
+          }
           if (activeKind !== MESH_KIND_BOX) {
             pass.setVertexBuffer(0, boxBuffer);
             activeKind = MESH_KIND_BOX;
@@ -835,6 +1029,8 @@ export async function createWebGpu3DPresenter(canvas, { floorY = -0.55 } = {}) {
     destroyed = true;
     if (msaaColorTexture) msaaColorTexture.destroy();
     if (depthTexture) depthTexture.destroy();
+    if (customVertexBuffer) customVertexBuffer.destroy();
+    if (customIndexBuffer) customIndexBuffer.destroy();
     boxBuffer.destroy();
     sphereBuffer.destroy();
     uniformBuffer.destroy();
@@ -965,6 +1161,9 @@ export function createWebGl23DPresenter(canvas) {
 
   const boxMesh = createMeshVao(buildUnitBoxVertices());
   const sphereMesh = createMeshVao(buildUnitSphereVertices(20, 24));
+  const customVao = gl.createVertexArray();
+  const customVbo = gl.createBuffer();
+  const customEbo = gl.createBuffer();
 
   const uViewProj = gl.getUniformLocation(program, "u_view_proj");
   const uModel = gl.getUniformLocation(program, "u_model");
@@ -981,7 +1180,15 @@ export function createWebGl23DPresenter(canvas) {
 
   const render = (scene, dpr = 1) => {
     if (destroyed || !scene) return;
-    const { header, uniformF32, instanceF32, instanceU32 } = scene;
+    const {
+      header,
+      uniformF32,
+      instanceF32,
+      instanceU32,
+      meshDescs,
+      meshVerticesBytes,
+      meshIndicesBytes,
+    } = scene;
     const scale = dpr > 0 ? dpr : 1;
     const targetW = Math.max(1, Math.floor(header.viewportWidth * scale));
     const targetH = Math.max(1, Math.floor(header.viewportHeight * scale));
@@ -1018,6 +1225,17 @@ export function createWebGl23DPresenter(canvas) {
     gl.uniform1f(uExposure, exposure);
     gl.uniform1ui(uFlags, flags);
 
+    if (meshDescs && meshVerticesBytes && meshIndicesBytes) {
+      gl.bindVertexArray(customVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, customVbo);
+      gl.bufferData(gl.ARRAY_BUFFER, meshVerticesBytes, gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, customEbo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, meshIndicesBytes, gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.enableVertexAttribArray(1);
+      gl.bindVertexArray(null);
+    }
+
     let activeKind = -1;
     for (let i = 0; i < header.instanceCount; i++) {
       const base = i * 20;
@@ -1033,7 +1251,25 @@ export function createWebGl23DPresenter(canvas) {
       gl.uniformMatrix4fv(uModel, false, modelScratch);
       gl.uniform4f(uColor, r, g, b, a);
 
-      if (meshKind === MESH_KIND_SPHERE) {
+      if (meshKind === MESH_KIND_CUSTOM) {
+        if (!meshDescs || !meshVerticesBytes || !meshIndicesBytes) continue;
+        const meshId = instanceU32[base + 19];
+        const descBase = meshId * 4;
+        if (descBase + 3 >= meshDescs.length) continue;
+        const firstVertex = meshDescs[descBase];
+        const firstIndex = meshDescs[descBase + 2];
+        const indexCount = meshDescs[descBase + 3];
+        if (indexCount === 0) continue;
+        if (activeKind !== MESH_KIND_CUSTOM) {
+          gl.bindVertexArray(customVao);
+          gl.bindBuffer(gl.ARRAY_BUFFER, customVbo);
+          activeKind = MESH_KIND_CUSTOM;
+        }
+        const vertByteOffset = firstVertex * VERTEX_3D_BYTES;
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, VERTEX_3D_BYTES, vertByteOffset);
+        gl.vertexAttribPointer(1, 3, gl.FLOAT, false, VERTEX_3D_BYTES, vertByteOffset + 12);
+        gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, firstIndex * 4);
+      } else if (meshKind === MESH_KIND_SPHERE) {
         if (activeKind !== MESH_KIND_SPHERE) {
           gl.bindVertexArray(sphereMesh.vao);
           activeKind = MESH_KIND_SPHERE;
@@ -1057,6 +1293,9 @@ export function createWebGl23DPresenter(canvas) {
     gl.deleteBuffer(boxMesh.vbo);
     gl.deleteVertexArray(sphereMesh.vao);
     gl.deleteBuffer(sphereMesh.vbo);
+    gl.deleteVertexArray(customVao);
+    gl.deleteBuffer(customVbo);
+    gl.deleteBuffer(customEbo);
     gl.deleteProgram(program);
   };
 
@@ -1481,6 +1720,9 @@ export async function createWebGpu2DPresenter(canvas) {
       ensureInstanceCapacity(header.instanceCount);
       device.queue.writeBuffer(instanceBuffer, 0, instanceBytesView);
     }
+    if (meshDescs && meshVerticesBytes && meshIndicesBytes) {
+      ensureCustomMeshBuffers(meshVerticesBytes, meshIndicesBytes);
+    }
 
     const encoder = device.createCommandEncoder();
     const pass = encoder.beginRenderPass({
@@ -1596,7 +1838,15 @@ export function createCanvas2DPresenter(canvas) {
 
   const render = (scene, dpr = 1) => {
     if (destroyed || !scene) return;
-    const { header, uniformF32, instanceF32, instanceU32 } = scene;
+    const {
+      header,
+      uniformF32,
+      instanceF32,
+      instanceU32,
+      meshDescs,
+      meshVerticesBytes,
+      meshIndicesBytes,
+    } = scene;
     const scale = dpr > 0 ? dpr : 1;
     const targetW = Math.max(1, Math.floor(header.viewportWidth * scale));
     const targetH = Math.max(1, Math.floor(header.viewportHeight * scale));

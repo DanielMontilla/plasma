@@ -1,0 +1,188 @@
+namespace examples.model_3d_web
+
+/// Pure showcase state holding entity IDs for the rotating GLB crystal and OBJ prism.
+pub struct GameState {
+    pub glb_entity: plasma.entity.EntityId
+    pub obj_entity: plasma.entity.EntityId
+    pub orbit_sphere_entity: plasma.entity.EntityId
+    pub angle: f32
+}
+
+priv fn build_crystal_glb() -> Vec<u8> needs {} {
+    let obj_src: str = """
+v 0.0 1.25 0.0
+v 0.85 0.15 0.0
+v 0.0 0.15 0.85
+v -0.85 0.15 0.0
+v 0.0 0.15 -0.85
+v 0.0 -1.05 0.0
+vt 0.5 1.0
+vt 0.0 0.5
+vt 0.5 0.5
+vt 1.0 0.5
+vt 0.5 0.0
+f 1/1 3/3 2/2
+f 1/1 4/4 3/3
+f 1/1 5/2 4/4
+f 1/1 2/2 5/4
+f 6/5 2/2 3/3
+f 6/5 3/3 4/4
+f 6/5 4/4 5/2
+f 6/5 5/4 2/2
+"""
+    let mesh: plasma.render_3d.MeshData = try {
+        plasma.render_3d.parse_obj(obj_src)?
+    } catch {
+        _ => plasma.render_3d.MeshData.from_indexed(Vec.new(), Vec.new(), false),
+    }
+    plasma.render_3d.encode_glb_single_mesh(mesh, plasma.rhi.pack_rgba(56u8, 208u8, 240u8, 255u8))
+}
+
+priv fn build_pyramid_obj() -> str needs {} {
+    """
+v 0.0 1.05 0.0
+v -0.65 -0.45 0.65
+v 0.65 -0.45 0.65
+v 0.65 -0.45 -0.65
+v -0.65 -0.45 -0.65
+vt 0.5 1.0
+vt 0.0 0.0
+vt 1.0 0.0
+vt 1.0 1.0
+vt 0.0 1.0
+f 1/1 2/2 3/3
+f 1/1 3/2 4/3
+f 1/1 4/2 5/3
+f 1/1 5/2 2/3
+f 2/2 5/5 4/4 3/3
+"""
+}
+
+/// Initializes the GLB/OBJ custom-mesh showcase scene using `plasma.app.App`.
+pub fn init() -> (plasma.app.App, GameState) needs {} {
+    let cfg: plasma.app.AppConfig = plasma.app.AppConfig.default()
+        .with_title("Plasma 3D GLB Model")
+        .with_viewport(1280u32, 720u32)
+        .with_clear_rgba(plasma.rhi.pack_rgba(14u8, 18u8, 28u8, 255u8))
+        .with_floor_y(-1.35f32)
+    let app: plasma.app.App = plasma.app.App.new(move cfg)
+
+    let cam: plasma.app.Camera = plasma.app.Camera.perspective_3d(
+        plasma.math.Vec3.new(0.0f32, 1.55f32, 5.2f32),
+        plasma.math.Vec3.new(0.0f32, 0.0f32, 0.0f32),
+        45.0f32 * plasma.math.DEG_TO_RAD,
+        0.1f32,
+        100.0f32,
+    ).with_clear_rgba(plasma.rhi.pack_rgba(14u8, 18u8, 28u8, 255u8))
+    let _ = app.spawn_camera(cam)
+
+    // Pedestal box (built-in primitive).
+    if app.spawn_entity() is .Some(pedestal) {
+        app.transforms_3d.insert(
+            pedestal,
+            plasma.math.Transform3D.from_trs(
+                plasma.math.Vec3.new(0.0f32, -1.22f32, 0.0f32),
+                plasma.math.Vec3.zero(),
+                plasma.math.Vec3.new(4.8f32, 0.26f32, 2.6f32),
+            ),
+        )
+        app.meshes_3d.insert(
+            pedestal,
+            plasma.render_3d.Mesh3D.box(plasma.rhi.pack_rgba(48u8, 64u8, 92u8, 255u8)),
+        )
+    }
+
+    // Center hero: GLB crystal loaded via `parse_glb` and registered in `app.mesh_registry`.
+    let glb_entity: plasma.entity.EntityId = plasma.entity.EntityId.new(0u32, 0u32)
+    let glb_bytes: Vec<u8> = build_crystal_glb()
+    if (try plasma.render_3d.parse_glb(glb_bytes.view_of())).ok() is .Some(model) {
+        let parts: Vec<plasma.render_3d.RegisteredModelPart> = model.register_meshes(mut app.mesh_registry)
+        if !parts.is_empty() {
+            if app.spawn_entity() is .Some(ent) {
+                glb_entity = ent
+                app.transforms_3d.insert(
+                    ent,
+                    plasma.math.Transform3D.from_trs(
+                        plasma.math.Vec3.new(0.0f32, 0.12f32, 0.0f32),
+                        plasma.math.Vec3.new(0.12f32, 0.45f32, 0.0f32),
+                        plasma.math.Vec3.one(),
+                    ),
+                )
+                app.meshes_3d.insert(
+                    ent,
+                    plasma.render_3d.Mesh3D.custom(parts[0u64].mesh_id, parts[0u64].material),
+                )
+            }
+        }
+    }
+
+    // Left pedestal accent: OBJ pyramid loaded via `parse_obj`.
+    let obj_entity: plasma.entity.EntityId = plasma.entity.EntityId.new(0u32, 0u32)
+    if (try plasma.render_3d.parse_obj(build_pyramid_obj())).ok() is .Some(obj_mesh) {
+        let obj_id: plasma.render_3d.MeshId = app.mesh_registry.register(obj_mesh)
+        if app.spawn_entity() is .Some(ent) {
+            obj_entity = ent
+            app.transforms_3d.insert(
+                ent,
+                plasma.math.Transform3D.from_trs(
+                    plasma.math.Vec3.new(-1.65f32, -0.55f32, 0.1f32),
+                    plasma.math.Vec3.new(0.0f32, 0.55f32, 0.0f32),
+                    plasma.math.Vec3.one(),
+                ),
+            )
+            app.meshes_3d.insert(
+                ent,
+                plasma.render_3d.Mesh3D.custom_solid(obj_id, plasma.rhi.pack_rgba(244u8, 178u8, 62u8, 255u8)),
+            )
+        }
+    }
+
+    // Right pedestal accent: built-in sphere primitive.
+    let orbit_sphere_entity: plasma.entity.EntityId = plasma.entity.EntityId.new(0u32, 0u32)
+    if app.spawn_entity() is .Some(ent) {
+        orbit_sphere_entity = ent
+        app.transforms_3d.insert(
+            ent,
+            plasma.math.Transform3D.from_trs(
+                plasma.math.Vec3.new(1.65f32, -0.55f32, 0.1f32),
+                plasma.math.Vec3.zero(),
+                plasma.math.Vec3.new(0.95f32, 0.95f32, 0.95f32),
+            ),
+        )
+        app.meshes_3d.insert(
+            ent,
+            plasma.render_3d.Mesh3D.sphere(plasma.rhi.pack_rgba(232u8, 92u8, 118u8, 255u8)),
+        )
+    }
+
+    let state: GameState = GameState {
+        glb_entity,
+        obj_entity,
+        orbit_sphere_entity,
+        angle: 0.45f32,
+    }
+    (move app, state)
+}
+
+/// Rotates the GLB crystal and OBJ pyramid smoothly on each fixed simulation tick.
+pub fn update(mut app: plasma.app.App, mut state: GameState, dt: f32) needs {} {
+    state.angle += dt * 0.75f32
+    let (s, _c): (f32, f32) = std.f32.sin_cos(state.angle * 1.4f32)
+    app.transforms_3d.insert(
+        state.glb_entity,
+        plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(0.0f32, 0.12f32 + s * 0.08f32, 0.0f32),
+            plasma.math.Vec3.new(0.12f32, state.angle, 0.0f32),
+            plasma.math.Vec3.one(),
+        ),
+    )
+    app.transforms_3d.insert(
+        state.obj_entity,
+        plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(-1.65f32, -0.55f32, 0.1f32),
+            plasma.math.Vec3.new(0.0f32, -state.angle * 0.6f32, 0.0f32),
+            plasma.math.Vec3.one(),
+        ),
+    )
+    app.mark_dirty()
+}
