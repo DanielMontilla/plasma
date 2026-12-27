@@ -60,7 +60,7 @@ test "DrawList3D header magic, version, offsets, alignment, revision, and defaul
             rgba: plasma.rhi.pack_rgba(255u8, 128u8, 64u8, 255u8),
             mesh_kind: plasma.rhi.drawlist.MESH_KIND_BOX,
             material_flags: 0u32,
-            pad0: 0u32,
+            mesh_id: 0u32,
         },
     )
     list.finish_frame()

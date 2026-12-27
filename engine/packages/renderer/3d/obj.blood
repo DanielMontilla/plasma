@@ -1,0 +1,209 @@
+namespace plasma.render_3d
+
+// --- Pure Wavefront OBJ Parser (`needs {}`) ---
+
+@derive(Copy, Eq, Hash)
+priv struct ObjVertKey {
+    pos_idx: u32
+    uv_idx: u32
+    norm_idx: u32
+}
+
+priv fn parse_obj_f32(tok: str) -> f32 needs {} fails { ModelError } {
+    let val: f64 = try {
+        std.num.parse_f64(tok)?
+    } catch {
+        std.Malformed { .. } => fail .InvalidObj,
+    }
+    val.to_f32()
+}
+
+priv fn resolve_obj_index(raw: i64, count: u64) -> u32 needs {} fails { ModelError } {
+    if raw == 0 || count == 0u64 {
+        fail .OutOfBounds
+    }
+    if raw > 0 {
+        let idx: u64 = (raw - 1).to_u64()
+        if idx >= count {
+            fail .OutOfBounds
+        }
+        idx.to_u32()
+    } else {
+        let neg: u64 = (-raw).to_u64()
+        if neg > count {
+            fail .OutOfBounds
+        }
+        (count - neg).to_u32()
+    }
+}
+
+priv fn parse_obj_i64(tok: str) -> i64 needs {} fails { ModelError } {
+    try {
+        std.num.parse_i64(tok)?
+    } catch {
+        std.Malformed { .. } => fail .InvalidObj,
+        std.Overflow { .. } => fail .OutOfBounds,
+    }
+}
+
+priv fn split_ws_tokens(line: str) -> Vec<str> needs {} {
+    let out: Vec<str> = Vec.new()
+    let n: u64 = line.len()
+    let i: u64 = 0u64
+    while i < n {
+        while i < n && (line.byte(i) == 32u8 || line.byte(i) == 9u8 || line.byte(i) == 13u8) {
+            i += 1u64
+        }
+        if i >= n {
+            break
+        }
+        let start: u64 = i
+        while i < n && line.byte(i) != 32u8 && line.byte(i) != 9u8 && line.byte(i) != 13u8 {
+            i += 1u64
+        }
+        out.push(line[start..i].clone())
+    }
+    out
+}
+
+priv fn parse_face_corner(
+    tok: str,
+    pos_count: u64,
+    uv_count: u64,
+    norm_count: u64,
+) -> ObjVertKey needs {} fails { ModelError } {
+    let parts: Vec<str> = tok.split("/")
+    if parts.len() == 0u64 || parts.len() > 3u64 || parts[0u64].is_empty() {
+        fail .InvalidObj
+    }
+    let pos_idx: u32 = resolve_obj_index(parse_obj_i64(parts[0u64])?, pos_count)?
+    let uv_idx: u32 = std.u32.MAX
+    let norm_idx: u32 = std.u32.MAX
+
+    if parts.len() >= 2u64 && !parts[1u64].is_empty() {
+        uv_idx = resolve_obj_index(parse_obj_i64(parts[1u64])?, uv_count)?
+    }
+    if parts.len() == 3u64 && !parts[2u64].is_empty() {
+        norm_idx = resolve_obj_index(parse_obj_i64(parts[2u64])?, norm_count)?
+    }
+    ObjVertKey { pos_idx, uv_idx, norm_idx }
+}
+
+/// Parses a Wavefront `.obj` string into an indexed `MeshData` with normals, tangents, and local bounds.
+pub fn parse_obj(source: str) -> MeshData needs {} fails { ModelError } {
+    let positions: Vec<plasma.math.Vec3> = Vec.new()
+    let uvs: Vec<(f32, f32)> = Vec.new()
+    let normals: Vec<plasma.math.Vec3> = Vec.new()
+
+    let vertices: Vec<plasma.rhi.drawlist.Vertex3D> = Vec.new()
+    let indices: Vec<u32> = Vec.new()
+    let dedup: Map<ObjVertKey, u32> = Map.new()
+    let any_missing_normal: bool = false
+
+    let lines: Vec<str> = source.lines()
+    for li in 0..lines.len() {
+        let raw_line: str = lines[li].trim()
+        if raw_line.is_empty() || raw_line.starts_with("#") {
+            continue
+        }
+        let tokens: Vec<str> = split_ws_tokens(raw_line)
+        if tokens.is_empty() {
+            continue
+        }
+        let head: str = tokens[0u64]
+        if head == "v" {
+            if tokens.len() < 4u64 {
+                fail .InvalidObj
+            }
+            let x: f32 = parse_obj_f32(tokens[1u64])?
+            let y: f32 = parse_obj_f32(tokens[2u64])?
+            let z: f32 = parse_obj_f32(tokens[3u64])?
+            positions.push(plasma.math.Vec3.new(x, y, z))
+        } else if head == "vt" {
+            if tokens.len() < 3u64 {
+                fail .InvalidObj
+            }
+            let u: f32 = parse_obj_f32(tokens[1u64])?
+            let v: f32 = parse_obj_f32(tokens[2u64])?
+            uvs.push((u, v))
+        } else if head == "vn" {
+            if tokens.len() < 4u64 {
+                fail .InvalidObj
+            }
+            let nx: f32 = parse_obj_f32(tokens[1u64])?
+            let ny: f32 = parse_obj_f32(tokens[2u64])?
+            let nz: f32 = parse_obj_f32(tokens[3u64])?
+            normals.push(plasma.math.Vec3.normalize(plasma.math.Vec3.new(nx, ny, nz)))
+        } else if head == "f" {
+            if tokens.len() < 4u64 {
+                fail .InvalidObj
+            }
+            let corner_count: u64 = tokens.len() - 1u64
+            let face_indices: Vec<u32> = Vec.with_capacity(corner_count)
+            for ci in 0..corner_count {
+                let key: ObjVertKey = parse_face_corner(
+                    tokens[ci + 1u64],
+                    positions.len(),
+                    uvs.len(),
+                    normals.len(),
+                )?
+                if key.norm_idx == std.u32.MAX {
+                    any_missing_normal = true
+                }
+                let v_idx: u32 = match dedup.lookup(key) {
+                    .Some(existing) => existing,
+                    .None => {
+                        let p: plasma.math.Vec3 = positions[key.pos_idx.to_u64()]
+                        let (uv_x, uv_y): (f32, f32) = if key.uv_idx != std.u32.MAX {
+                            uvs[key.uv_idx.to_u64()]
+                        } else {
+                            (0.0f32, 0.0f32)
+                        }
+                        let n: plasma.math.Vec3 = if key.norm_idx != std.u32.MAX {
+                            normals[key.norm_idx.to_u64()]
+                        } else {
+                            plasma.math.Vec3.unit_y()
+                        }
+                        let next_id: u32 = vertices.len().to_u32()
+                        vertices.push(vertex_3d(p, n, uv_x, uv_y))
+                        dedup.insert(key, next_id)
+                        next_id
+                    },
+                }
+                face_indices.push(v_idx)
+            }
+            // Fan triangulate convex polygons (triangles, quads, n-gons).
+            for ti in 1u64..(corner_count - 1u64) {
+                indices.push(face_indices[0u64])
+                indices.push(face_indices[ti])
+                indices.push(face_indices[ti + 1u64])
+            }
+        }
+    }
+
+    if vertices.is_empty() || indices.is_empty() {
+        fail .InvalidObj
+    }
+    if any_missing_normal {
+        generate_normals(mut vertices, indices.view_of())
+    }
+    MeshData.from_indexed(move vertices, move indices, true)
+}
+
+/// Parses a Wavefront `.obj` string into a single-part `Model3D` with white default material.
+pub fn parse_obj_model(source: str) -> Model3D needs {} fails { ModelError } {
+    let mesh: MeshData = parse_obj(source)?
+    let bounds: plasma.math.Aabb3D = mesh.bounds
+    let parts: Vec<ModelPart> = Vec.with_capacity(1u64)
+    parts.push(
+        ModelPart {
+            mesh: move mesh,
+            material: Material3D.solid(plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8)),
+            transform: plasma.math.Mat4.identity(),
+        },
+    )
+    Model3D {
+        parts: move parts,
+        bounds,
+    }
+}

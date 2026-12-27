@@ -135,7 +135,38 @@ priv fn sync_draw_list_3d(mut host: WasmAppHost) needs { WasmAlloc, std.Unsafe }
         row_u32.write_at(16u64, instances[i].rgba)
         row_u32.write_at(17u64, instances[i].mesh_kind)
         row_u32.write_at(18u64, instances[i].material_flags)
-        row_u32.write_at(19u64, instances[i].pad0)
+        row_u32.write_at(19u64, instances[i].mesh_id)
+    }
+
+    let sections: [plasma.rhi.drawlist.DrawListSectionDesc] = host.app.draw_list_3d.sections_view()
+    if header.section_count > 0u32 && header.section_table_offset_bytes > 0u32 {
+        let sec_ptr: std.ffi.MutPtr<plasma.rhi.drawlist.DrawListSectionDesc> = std.ffi.MutPtr.from_raw<plasma.rhi.drawlist.DrawListSectionDesc>(
+            base_addr + header.section_table_offset_bytes.to_u64(),
+        )
+        for s in 0..sections.len() {
+            sec_ptr.write_at(s, sections[s])
+            let sec: plasma.rhi.drawlist.DrawListSectionDesc = sections[s]
+            let sec_addr: u64 = base_addr + sec.offset_bytes.to_u64()
+            if sec.kind == plasma.rhi.drawlist.SECTION_KIND_MESH_DESCS_3D {
+                let descs: [plasma.rhi.drawlist.MeshDesc3D] = host.app.mesh_registry.descs_view()
+                let dst: std.ffi.MutPtr<plasma.rhi.drawlist.MeshDesc3D> = std.ffi.MutPtr.from_raw<plasma.rhi.drawlist.MeshDesc3D>(sec_addr)
+                for di in 0..descs.len() {
+                    dst.write_at(di, descs[di])
+                }
+            } else if sec.kind == plasma.rhi.drawlist.SECTION_KIND_VERTICES_3D {
+                let verts: [plasma.rhi.drawlist.Vertex3D] = host.app.mesh_registry.vertices_view()
+                let dst: std.ffi.MutPtr<plasma.rhi.drawlist.Vertex3D> = std.ffi.MutPtr.from_raw<plasma.rhi.drawlist.Vertex3D>(sec_addr)
+                for vi in 0..verts.len() {
+                    dst.write_at(vi, verts[vi])
+                }
+            } else if sec.kind == plasma.rhi.drawlist.SECTION_KIND_INDICES_3D {
+                let idxs: [u32] = host.app.mesh_registry.indices_view()
+                let dst: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(sec_addr)
+                for ii in 0..idxs.len() {
+                    dst.write_at(ii, idxs[ii])
+                }
+            }
+        }
     }
 }
 

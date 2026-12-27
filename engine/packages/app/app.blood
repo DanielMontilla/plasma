@@ -366,6 +366,7 @@ pub struct App {
     pub sprites: plasma.storage.SparseSet<plasma.render_2d.Sprite>
     pub transforms_3d: plasma.storage.SparseSet<plasma.math.Transform3D>
     pub meshes_3d: plasma.storage.SparseSet<plasma.render_3d.Mesh3D>
+    pub mesh_registry: plasma.render_3d.MeshRegistry
     pub cameras: plasma.storage.SparseSet<Camera>
     pub keyboard: plasma.input.KeyboardState
     pub mouse: plasma.input.MouseState
@@ -398,6 +399,7 @@ pub fn App.new(move config: AppConfig) -> App needs {} {
         sprites: plasma.storage.SparseSet.new(),
         transforms_3d: plasma.storage.SparseSet.new(),
         meshes_3d: plasma.storage.SparseSet.new(),
+        mesh_registry: plasma.render_3d.MeshRegistry.new(),
         cameras: plasma.storage.SparseSet.new(),
         keyboard: plasma.input.KeyboardState.new(true),
         mouse: plasma.input.MouseState.new(),
@@ -646,9 +648,10 @@ pub fn App.render_frame(
             let .Some(cam_3d) = cam.to_camera_3d(vw, vh) else {
                 fail .NoActiveCamera
             }
-            plasma.render_3d.sys_build_draw_list_3d_with_settings(
+            plasma.render_3d.sys_build_draw_list_3d_with_registry(
                 app.transforms_3d,
                 app.meshes_3d,
+                app.mesh_registry,
                 cam_3d,
                 app.config.light_dir,
                 app.sim_time_sec,
@@ -670,6 +673,7 @@ pub fn App.reset_world(mut app: App) needs {} {
     app.sprites.clear()
     app.transforms_3d.clear()
     app.meshes_3d.clear()
+    app.mesh_registry.clear()
     app.cameras.clear()
     app.sim_time_sec = 0.0f32
     app.dirty = true
