@@ -266,3 +266,233 @@ test "Mesh3D.visible hides and shows entities without modifying Transform3D.scal
     assert transforms.get(e_a)?.scale == non_zero_scale
     assert transforms.get(e_b)?.scale == non_zero_scale
 }
+
+test "sys_collect_meshes frustum culls boxes and spheres across all 6 planes and resets culled_count" {
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform3D> = plasma.storage.SparseSet.new()
+    let meshes: plasma.storage.SparseSet<Mesh3D> = plasma.storage.SparseSet.new()
+
+    // Camera at origin looking down -Z: fov_y = 90 deg, aspect = 1.0, near = 1.0, far = 20.0.
+    let cam: Camera3D = Camera3D {
+        position: plasma.math.Vec3.zero(),
+        target: plasma.math.Vec3.new(0.0f32, 0.0f32, -1.0f32),
+        up: plasma.math.Vec3.unit_y(),
+        fov_y_rad: std.f32.HALF_PI,
+        near: 1.0f32,
+        far: 20.0f32,
+        viewport_width: 800u32,
+        viewport_height: 800u32,
+        clear_rgba: plasma.rhi.pack_rgba(0u8, 0u8, 0u8, 255u8),
+    }
+    assert cam.frustum().valid
+
+    let rgba: u32 = plasma.rhi.pack_rgba(200u8, 100u8, 50u8, 255u8)
+
+    // Visible meshes (4 total):
+    // 1. In-view box
+    let e_in_box: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e_in_box, plasma.math.Transform3D.from_xyz(0.0f32, 0.0f32, -5.0f32))
+    meshes.insert(e_in_box, Mesh3D.box(rgba))
+
+    // 2. Straddling boundary sphere (at x = 5.5, z = -5, scale 2.0 => radius 1.0 straddles x = 5.0)
+    let e_straddle_sphere: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(
+        e_straddle_sphere,
+        plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(5.5f32, 0.0f32, -5.0f32),
+            plasma.math.Vec3.zero(),
+            plasma.math.Vec3.new(2.0f32, 0.5f32, 0.5f32),
+        ),
+    )
+    meshes.insert(e_straddle_sphere, Mesh3D.sphere(rgba))
+
+    // 3. Rotated long box reaching into right frustum plane
+    let e_rot_box: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(
+        e_rot_box,
+        plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(6.2f32, 0.0f32, -5.0f32),
+            plasma.math.Vec3.new(0.0f32, 0.785398f32, 0.0f32),
+            plasma.math.Vec3.new(4.0f32, 1.0f32, 1.0f32),
+        ),
+    )
+    meshes.insert(e_rot_box, Mesh3D.box(rgba))
+
+    // 4. Scaled sphere straddling far plane (z = -20.5, scale 2.0 => radius 1.0)
+    let e_far_straddle: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(
+        e_far_straddle,
+        plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(0.0f32, 0.0f32, -20.5f32),
+            plasma.math.Vec3.zero(),
+            plasma.math.Vec3.new(2.0f32, 2.0f32, 2.0f32),
+        ),
+    )
+    meshes.insert(e_far_straddle, Mesh3D.sphere(rgba))
+
+    // Culled meshes (6 total, one outside each frustum plane):
+    let culled_positions: [plasma.math.Vec3; 6] = [
+        plasma.math.Vec3.new(-8.0f32, 0.0f32, -5.0f32),  // outside Left
+        plasma.math.Vec3.new(8.0f32, 0.0f32, -5.0f32),   // outside Right
+        plasma.math.Vec3.new(0.0f32, -8.0f32, -5.0f32),  // outside Bottom
+        plasma.math.Vec3.new(0.0f32, 8.0f32, -5.0f32),   // outside Top
+        plasma.math.Vec3.new(0.0f32, 0.0f32, 3.0f32),    // behind camera (Near)
+        plasma.math.Vec3.new(0.0f32, 0.0f32, -25.0f32),  // beyond Far
+    ]
+    for i in 0..6u64 {
+        let e: plasma.entity.EntityId = alloc.spawn()?
+        transforms.insert(e, plasma.math.Transform3D.new(culled_positions[i]))
+        if i % 2u64 == 0u64 {
+            meshes.insert(e, Mesh3D.box(rgba))
+        } else {
+            meshes.insert(e, Mesh3D.sphere(rgba))
+        }
+    }
+
+    // Hidden and zero-scale entities outside frustum must NOT be counted as frustum-culled.
+    let e_hidden: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e_hidden, plasma.math.Transform3D.from_xyz(0.0f32, 0.0f32, 10.0f32))
+    meshes.insert(e_hidden, Mesh3D.hidden(.Box, Material3D.solid(rgba)))
+
+    let e_zero: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(
+        e_zero,
+        plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(0.0f32, 0.0f32, 10.0f32),
+            plasma.math.Vec3.zero(),
+            plasma.math.Vec3.zero(),
+        ),
+    )
+    meshes.insert(e_zero, Mesh3D.sphere(rgba))
+
+    let list: DrawList3D = DrawList3D.new()
+    assert !list.frustum().valid
+    sys_build_draw_list_3d(transforms, meshes, cam, plasma.math.Vec3.unit_y(), 0.0f32, mut list)
+    assert list.frustum().valid
+    assert list.header().instance_count == 4u32
+    assert list.header().culled_count == 6u32
+
+    // Next frame with empty columns resets culled_count to 0.
+    let empty_t: plasma.storage.SparseSet<plasma.math.Transform3D> = plasma.storage.SparseSet.new()
+    let empty_m: plasma.storage.SparseSet<Mesh3D> = plasma.storage.SparseSet.new()
+    sys_build_draw_list_3d(empty_t, empty_m, cam, plasma.math.Vec3.unit_y(), 1.0f32, mut list)
+    assert list.header().instance_count == 0u32
+    assert list.header().culled_count == 0u32
+}
+
+test "CameraController Orbit supports drag, keyboard, auto-orbit, and clamped scroll zoom" {
+    let cam: Camera3D = Camera3D.new(1280u32, 720u32)
+    cam.position = plasma.math.Vec3.new(0.0f32, 0.0f32, 10.0f32)
+    cam.target = plasma.math.Vec3.zero()
+
+    let ctrl: CameraController = .Orbit {
+        orbit_speed: 0.01f32,
+        zoom_speed: 2.0f32,
+        min_distance: 4.0f32,
+        max_distance: 12.0f32,
+        auto_orbit_rad_per_sec: 0.0f32,
+        require_drag_button: .Some(.Left),
+    }
+
+    let kb: plasma.input.KeyboardState = plasma.input.KeyboardState.new(true)
+    let mouse: plasma.input.MouseState = plasma.input.MouseState.new()
+
+    // Mouse move without holding Left button does not orbit.
+    mouse.ingest(plasma.input.MouseEvent { kind: .Move, x: 10, y: 10, mods: plasma.input.Modifiers.none() })
+    mouse.ingest(plasma.input.MouseEvent { kind: .Move, x: 30, y: 10, mods: plasma.input.Modifiers.none() })
+    ctrl.step(mut cam, kb, mouse, 0.016f32)
+    assert approx_eq(cam.position.x, 0.0f32, 1.0e-4f32)
+    assert approx_eq(cam.position.z, 10.0f32, 1.0e-4f32)
+
+    // Hold Left button and drag right -> camera orbits around origin while keeping distance = 10.
+    mouse.clear_edges()
+    mouse.ingest(plasma.input.MouseEvent { kind: .Press(.Left), x: 30, y: 10, mods: plasma.input.Modifiers.none() })
+    mouse.ingest(plasma.input.MouseEvent { kind: .Move, x: 80, y: 20, mods: plasma.input.Modifiers.none() })
+    ctrl.step(mut cam, kb, mouse, 0.016f32)
+    let dist_after_drag: f32 = plasma.math.Vec3.length(plasma.math.Vec3.sub(cam.position, cam.target))
+    assert approx_eq(dist_after_drag, 10.0f32, 1.0e-3f32)
+    assert std.f32.abs(cam.position.x) > 0.5f32
+    assert cam.target == plasma.math.Vec3.zero()
+
+    // Scroll up many times -> clamps at min_distance = 4.0.
+    mouse.clear_edges()
+    mouse.ingest(plasma.input.MouseEvent { kind: .Release(.Left), x: 80, y: 20, mods: plasma.input.Modifiers.none() })
+    for _ in 0..10u64 {
+        mouse.ingest(plasma.input.MouseEvent { kind: .ScrollUp, x: 80, y: 20, mods: plasma.input.Modifiers.none() })
+    }
+    ctrl.step(mut cam, kb, mouse, 0.016f32)
+    let dist_min: f32 = plasma.math.Vec3.length(plasma.math.Vec3.sub(cam.position, cam.target))
+    assert approx_eq(dist_min, 4.0f32, 1.0e-3f32)
+
+    // Scroll down many times -> clamps at max_distance = 12.0.
+    mouse.clear_edges()
+    for _ in 0..10u64 {
+        mouse.ingest(plasma.input.MouseEvent { kind: .ScrollDown, x: 80, y: 20, mods: plasma.input.Modifiers.none() })
+    }
+    ctrl.step(mut cam, kb, mouse, 0.016f32)
+    let dist_max: f32 = plasma.math.Vec3.length(plasma.math.Vec3.sub(cam.position, cam.target))
+    assert approx_eq(dist_max, 12.0f32, 1.0e-3f32)
+
+    // Keyboard ArrowLeft orbits yaw around target.
+    mouse.clear_edges()
+    let before_kb: plasma.math.Vec3 = cam.position
+    kb.ingest(plasma.input.KeyboardEvent { key: .ArrowLeft, phase: .Press, mods: plasma.input.Modifiers.none() })
+    ctrl.step(mut cam, kb, mouse, 0.05f32)
+    assert cam.position != before_kb
+    assert approx_eq(plasma.math.Vec3.length(cam.position), 12.0f32, 1.0e-3f32)
+}
+
+test "CameraController Free and FirstPerson movement, pitch clamping, and ECS system" {
+    // Free camera moves in 3D (including vertical component when pitched up).
+    let free_cam: Camera3D = Camera3D.new(1280u32, 720u32)
+    free_cam.position = plasma.math.Vec3.zero()
+    free_cam.target = plasma.math.Vec3.new(0.0f32, 1.0f32, -1.0f32)
+
+    let kb: plasma.input.KeyboardState = plasma.input.KeyboardState.new(true)
+    let mouse: plasma.input.MouseState = plasma.input.MouseState.new()
+    kb.ingest(plasma.input.KeyboardEvent { key: .Char(std.text.Char('w')), phase: .Press, mods: plasma.input.Modifiers.none() })
+    kb.ingest(plasma.input.KeyboardEvent { key: .Space, phase: .Press, mods: plasma.input.Modifiers.none() })
+
+    CameraController.free().step(mut free_cam, kb, mouse, 0.1f32)
+    assert free_cam.position.z < -0.5f32
+    assert free_cam.position.y > 0.5f32
+
+    // FirstPerson camera stays in horizontal XZ world plane even when looking upward, and clamps pitch.
+    let fp_cam: Camera3D = Camera3D.new(1280u32, 720u32)
+    fp_cam.position = plasma.math.Vec3.new(0.0f32, 2.0f32, 0.0f32)
+    fp_cam.target = plasma.math.Vec3.new(0.0f32, 3.0f32, -1.0f32)
+
+    let fp_kb: plasma.input.KeyboardState = plasma.input.KeyboardState.new(true)
+    let fp_mouse: plasma.input.MouseState = plasma.input.MouseState.new()
+    fp_kb.ingest(plasma.input.KeyboardEvent { key: .Char(std.text.Char('w')), phase: .Press, mods: plasma.input.Modifiers.none() })
+    fp_mouse.ingest(plasma.input.MouseEvent { kind: .Move, x: 0, y: 0, mods: plasma.input.Modifiers.none() })
+    fp_mouse.ingest(plasma.input.MouseEvent { kind: .Move, x: 0, y: -10000, mods: plasma.input.Modifiers.none() })
+
+    CameraController.first_person().step(mut fp_cam, fp_kb, fp_mouse, 0.1f32)
+    // Y stays fixed at 2.0 (world-plane movement).
+    assert approx_eq(fp_cam.position.y, 2.0f32, 1.0e-4f32)
+    assert fp_cam.position.z < -0.5f32
+    // Pitch is clamped below 90 degrees so forward dot up stays < 1.0.
+    let fwd_dot_up: f32 = plasma.math.Vec3.dot(fp_cam.forward(), fp_cam.up_dir())
+    assert fwd_dot_up > 0.99f32 && fwd_dot_up < 0.9999f32
+
+    // ECS system sys_update_camera_controllers updates matching camera entities.
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let cameras: plasma.storage.SparseSet<Camera3D> = plasma.storage.SparseSet.new()
+    let controllers: plasma.storage.SparseSet<CameraController> = plasma.storage.SparseSet.new()
+
+    let e_cam: plasma.entity.EntityId = alloc.spawn()?
+    cameras.insert(e_cam, Camera3D.new(800u32, 600u32))
+    controllers.insert(e_cam, CameraController.first_person())
+
+    let e_static: plasma.entity.EntityId = alloc.spawn()?
+    cameras.insert(e_static, Camera3D.new(800u32, 600u32))
+
+    let sys_mouse: plasma.input.MouseState = plasma.input.MouseState.new()
+    sys_update_camera_controllers(mut cameras, controllers, fp_kb, sys_mouse, 0.1f32)
+
+    let moved_cam: view Camera3D = cameras.get(e_cam)?
+    let static_cam: view Camera3D = cameras.get(e_static)?
+    assert moved_cam.position.z < static_cam.position.z
+    assert static_cam.position == Camera3D.new(800u32, 600u32).position
+}

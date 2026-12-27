@@ -6,6 +6,7 @@ Package {
         Dep { name: "plasma.entity" }
         Dep { name: "plasma.storage" }
         Dep { name: "plasma.math" }
+        Dep { name: "plasma.input" }
         Dep { name: "plasma.rhi" }
         Dep { name: "plasma.rhi.drawlist" }
     ]
