@@ -106,7 +106,6 @@ export const discoverGameProject = (
       workspaceRoot,
       packageName,
       slug,
-      wasmFilename: `${slug}.wasm`,
-      webDir: path.join(dir, "web"),
+      wasmFilename: "app.wasm",
     } satisfies GameProject
   })

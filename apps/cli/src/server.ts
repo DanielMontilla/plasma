@@ -170,23 +170,6 @@ export const watchGameProject = (params: {
   )
   watchers.push(rootWatcher)
 
-  if (
-    fs.existsSync(params.project.webDir) &&
-    fs.statSync(params.project.webDir).isDirectory()
-  ) {
-    const webWatcher = fs.watch(
-      params.project.webDir,
-      { recursive: true },
-      (_eventType, filename) => {
-        if (typeof filename !== "string" || filename.length === 0) {
-          return
-        }
-        schedule(path.join("web", filename))
-      },
-    )
-    watchers.push(webWatcher)
-  }
-
   return {
     close: () => {
       if (timer !== undefined) {
