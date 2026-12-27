@@ -20,5 +20,3 @@ Plasma builds on ideas and tooling from several projects.
 Plasma is licensed under the PolyForm Noncommercial License 1.0.0 (`PolyForm-Noncommercial-1.0.0`). See [LICENSE](LICENSE) for the full terms.
 
 Commercial use requires a separate written license. See [COMMERCIAL.md](COMMERCIAL.md) for details.
-
-Third-party notices for code ported from Fletch appear in [NOTICE](NOTICE).
