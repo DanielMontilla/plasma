@@ -1,0 +1,519 @@
+namespace plasma.rhi.software
+
+// --- Procedural Unit Meshes (`MESH_KIND_BOX`, `MESH_KIND_SPHERE`) ---
+
+@derive(Copy)
+priv struct UnitVertex {
+    pos: plasma.math.Vec3
+    normal: plasma.math.Vec3
+}
+
+priv struct UnitTriangle {
+    v0: UnitVertex
+    v1: UnitVertex
+    v2: UnitVertex
+}
+
+priv fn push_box_face(
+    mut tris: Vec<UnitTriangle>,
+    n: plasma.math.Vec3,
+    a: plasma.math.Vec3,
+    b: plasma.math.Vec3,
+    c: plasma.math.Vec3,
+    d: plasma.math.Vec3,
+) needs {} {
+    let va: UnitVertex = UnitVertex { pos: a, normal: n }
+    let vb: UnitVertex = UnitVertex { pos: b, normal: n }
+    let vc: UnitVertex = UnitVertex { pos: c, normal: n }
+    let vd: UnitVertex = UnitVertex { pos: d, normal: n }
+    tris.push(UnitTriangle { v0: va, v1: vb, v2: vc })
+    tris.push(UnitTriangle { v0: va, v1: vc, v2: vd })
+}
+
+/// Generates a unit cube `[-0.5, 0.5]^3` (12 triangles) with flat outward normals and CCW winding.
+priv fn build_unit_box_triangles() -> Vec<UnitTriangle> needs {} {
+    let h: f32 = 0.5f32
+    let tris: Vec<UnitTriangle> = Vec.with_capacity(12u64)
+    // +Z
+    push_box_face(
+        mut tris,
+        plasma.math.Vec3.new(0.0f32, 0.0f32, 1.0f32),
+        plasma.math.Vec3.new(-h, -h, h),
+        plasma.math.Vec3.new(h, -h, h),
+        plasma.math.Vec3.new(h, h, h),
+        plasma.math.Vec3.new(-h, h, h),
+    )
+    // -Z
+    push_box_face(
+        mut tris,
+        plasma.math.Vec3.new(0.0f32, 0.0f32, -1.0f32),
+        plasma.math.Vec3.new(h, -h, -h),
+        plasma.math.Vec3.new(-h, -h, -h),
+        plasma.math.Vec3.new(-h, h, -h),
+        plasma.math.Vec3.new(h, h, -h),
+    )
+    // +X
+    push_box_face(
+        mut tris,
+        plasma.math.Vec3.new(1.0f32, 0.0f32, 0.0f32),
+        plasma.math.Vec3.new(h, -h, h),
+        plasma.math.Vec3.new(h, -h, -h),
+        plasma.math.Vec3.new(h, h, -h),
+        plasma.math.Vec3.new(h, h, h),
+    )
+    // -X
+    push_box_face(
+        mut tris,
+        plasma.math.Vec3.new(-1.0f32, 0.0f32, 0.0f32),
+        plasma.math.Vec3.new(-h, -h, -h),
+        plasma.math.Vec3.new(-h, -h, h),
+        plasma.math.Vec3.new(-h, h, h),
+        plasma.math.Vec3.new(-h, h, -h),
+    )
+    // +Y
+    push_box_face(
+        mut tris,
+        plasma.math.Vec3.new(0.0f32, 1.0f32, 0.0f32),
+        plasma.math.Vec3.new(-h, h, h),
+        plasma.math.Vec3.new(h, h, h),
+        plasma.math.Vec3.new(h, h, -h),
+        plasma.math.Vec3.new(-h, h, -h),
+    )
+    // -Y
+    push_box_face(
+        mut tris,
+        plasma.math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+        plasma.math.Vec3.new(-h, -h, -h),
+        plasma.math.Vec3.new(h, -h, -h),
+        plasma.math.Vec3.new(h, -h, h),
+        plasma.math.Vec3.new(-h, -h, h),
+    )
+    tris
+}
+
+priv fn sphere_vertex(phi: f32, theta: f32) -> UnitVertex needs {} {
+    let (sin_phi, cos_phi): (f32, f32) = std.f32.sin_cos(phi)
+    let (sin_theta, cos_theta): (f32, f32) = std.f32.sin_cos(theta)
+    let nx: f32 = sin_phi * cos_theta
+    let ny: f32 = cos_phi
+    let nz: f32 = sin_phi * sin_theta
+    let n: plasma.math.Vec3 = plasma.math.Vec3.new(nx, ny, nz)
+    UnitVertex {
+        pos: plasma.math.Vec3.scale(n, 0.5f32),
+        normal: n,
+    }
+}
+
+/// Generates a unit sphere of radius `0.5` with smooth outward normals and CCW winding.
+priv fn build_unit_sphere_triangles(stacks: u32, slices: u32) -> Vec<UnitTriangle> needs {} {
+    let tris: Vec<UnitTriangle> = Vec.with_capacity(stacks.to_u64() * slices.to_u64() * 2u64)
+    let f_stacks: f32 = stacks.to_f32()
+    let f_slices: f32 = slices.to_f32()
+    for st in 0..stacks {
+        let phi0: f32 = (st.to_f32() / f_stacks) * plasma.math.PI
+        let phi1: f32 = ((st + 1u32).to_f32() / f_stacks) * plasma.math.PI
+        for sl in 0..slices {
+            let theta0: f32 = (sl.to_f32() / f_slices) * plasma.math.TAU
+            let theta1: f32 = ((sl + 1u32).to_f32() / f_slices) * plasma.math.TAU
+            let p00: UnitVertex = sphere_vertex(phi0, theta0)
+            let p10: UnitVertex = sphere_vertex(phi1, theta0)
+            let p01: UnitVertex = sphere_vertex(phi0, theta1)
+            let p11: UnitVertex = sphere_vertex(phi1, theta1)
+            // CCW outward winding for right-handed coordinates.
+            tris.push(UnitTriangle { v0: p00, v1: p01, v2: p10 })
+            tris.push(UnitTriangle { v0: p01, v1: p11, v2: p10 })
+        }
+    }
+    tris
+}
+
+// --- Clip-Space & Screen-Space 3D Triangle Structures ---
+
+@derive(Copy)
+priv struct ClipVert3D {
+    cx: f32
+    cy: f32
+    cz: f32
+    cw: f32
+    world_pos: plasma.math.Vec3
+    world_normal: plasma.math.Vec3
+}
+
+@derive(Copy)
+priv struct ScreenVert3D {
+    sx: f32
+    sy: f32
+    sz: f32
+    inv_w: f32
+    world_pos: plasma.math.Vec3
+    world_normal: plasma.math.Vec3
+}
+
+priv fn empty_clip_vert() -> ClipVert3D needs {} {
+    ClipVert3D {
+        cx: 0.0f32,
+        cy: 0.0f32,
+        cz: 0.0f32,
+        cw: 1.0f32,
+        world_pos: plasma.math.Vec3.zero(),
+        world_normal: plasma.math.Vec3.unit_y(),
+    }
+}
+
+priv fn mul_mat4_point4(m: plasma.math.Mat4, p: plasma.math.Vec3) -> (f32, f32, f32, f32) needs {} {
+    let x: f32 = m.m[0] * p.x + m.m[4] * p.y + m.m[8] * p.z + m.m[12]
+    let y: f32 = m.m[1] * p.x + m.m[5] * p.y + m.m[9] * p.z + m.m[13]
+    let z: f32 = m.m[2] * p.x + m.m[6] * p.y + m.m[10] * p.z + m.m[14]
+    let w: f32 = m.m[3] * p.x + m.m[7] * p.y + m.m[11] * p.z + m.m[15]
+    (x, y, z, w)
+}
+
+priv fn lerp_clip_vert(a: ClipVert3D, b: ClipVert3D, t: f32) -> ClipVert3D needs {} {
+    ClipVert3D {
+        cx: a.cx + (b.cx - a.cx) * t,
+        cy: a.cy + (b.cy - a.cy) * t,
+        cz: a.cz + (b.cz - a.cz) * t,
+        cw: a.cw + (b.cw - a.cw) * t,
+        world_pos: plasma.math.Vec3.lerp(a.world_pos, b.world_pos, t),
+        world_normal: plasma.math.Vec3.lerp(a.world_normal, b.world_normal, t),
+    }
+}
+
+// Plane selector: 0 => w >= 0.001, 1 => z >= 0 (ZO near), 2 => w - z >= 0 (ZO far).
+priv fn clip_plane_dist(v: ClipVert3D, plane: u32) -> f32 needs {} {
+    if plane == 0u32 {
+        v.cw - 0.001f32
+    } else if plane == 1u32 {
+        v.cz
+    } else {
+        v.cw - v.cz
+    }
+}
+
+priv fn clip_poly_plane_3d(
+    in_verts: [ClipVert3D; 8],
+    in_count: u64,
+    plane: u32,
+) -> ([ClipVert3D; 8], u64) needs {} {
+    let empty: ClipVert3D = empty_clip_vert()
+    let out: [ClipVert3D; 8] = [empty; 8]
+    let out_count: u64 = 0u64
+    if in_count == 0u64 {
+        return (out, 0u64)
+    }
+    for i in 0..in_count {
+        let a: ClipVert3D = in_verts[i]
+        let b: ClipVert3D = in_verts[(i + 1u64) % in_count]
+        let da: f32 = clip_plane_dist(a, plane)
+        let db: f32 = clip_plane_dist(b, plane)
+        let a_in: bool = da >= 0.0f32
+        let b_in: bool = db >= 0.0f32
+        if a_in && b_in {
+            if out_count < 8u64 {
+                out[out_count] = b
+                out_count += 1u64
+            }
+        } else if a_in && !b_in {
+            let t: f32 = da / (da - db)
+            if out_count < 8u64 {
+                out[out_count] = lerp_clip_vert(a, b, t)
+                out_count += 1u64
+            }
+        } else if !a_in && b_in {
+            let t: f32 = da / (da - db)
+            if out_count < 8u64 {
+                out[out_count] = lerp_clip_vert(a, b, t)
+                out_count += 1u64
+            }
+            if out_count < 8u64 {
+                out[out_count] = b
+                out_count += 1u64
+            }
+        }
+    }
+    (out, out_count)
+}
+
+priv fn project_clip_vert_3d(cv: ClipVert3D, fw: f32, fh: f32) -> ScreenVert3D needs {} {
+    let inv_w: f32 = 1.0f32 / cv.cw
+    ScreenVert3D {
+        sx: (cv.cx * inv_w + 1.0f32) * 0.5f32 * fw,
+        sy: (1.0f32 - cv.cy * inv_w) * 0.5f32 * fh,
+        sz: cv.cz * inv_w,
+        inv_w,
+        world_pos: cv.world_pos,
+        world_normal: cv.world_normal,
+    }
+}
+
+priv fn edge_2d(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 needs {} {
+    (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+// --- Fragment Shading Matching `paddle_3d_webgpu/web/presenter.js` (`WGSL_SHADER_3D`) ---
+
+priv fn shade_fragment_3d(
+    frame: Frame3DInput,
+    world_pos: plasma.math.Vec3,
+    world_normal: plasma.math.Vec3,
+    base_r: f32,
+    base_g: f32,
+    base_b: f32,
+    base_a: u8,
+) -> Rgba8 needs {} {
+    let n: plasma.math.Vec3 = plasma.math.Vec3.normalize(world_normal)
+    let l: plasma.math.Vec3 = frame.light_dir
+    let view_vec: plasma.math.Vec3 = plasma.math.Vec3.sub(frame.camera_pos, world_pos)
+    let dist: f32 = plasma.math.Vec3.length(view_vec)
+    let inv_dist: f32 = 1.0f32 / std.f32.max(dist, 1e-5f32)
+    let v: plasma.math.Vec3 = plasma.math.Vec3.scale(view_vec, inv_dist)
+    let h: plasma.math.Vec3 = plasma.math.Vec3.normalize(plasma.math.Vec3.add(l, v))
+
+    let hemi: f32 = 0.5f32 * n.y + 0.5f32
+    let amb_r: f32 = plasma.math.lerp(0.22f32, 0.42f32, hemi)
+    let amb_g: f32 = plasma.math.lerp(0.25f32, 0.46f32, hemi)
+    let amb_b: f32 = plasma.math.lerp(0.31f32, 0.54f32, hemi)
+
+    let ndl: f32 = std.f32.max(plasma.math.Vec3.dot(n, l), 0.0f32)
+    let diff_r: f32 = 0.78f32 * ndl
+    let diff_g: f32 = 0.77f32 * ndl
+    let diff_b: f32 = 0.75f32 * ndl
+
+    let hl_r: f32 = 0.0f32
+    let hl_g: f32 = 0.0f32
+    let hl_b: f32 = 0.0f32
+    if frame.specular {
+        let ndh: f32 = std.f32.max(plasma.math.Vec3.dot(n, h), 0.0f32)
+        let spec: f32 = std.f32.pow(ndh, 42.0f32) * 0.32f32
+        let ndv: f32 = std.f32.max(plasma.math.Vec3.dot(n, v), 0.0f32)
+        let rim_base: f32 = 1.0f32 - ndv
+        let rim: f32 = rim_base * rim_base * rim_base * 0.16f32
+        hl_r = spec + 0.55f32 * rim
+        hl_g = spec + 0.78f32 * rim
+        hl_b = spec + 0.95f32 * rim
+    }
+
+    let lit_r: f32 = base_r * (amb_r + diff_r) + hl_r
+    let lit_g: f32 = base_g * (amb_g + diff_g) + hl_g
+    let lit_b: f32 = base_b * (amb_b + diff_b) + hl_b
+
+    if frame.depth_fog {
+        let fog: f32 = plasma.math.clamp_f32((dist - 12.0f32) / 48.0f32, 0.0f32, 0.85f32)
+        lit_r = plasma.math.lerp(lit_r, frame.clear_r, fog)
+        lit_g = plasma.math.lerp(lit_g, frame.clear_g, fog)
+        lit_b = plasma.math.lerp(lit_b, frame.clear_b, fog)
+    }
+
+    let out_r: u8 = plasma.math.clamp_f32(lit_r * frame.exposure * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    let out_g: u8 = plasma.math.clamp_f32(lit_g * frame.exposure * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    let out_b: u8 = plasma.math.clamp_f32(lit_b * frame.exposure * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    Rgba8.new(out_r, out_g, out_b, base_a)
+}
+
+priv fn rasterize_screen_tri_3d(
+    mut fb: Framebuffer,
+    frame: Frame3DInput,
+    v0: ScreenVert3D,
+    v1: ScreenVert3D,
+    v2: ScreenVert3D,
+    base_r: f32,
+    base_g: f32,
+    base_b: f32,
+    base_a: u8,
+) needs {} {
+    let a: ScreenVert3D = v0
+    let b: ScreenVert3D = v1
+    let c: ScreenVert3D = v2
+    let area: f32 = edge_2d(a.sx, a.sy, b.sx, b.sy, c.sx, c.sy)
+    if std.f32.abs(area) < 0.000001f32 {
+        return
+    }
+    // In +Y-down screen space, CCW 3D front faces have negative signed area.
+    if frame.backface_cull && area > 0.0f32 {
+        return
+    }
+    if area < 0.0f32 {
+        let tmp: ScreenVert3D = b
+        b = c
+        c = tmp
+        area = -area
+    }
+
+    let fw: f32 = fb.width.to_f32()
+    let fh: f32 = fb.height.to_f32()
+    let min_xf: f32 = std.f32.floor(std.f32.min(a.sx, std.f32.min(b.sx, c.sx)))
+    let max_xf: f32 = std.f32.ceil(std.f32.max(a.sx, std.f32.max(b.sx, c.sx)))
+    let min_yf: f32 = std.f32.floor(std.f32.min(a.sy, std.f32.min(b.sy, c.sy)))
+    let max_yf: f32 = std.f32.ceil(std.f32.max(a.sy, std.f32.max(b.sy, c.sy)))
+    if max_xf <= 0.0f32 || max_yf <= 0.0f32 || min_xf >= fw || min_yf >= fh {
+        return
+    }
+
+    let x0: i32 = plasma.math.clamp_f32(min_xf, 0.0f32, fw).to_i32()
+    let x1: i32 = plasma.math.clamp_f32(max_xf, 0.0f32, fw).to_i32()
+    let y0: i32 = plasma.math.clamp_f32(min_yf, 0.0f32, fh).to_i32()
+    let y1: i32 = plasma.math.clamp_f32(max_yf, 0.0f32, fh).to_i32()
+    if x0 >= x1 || y0 >= y1 {
+        return
+    }
+
+    let tl0: bool = (c.sy < b.sy) || (c.sy == b.sy && c.sx > b.sx)
+    let tl1: bool = (a.sy < c.sy) || (a.sy == c.sy && a.sx > c.sx)
+    let tl2: bool = (b.sy < a.sy) || (b.sy == a.sy && b.sx > a.sx)
+    let inv_area: f32 = 1.0f32 / area
+    let w_u64: u64 = fb.width.to_u64()
+
+    let y: i32 = y0
+    while y < y1 {
+        let py: f32 = y.to_f32() + 0.5f32
+        let row_base: u64 = y.to_u64() * w_u64
+        let x: i32 = x0
+        while x < x1 {
+            let px: f32 = x.to_f32() + 0.5f32
+            let w0: f32 = edge_2d(b.sx, b.sy, c.sx, c.sy, px, py)
+            let w1: f32 = edge_2d(c.sx, c.sy, a.sx, a.sy, px, py)
+            let w2: f32 = edge_2d(a.sx, a.sy, b.sx, b.sy, px, py)
+            let in0: bool = w0 > 0.0f32 || (w0 == 0.0f32 && tl0)
+            let in1: bool = w1 > 0.0f32 || (w1 == 0.0f32 && tl1)
+            let in2: bool = w2 > 0.0f32 || (w2 == 0.0f32 && tl2)
+            if in0 && in1 && in2 {
+                let b0: f32 = w0 * inv_area
+                let b1: f32 = w1 * inv_area
+                let b2: f32 = w2 * inv_area
+                let z: f32 = a.sz * b0 + b.sz * b1 + c.sz * b2
+                let d_idx: u64 = row_base + x.to_u64()
+                if z >= 0.0f32 && z <= 1.0f32 && d_idx < fb.depth.len() && z < fb.depth[d_idx] {
+                    let denom: f32 = a.inv_w * b0 + b.inv_w * b1 + c.inv_w * b2
+                    if denom > 0.000000001f32 && base_a > 0u8 {
+                        let inv_d: f32 = 1.0f32 / denom
+                        let pc0: f32 = a.inv_w * b0 * inv_d
+                        let pc1: f32 = b.inv_w * b1 * inv_d
+                        let pc2: f32 = c.inv_w * b2 * inv_d
+                        let wp: plasma.math.Vec3 = plasma.math.Vec3.new(
+                            a.world_pos.x * pc0 + b.world_pos.x * pc1 + c.world_pos.x * pc2,
+                            a.world_pos.y * pc0 + b.world_pos.y * pc1 + c.world_pos.y * pc2,
+                            a.world_pos.z * pc0 + b.world_pos.z * pc1 + c.world_pos.z * pc2,
+                        )
+                        let wn: plasma.math.Vec3 = plasma.math.Vec3.new(
+                            a.world_normal.x * pc0 + b.world_normal.x * pc1 + c.world_normal.x * pc2,
+                            a.world_normal.y * pc0 + b.world_normal.y * pc1 + c.world_normal.y * pc2,
+                            a.world_normal.z * pc0 + b.world_normal.z * pc1 + c.world_normal.z * pc2,
+                        )
+                        let col: Rgba8 = shade_fragment_3d(frame, wp, wn, base_r, base_g, base_b, base_a)
+                        fb.depth[d_idx] = z
+                        fb.set_pixel(x, y, col)
+                    }
+                }
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+priv fn transform_to_clip(
+    v: UnitVertex,
+    model: plasma.math.Mat4,
+    view_proj: plasma.math.Mat4,
+) -> ClipVert3D needs {} {
+    let wp: plasma.math.Vec3 = model.transform_point(v.pos)
+    let wn: plasma.math.Vec3 = plasma.math.Vec3.normalize(model.transform_vec(v.normal))
+    let (cx, cy, cz, cw) = mul_mat4_point4(view_proj, wp)
+    ClipVert3D {
+        cx,
+        cy,
+        cz,
+        cw,
+        world_pos: wp,
+        world_normal: wn,
+    }
+}
+
+priv fn rasterize_mesh_3d(
+    mut fb: Framebuffer,
+    frame: Frame3DInput,
+    inst: Instance3DInput,
+    tris: [UnitTriangle],
+) needs {} {
+    let (base_r, base_g, base_b, base_af): (f32, f32, f32, f32) = plasma.rhi.unpack_rgba_f32(inst.rgba)
+    let base_a: u8 = plasma.math.clamp_f32(base_af * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    if base_a == 0u8 {
+        return
+    }
+    let fw: f32 = fb.width.to_f32()
+    let fh: f32 = fb.height.to_f32()
+    let empty: ClipVert3D = empty_clip_vert()
+
+    for ti in 0..tris.len() {
+        let poly: [ClipVert3D; 8] = [
+            transform_to_clip(tris[ti].v0, inst.model, frame.view_proj),
+            transform_to_clip(tris[ti].v1, inst.model, frame.view_proj),
+            transform_to_clip(tris[ti].v2, inst.model, frame.view_proj),
+            empty, empty, empty, empty, empty,
+        ]
+        let (p1, c1) = clip_poly_plane_3d(poly, 3u64, 0u32)
+        if c1 >= 3u64 {
+            let (p2, c2) = clip_poly_plane_3d(p1, c1, 1u32)
+            if c2 >= 3u64 {
+                let (p3, c3) = clip_poly_plane_3d(p2, c2, 2u32)
+                if c3 >= 3u64 {
+                    let s0: ScreenVert3D = project_clip_vert_3d(p3[0u64], fw, fh)
+                    for i in 1u64..(c3 - 1u64) {
+                        let s1: ScreenVert3D = project_clip_vert_3d(p3[i], fw, fh)
+                        let s2: ScreenVert3D = project_clip_vert_3d(p3[i + 1u64], fw, fh)
+                        rasterize_screen_tri_3d(mut fb, frame, s0, s1, s2, base_r, base_g, base_b, base_a)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn rasterize_3d_pass(
+    mut fb: Framebuffer,
+    frame: Frame3DInput,
+    instances: [Instance3DInput],
+    box_tris: [UnitTriangle],
+    sphere_tris: [UnitTriangle],
+) needs {} {
+    fb.clear(Rgba8.from_packed(frame.clear_rgba))
+    for i in 0..instances.len() {
+        if instances[i].mesh_kind == MESH_KIND_BOX {
+            rasterize_mesh_3d(mut fb, frame, instances[i], box_tris)
+        } else if instances[i].mesh_kind == MESH_KIND_SPHERE {
+            rasterize_mesh_3d(mut fb, frame, instances[i], sphere_tris)
+        }
+    }
+}
+
+/// Internal 3D frame rasterizer operating on ABI-isolated `Frame3DInput` and `Instance3DInput`.
+pub fn rasterize_3d_frame(
+    mut fb: Framebuffer,
+    frame: Frame3DInput,
+    instances: [Instance3DInput],
+) needs {} {
+    if fb.width == 0u32 || fb.height == 0u32 {
+        return
+    }
+    let box_tris: Vec<UnitTriangle> = build_unit_box_triangles()
+    let sphere_tris: Vec<UnitTriangle> = build_unit_sphere_triangles(12u32, 16u32)
+
+    if frame.msaa_4x {
+        let msaa_fb: Framebuffer = Framebuffer.new(fb.width * 2u32, fb.height * 2u32)
+        msaa_fb.blend = fb.blend
+        rasterize_3d_pass(mut msaa_fb, frame, instances, box_tris.view_of(), sphere_tris.view_of())
+        let resolved: Framebuffer = msaa_fb.resolve_msaa_2x()
+        for i in 0..fb.pixels.len() {
+            if i < resolved.pixels.len() {
+                fb.pixels[i] = resolved.pixels[i]
+            }
+        }
+        for i in 0..fb.depth.len() {
+            if i < resolved.depth.len() {
+                fb.depth[i] = resolved.depth[i]
+            }
+        }
+    } else {
+        rasterize_3d_pass(mut fb, frame, instances, box_tris.view_of(), sphere_tris.view_of())
+    }
+}

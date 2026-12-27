@@ -1,0 +1,425 @@
+namespace plasma.rhi.software
+
+// --- Procedural 4x4 Sprite Atlas & Sampling ---
+
+/// Pure-Blood typed RGBA8 sprite atlas for 2D software rasterization.
+pub struct SpriteAtlas {
+    pub width: u32
+    pub height: u32
+    pub pixels: Vec<Rgba8>
+}
+
+priv fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 needs {} {
+    let denom: f32 = edge1 - edge0
+    if std.f32.abs(denom) < 1e-7f32 {
+        return if x < edge0 { 0.0f32 } else { 1.0f32 }
+    }
+    let t: f32 = plasma.math.clamp_f32((x - edge0) / denom, 0.0f32, 1.0f32)
+    t * t * (3.0f32 - 2.0f32 * t)
+}
+
+priv fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 needs {} {
+    let pax: f32 = px - ax
+    let pay: f32 = py - ay
+    let bax: f32 = bx - ax
+    let bay: f32 = by - ay
+    let denom: f32 = bax * bax + bay * bay
+    let h: f32 = if denom > 0.0f32 {
+        plasma.math.clamp_f32((pax * bax + pay * bay) / denom, 0.0f32, 1.0f32)
+    } else {
+        0.0f32
+    }
+    std.f32.hypot(pax - bax * h, pay - bay * h)
+}
+
+priv fn sd_box_2d(px: f32, py: f32, bx: f32, by: f32) -> f32 needs {} {
+    let dx: f32 = std.f32.abs(px) - bx
+    let dy: f32 = std.f32.abs(py) - by
+    std.f32.hypot(std.f32.max(dx, 0.0f32), std.f32.max(dy, 0.0f32)) + std.f32.min(std.f32.max(dx, dy), 0.0f32)
+}
+
+priv fn pos_mod_f32(x: f32, m: f32) -> f32 needs {} {
+    let r: f32 = x - std.f32.floor(x / m) * m
+    r
+}
+
+priv fn sd_regular_polygon(px: f32, py: f32, radius: f32, sides: f32, angle_offset: f32) -> f32 needs {} {
+    let an: f32 = plasma.math.TAU / sides
+    let half: f32 = an * 0.5f32
+    let ang: f32 = std.f32.atan2(py, px) - angle_offset
+    let sector: f32 = pos_mod_f32(ang, an) - half
+    let r: f32 = std.f32.hypot(px, py)
+    r * std.f32.cos(sector) - radius * std.f32.cos(half)
+}
+
+priv fn sd_star(px: f32, py: f32, outer_r: f32, inner_r: f32, points: f32) -> f32 needs {} {
+    let an: f32 = plasma.math.PI / points
+    let ang: f32 = pos_mod_f32(std.f32.atan2(py, px) + plasma.math.PI * 0.5f32, an * 2.0f32)
+    if ang > an {
+        ang = an * 2.0f32 - ang
+    }
+    let r: f32 = std.f32.hypot(px, py)
+    let (sa, ca): (f32, f32) = std.f32.sin_cos(ang)
+    let vx: f32 = r * ca
+    let vy: f32 = r * sa
+    let (san, can): (f32, f32) = std.f32.sin_cos(an)
+    let ax: f32 = outer_r
+    let ay: f32 = 0.0f32
+    let bx: f32 = inner_r * can
+    let by: f32 = inner_r * san
+    let ex: f32 = bx - ax
+    let ey: f32 = by - ay
+    let d: f32 = sd_segment(vx, vy, ax, ay, bx, by)
+    let cross: f32 = (vx - ax) * ey - (vy - ay) * ex
+    if cross < 0.0f32 { -d } else { d }
+}
+
+priv fn eval_atlas_tile_sdf(tile_index: u32, x: f32, y: f32) -> f32 needs {} {
+    let ax: f32 = std.f32.abs(x)
+    let ay: f32 = std.f32.abs(y)
+
+    if tile_index == 0u32 {
+        sd_star(x, y, 0.84f32, 0.36f32, 5.0f32)
+    } else if tile_index == 1u32 {
+        (ax + ay - 0.78f32) * 0.70710678f32
+    } else if tile_index == 2u32 {
+        let nose: f32 = sd_segment(ax, y, 0.0f32, -0.8f32, 0.72f32, 0.68f32)
+        let wing: f32 = sd_segment(ax, y, 0.72f32, 0.68f32, 0.0f32, 0.28f32)
+        let inside: bool = y >= -0.8f32 + (ax / 0.72f32) * 1.48f32
+            && y <= 0.28f32 + (ax / 0.72f32) * 0.4f32
+            && ax <= 0.72f32
+        let dist: f32 = std.f32.min(nose, wing)
+        if inside { -dist } else { dist }
+    } else if tile_index == 3u32 {
+        let ring: f32 = std.f32.abs(std.f32.hypot(x, y) - 0.58f32) - 0.09f32
+        let dot: f32 = std.f32.hypot(x, y) - 0.14f32
+        let h_tick: f32 = sd_box_2d(ax - 0.64f32, y, 0.2f32, 0.06f32)
+        let v_tick: f32 = sd_box_2d(x, ay - 0.64f32, 0.06f32, 0.2f32)
+        std.f32.min(std.f32.min(ring, dot), std.f32.min(h_tick, v_tick))
+    } else if tile_index == 4u32 {
+        sd_regular_polygon(x, y, 0.82f32, 6.0f32, 0.0f32)
+    } else if tile_index == 5u32 {
+        let top: f32 = -0.78f32 - y
+        let side_w: f32 = if y < 0.05f32 {
+            0.68f32
+        } else {
+            0.68f32 * std.f32.max(0.0f32, 1.0f32 - (y - 0.05f32) / 0.8f32)
+        }
+        let side: f32 = ax - side_w
+        let bottom: f32 = y - 0.82f32
+        std.f32.max(top, std.f32.max(side, bottom))
+    } else if tile_index == 6u32 {
+        let s1: f32 = sd_segment(x, y, 0.14f32, -0.82f32, -0.34f32, 0.04f32) - 0.16f32
+        let s2: f32 = sd_segment(x, y, -0.34f32, 0.04f32, 0.28f32, -0.04f32) - 0.14f32
+        let s3: f32 = sd_segment(x, y, 0.28f32, -0.04f32, -0.14f32, 0.82f32) - 0.16f32
+        std.f32.min(s1, std.f32.min(s2, s3))
+    } else if tile_index == 7u32 {
+        (ax * 1.35f32 + ay * 0.85f32 - 0.74f32) * 0.62f32
+    } else if tile_index == 8u32 {
+        let h_bar: f32 = sd_box_2d(x, y, 0.78f32, 0.24f32)
+        let v_bar: f32 = sd_box_2d(x, y, 0.24f32, 0.78f32)
+        std.f32.min(h_bar, v_bar)
+    } else if tile_index == 9u32 {
+        sd_regular_polygon(x, y + 0.12f32, 0.82f32, 3.0f32, -plasma.math.PI * 0.5f32)
+    } else if tile_index == 10u32 {
+        std.f32.abs(std.f32.hypot(x, y) - 0.56f32) - 0.22f32
+    } else if tile_index == 11u32 {
+        sd_regular_polygon(x, y, 0.82f32, 8.0f32, plasma.math.PI / 8.0f32)
+    } else if tile_index == 12u32 {
+        let hx: f32 = ax
+        let hy: f32 = -y + 0.18f32
+        if hx + hy > 0.72f32 {
+            std.f32.hypot(hx - 0.28f32, hy - 0.44f32) - 0.36f32
+        } else {
+            let d1: f32 = std.f32.hypot(hx - 0.28f32, hy - 0.44f32) - 0.36f32
+            let d2: f32 = (hx - hy - 0.48f32) * 0.70710678f32
+            std.f32.max(std.f32.min(d1, d2), -0.68f32 - hy)
+        }
+    } else if tile_index == 13u32 {
+        let top_tri: f32 = std.f32.max(-0.76f32 - y, std.f32.max(y - 0.02f32, ax - std.f32.max(0.08f32, -y * 0.92f32)))
+        let bot_tri: f32 = std.f32.max(y - 0.76f32, std.f32.max(-0.02f32 - y, ax - std.f32.max(0.08f32, y * 0.92f32)))
+        std.f32.min(top_tri, bot_tri)
+    } else if tile_index == 14u32 {
+        sd_star(x, y, 0.84f32, 0.42f32, 8.0f32)
+    } else {
+        let outer: f32 = sd_box_2d(x, y, 0.78f32, 0.78f32)
+        let inner: f32 = sd_box_2d(x, y, 0.56f32, 0.56f32)
+        let frame: f32 = std.f32.max(outer, -inner)
+        let cut_x: f32 = sd_box_2d(x, y, 0.32f32, 0.9f32)
+        let cut_y: f32 = sd_box_2d(x, y, 0.9f32, 0.32f32)
+        std.f32.max(frame, std.f32.max(-cut_x, -cut_y))
+    }
+}
+
+/// Generates a deterministic `size x size` 4x4 geometric sprite atlas matching `render_2d_web/web/presenter.js`.
+pub fn SpriteAtlas.procedural_4x4(size: u32) -> SpriteAtlas needs {} {
+    let sz: u32 = if size < 4u32 { 4u32 } else { size }
+    let count: u64 = sz.to_u64() * sz.to_u64()
+    let pixels: Vec<Rgba8> = Vec.filled(count, Rgba8.new(0u8, 0u8, 0u8, 0u8))
+    let tile_w: f32 = sz.to_f32() / 4.0f32
+    let tile_h: f32 = sz.to_f32() / 4.0f32
+    let aa: f32 = 2.4f32 / std.f32.min(tile_w, tile_h)
+    let sz_u64: u64 = sz.to_u64()
+
+    for py in 0..sz {
+        let row: u32 = std.num.min(3u32, std.f32.floor(py.to_f32() / tile_h).to_u32())
+        let local_y: f32 = ((py.to_f32() - row.to_f32() * tile_h + 0.5f32) / tile_h) * 2.0f32 - 1.0f32
+        let row_off: u64 = py.to_u64() * sz_u64
+        for px in 0..sz {
+            let col: u32 = std.num.min(3u32, std.f32.floor(px.to_f32() / tile_w).to_u32())
+            let local_x: f32 = ((px.to_f32() - col.to_f32() * tile_w + 0.5f32) / tile_w) * 2.0f32 - 1.0f32
+            let tile_idx: u32 = row * 4u32 + col
+            let dist: f32 = eval_atlas_tile_sdf(tile_idx, local_x, local_y)
+            let alpha: f32 = 1.0f32 - smoothstep_f32(-aa, aa, dist)
+            if alpha > 0.002f32 {
+                let a_u8: u8 = plasma.math.clamp_f32(alpha * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+                pixels[row_off + px.to_u64()] = Rgba8.new(255u8, 255u8, 255u8, a_u8)
+            }
+        }
+    }
+    SpriteAtlas { width: sz, height: sz, pixels }
+}
+
+/// Bilinearly samples `atlas` at normalized `(u, v)` with clamp-to-edge addressing.
+pub fn SpriteAtlas.sample(atlas: SpriteAtlas, u: f32, v: f32) -> Rgba8 needs {} {
+    if atlas.width == 0u32 || atlas.height == 0u32 {
+        return Rgba8.new(255u8, 255u8, 255u8, 255u8)
+    }
+    let w_u64: u64 = atlas.width.to_u64()
+    let h_u64: u64 = atlas.height.to_u64()
+    if atlas.pixels.len() < w_u64 * h_u64 {
+        return Rgba8.new(255u8, 255u8, 255u8, 255u8)
+    }
+    let cu: f32 = plasma.math.clamp_f32(u, 0.0f32, 1.0f32)
+    let cv: f32 = plasma.math.clamp_f32(v, 0.0f32, 1.0f32)
+    let fx: f32 = cu * atlas.width.to_f32() - 0.5f32
+    let fy: f32 = cv * atlas.height.to_f32() - 0.5f32
+    let x0i: i64 = std.f32.floor(fx).to_i64()
+    let y0i: i64 = std.f32.floor(fy).to_i64()
+    let tx: f32 = fx - x0i.to_f32()
+    let ty: f32 = fy - y0i.to_f32()
+    let max_x: i64 = atlas.width.to_i64() - 1i64
+    let max_y: i64 = atlas.height.to_i64() - 1i64
+    let x0: u64 = std.num.clamp(x0i, 0i64, max_x).to_u64()
+    let x1: u64 = std.num.clamp(x0i + 1i64, 0i64, max_x).to_u64()
+    let y0: u64 = std.num.clamp(y0i, 0i64, max_y).to_u64()
+    let y1: u64 = std.num.clamp(y0i + 1i64, 0i64, max_y).to_u64()
+
+    let p00: Rgba8 = atlas.pixels[y0 * w_u64 + x0]
+    let p10: Rgba8 = atlas.pixels[y0 * w_u64 + x1]
+    let p01: Rgba8 = atlas.pixels[y1 * w_u64 + x0]
+    let p11: Rgba8 = atlas.pixels[y1 * w_u64 + x1]
+
+    let w00: f32 = (1.0f32 - tx) * (1.0f32 - ty)
+    let w10: f32 = tx * (1.0f32 - ty)
+    let w01: f32 = (1.0f32 - tx) * ty
+    let w11: f32 = tx * ty
+
+    let r: f32 = p00.r.to_f32() * w00 + p10.r.to_f32() * w10 + p01.r.to_f32() * w01 + p11.r.to_f32() * w11
+    let g: f32 = p00.g.to_f32() * w00 + p10.g.to_f32() * w10 + p01.g.to_f32() * w01 + p11.g.to_f32() * w11
+    let b: f32 = p00.b.to_f32() * w00 + p10.b.to_f32() * w10 + p01.b.to_f32() * w01 + p11.b.to_f32() * w11
+    let a: f32 = p00.a.to_f32() * w00 + p10.a.to_f32() * w10 + p01.a.to_f32() * w01 + p11.a.to_f32() * w11
+
+    Rgba8.new(
+        plasma.math.clamp_f32(r + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+        plasma.math.clamp_f32(g + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+        plasma.math.clamp_f32(b + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+        plasma.math.clamp_f32(a + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+    )
+}
+
+// --- 2D Instanced SDF & Sprite Rasterizer ---
+
+priv fn world_to_screen_2d(frame: Frame2DInput, wx: f32, wy: f32) -> (f32, f32) needs {} {
+    let dx: f32 = wx - frame.cam_x
+    let dy: f32 = wy - frame.cam_y
+    let rx: f32 = dx * frame.cam_cos + dy * frame.cam_sin
+    let ry: f32 = -dx * frame.cam_sin + dy * frame.cam_cos
+    let sx: f32 = rx * frame.cam_zoom + frame.viewport_w * 0.5f32
+    let sy: f32 = ry * frame.cam_zoom + frame.viewport_h * 0.5f32
+    (sx, sy)
+}
+
+priv fn rasterize_2d_instance(
+    mut fb: Framebuffer,
+    frame: Frame2DInput,
+    inst: Instance2DInput,
+    atlas: Option<SpriteAtlas>,
+    scale_x: f32,
+    scale_y: f32,
+) needs {} {
+    if inst.half_w <= 0.0f32 || inst.half_h <= 0.0f32 {
+        return
+    }
+    let base_col: Rgba8 = Rgba8.from_packed(inst.rgba)
+    if base_col.a == 0u8 && fb.blend is .Alpha {
+        return
+    }
+
+    let aa: f32 = std.f32.max(0.75f32 / std.f32.max(frame.cam_zoom, 0.0001f32), 0.001f32)
+    let pad_w: f32 = inst.half_w + aa
+    let pad_h: f32 = inst.half_h + aa
+
+    let c0_wx: f32 = inst.pos_x - pad_w * inst.cos_rot + pad_h * inst.sin_rot
+    let c0_wy: f32 = inst.pos_y - pad_w * inst.sin_rot - pad_h * inst.cos_rot
+    let c1_wx: f32 = inst.pos_x + pad_w * inst.cos_rot + pad_h * inst.sin_rot
+    let c1_wy: f32 = inst.pos_y + pad_w * inst.sin_rot - pad_h * inst.cos_rot
+    let c2_wx: f32 = inst.pos_x + pad_w * inst.cos_rot - pad_h * inst.sin_rot
+    let c2_wy: f32 = inst.pos_y + pad_w * inst.sin_rot + pad_h * inst.cos_rot
+    let c3_wx: f32 = inst.pos_x - pad_w * inst.cos_rot - pad_h * inst.sin_rot
+    let c3_wy: f32 = inst.pos_y - pad_w * inst.sin_rot + pad_h * inst.cos_rot
+
+    let (s0x, s0y) = world_to_screen_2d(frame, c0_wx, c0_wy)
+    let (s1x, s1y) = world_to_screen_2d(frame, c1_wx, c1_wy)
+    let (s2x, s2y) = world_to_screen_2d(frame, c2_wx, c2_wy)
+    let (s3x, s3y) = world_to_screen_2d(frame, c3_wx, c3_wy)
+
+    let p0x: f32 = s0x * scale_x
+    let p0y: f32 = s0y * scale_y
+    let p1x: f32 = s1x * scale_x
+    let p1y: f32 = s1y * scale_y
+    let p2x: f32 = s2x * scale_x
+    let p2y: f32 = s2y * scale_y
+    let p3x: f32 = s3x * scale_x
+    let p3y: f32 = s3y * scale_y
+
+    let min_xf: f32 = std.f32.floor(std.f32.min(std.f32.min(p0x, p1x), std.f32.min(p2x, p3x)))
+    let max_xf: f32 = std.f32.ceil(std.f32.max(std.f32.max(p0x, p1x), std.f32.max(p2x, p3x)))
+    let min_yf: f32 = std.f32.floor(std.f32.min(std.f32.min(p0y, p1y), std.f32.min(p2y, p3y)))
+    let max_yf: f32 = std.f32.ceil(std.f32.max(std.f32.max(p0y, p1y), std.f32.max(p2y, p3y)))
+
+    let fw: f32 = fb.width.to_f32()
+    let fh: f32 = fb.height.to_f32()
+    if max_xf <= 0.0f32 || max_yf <= 0.0f32 || min_xf >= fw || min_yf >= fh {
+        return
+    }
+    let x0: i32 = plasma.math.clamp_f32(min_xf, 0.0f32, fw).to_i32()
+    let x1: i32 = plasma.math.clamp_f32(max_xf, 0.0f32, fw).to_i32()
+    let y0: i32 = plasma.math.clamp_f32(min_yf, 0.0f32, fh).to_i32()
+    let y1: i32 = plasma.math.clamp_f32(max_yf, 0.0f32, fh).to_i32()
+    if x0 >= x1 || y0 >= y1 {
+        return
+    }
+
+    // Fast path: axis-aligned, unrounded, opaque solid rectangle using SIMD `blend_span`.
+    let axis_aligned: bool = std.f32.abs(inst.sin_rot) < 1e-5f32 && std.f32.abs(frame.cam_sin) < 1e-5f32
+    if inst.kind == INSTANCE_KIND_RECT && inst.corner_radius <= 0.0f32 && axis_aligned && base_col.a == 255u8 {
+        let (cx, cy) = world_to_screen_2d(frame, inst.pos_x, inst.pos_y)
+        let shw: f32 = inst.half_w * frame.cam_zoom * scale_x
+        let shh: f32 = inst.half_h * frame.cam_zoom * scale_y
+        let ix0: i32 = plasma.math.clamp_f32(std.f32.ceil(cx * scale_x - shw - 0.5f32), 0.0f32, fw).to_i32()
+        let ix1: i32 = plasma.math.clamp_f32(std.f32.floor(cx * scale_x + shw - 0.5f32) + 1.0f32, 0.0f32, fw).to_i32()
+        let iy0: i32 = plasma.math.clamp_f32(std.f32.ceil(cy * scale_y - shh - 0.5f32), 0.0f32, fh).to_i32()
+        let iy1: i32 = plasma.math.clamp_f32(std.f32.floor(cy * scale_y + shh - 0.5f32) + 1.0f32, 0.0f32, fh).to_i32()
+        if ix0 < ix1 && iy0 < iy1 {
+            let span: u32 = (ix1 - ix0).to_u32()
+            let py: i32 = iy0
+            while py < iy1 {
+                let _ = fb.blend_span(ix0, py, span, base_col)
+                py += 1
+            }
+            return
+        }
+    }
+
+    let inv_zoom: f32 = 1.0f32 / frame.cam_zoom
+    let inv_sx: f32 = 1.0f32 / scale_x
+    let inv_sy: f32 = 1.0f32 / scale_y
+    let half_vw: f32 = frame.viewport_w * 0.5f32
+    let half_vh: f32 = frame.viewport_h * 0.5f32
+    let min_half: f32 = std.f32.min(inst.half_w, inst.half_h)
+    let corner_r: f32 = plasma.math.clamp_f32(inst.corner_radius, 0.0f32, min_half)
+    let ring_sw: f32 = plasma.math.clamp_f32(inst.stroke_width, 0.5f32, min_half)
+    let ring_mid_r: f32 = min_half - ring_sw * 0.5f32
+    let inv_w2: f32 = 1.0f32 / (2.0f32 * inst.half_w)
+    let inv_h2: f32 = 1.0f32 / (2.0f32 * inst.half_h)
+    let base_a_f: f32 = base_col.a.to_f32() / 255.0f32
+
+    let py: i32 = y0
+    while py < y1 {
+        let sy: f32 = (py.to_f32() + 0.5f32) * inv_sy
+        let ry: f32 = (sy - half_vh) * inv_zoom
+        let px: i32 = x0
+        while px < x1 {
+            let sx: f32 = (px.to_f32() + 0.5f32) * inv_sx
+            let rx: f32 = (sx - half_vw) * inv_zoom
+            let wx: f32 = rx * frame.cam_cos - ry * frame.cam_sin + frame.cam_x
+            let wy: f32 = rx * frame.cam_sin + ry * frame.cam_cos + frame.cam_y
+            let ox: f32 = wx - inst.pos_x
+            let oy: f32 = wy - inst.pos_y
+            let lx: f32 = ox * inst.cos_rot + oy * inst.sin_rot
+            let ly: f32 = -ox * inst.sin_rot + oy * inst.cos_rot
+
+            if std.f32.abs(lx) <= pad_w && std.f32.abs(ly) <= pad_h {
+                if inst.kind == INSTANCE_KIND_RECT {
+                    let qx: f32 = std.f32.abs(lx) - (inst.half_w - corner_r)
+                    let qy: f32 = std.f32.abs(ly) - (inst.half_h - corner_r)
+                    let dist: f32 = std.f32.hypot(std.f32.max(qx, 0.0f32), std.f32.max(qy, 0.0f32))
+                        + std.f32.min(std.f32.max(qx, qy), 0.0f32)
+                        - corner_r
+                    let cov: f32 = 1.0f32 - smoothstep_f32(-aa, aa, dist)
+                    let out_a: f32 = base_a_f * cov
+                    if out_a > 0.001f32 {
+                        let a_u8: u8 = plasma.math.clamp_f32(out_a * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+                        fb.set_pixel(px, py, Rgba8.new(base_col.r, base_col.g, base_col.b, a_u8))
+                    }
+                } else if inst.kind == INSTANCE_KIND_CIRCLE {
+                    let dist: f32 = std.f32.hypot(lx, ly) - min_half
+                    let cov: f32 = 1.0f32 - smoothstep_f32(-aa, aa, dist)
+                    let out_a: f32 = base_a_f * cov
+                    if out_a > 0.001f32 {
+                        let a_u8: u8 = plasma.math.clamp_f32(out_a * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+                        fb.set_pixel(px, py, Rgba8.new(base_col.r, base_col.g, base_col.b, a_u8))
+                    }
+                } else if inst.kind == INSTANCE_KIND_RING {
+                    let dist: f32 = std.f32.abs(std.f32.hypot(lx, ly) - ring_mid_r) - ring_sw * 0.5f32
+                    let cov: f32 = 1.0f32 - smoothstep_f32(-aa, aa, dist)
+                    let out_a: f32 = base_a_f * cov
+                    if out_a > 0.001f32 {
+                        let a_u8: u8 = plasma.math.clamp_f32(out_a * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+                        fb.set_pixel(px, py, Rgba8.new(base_col.r, base_col.g, base_col.b, a_u8))
+                    }
+                } else if std.f32.abs(lx) <= inst.half_w && std.f32.abs(ly) <= inst.half_h {
+                    let local_u: f32 = lx * inv_w2 + 0.5f32
+                    let local_v: f32 = ly * inv_h2 + 0.5f32
+                    let u: f32 = inst.uv_x + local_u * inst.uv_w
+                    let v: f32 = inst.uv_y + local_v * inst.uv_h
+                    let tex: Rgba8 = match atlas {
+                        .Some(at) => at.sample(u, v),
+                        .None => Rgba8.new(255u8, 255u8, 255u8, 255u8),
+                    }
+                    let tr: u8 = ((base_col.r.to_u64() * tex.r.to_u64() + 127u64) / 255u64).to_u8()
+                    let tg: u8 = ((base_col.g.to_u64() * tex.g.to_u64() + 127u64) / 255u64).to_u8()
+                    let tb: u8 = ((base_col.b.to_u64() * tex.b.to_u64() + 127u64) / 255u64).to_u8()
+                    let ta: u8 = ((base_col.a.to_u64() * tex.a.to_u64() + 127u64) / 255u64).to_u8()
+                    if ta > 0u8 {
+                        fb.set_pixel(px, py, Rgba8.new(tr, tg, tb, ta))
+                    }
+                }
+            }
+            px += 1
+        }
+        py += 1
+    }
+}
+
+/// Internal 2D frame rasterizer operating on ABI-isolated `Frame2DInput` and `Instance2DInput`.
+pub fn rasterize_2d_frame(
+    mut fb: Framebuffer,
+    frame: Frame2DInput,
+    instances: [Instance2DInput],
+    atlas: Option<SpriteAtlas>,
+) needs {} {
+    fb.clear(Rgba8.from_packed(frame.clear_rgba))
+    if fb.width == 0u32 || fb.height == 0u32 {
+        return
+    }
+    let vw: f32 = if frame.viewport_w > 0.0f32 { frame.viewport_w } else { fb.width.to_f32() }
+    let vh: f32 = if frame.viewport_h > 0.0f32 { frame.viewport_h } else { fb.height.to_f32() }
+    let scale_x: f32 = fb.width.to_f32() / vw
+    let scale_y: f32 = fb.height.to_f32() / vh
+
+    for i in 0..instances.len() {
+        rasterize_2d_instance(mut fb, frame, instances[i], atlas, scale_x, scale_y)
+    }
+}

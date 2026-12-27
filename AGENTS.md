@@ -43,6 +43,7 @@ The root [workspace.blood](workspace.blood) declares segregated library packages
 | `engine/packages/rhi/core` | `plasma.rhi` | Pure GPU alignment helpers (`WEBGPU_ROW_ALIGN`, `WEBGPU_COPY_ALIGN`, `align_up_*`) and color packing (`pack_rgba`, `unpack_rgba_f32`; `caps: []`) | None |
 | `engine/packages/rhi/drawlist` | `plasma.rhi.drawlist` | Pure `@repr(C)` backend-neutral 2D/3D draw-list ABI with `@derive(abi.C, abi.Wgsl)` layout checks (`DrawListHeader`, `SceneUniforms`, `Instance2D`, `DRAW_LIST_*`, `INSTANCE_KIND_*`, `DrawList3DHeader`, `SceneUniforms3D`, `Instance3D`, `DRAW_LIST_3D_*`, `MESH_KIND_*`; `caps: []`, zero FFI) | `plasma.rhi` (plus `abi` from `.Blood`) |
 | `engine/packages/rhi/canvas2d` | `plasma.rhi.canvas2d` | Pure `@repr(C)` 2D canvas quad surface export ABI (`CanvasHeader`, `CanvasQuad`, `WebCanvasSurface`; `caps: []`, zero FFI) | `plasma.rhi` |
+| `engine/packages/rhi/software` | `plasma.rhi.software` | Pure deterministic 2D/3D software rasterizer and golden-frame test helpers (`Rgba8`, `BlendMode`, `Framebuffer`, `SpriteAtlas`, `rasterize_2d`, `rasterize_2d_with_atlas`, `rasterize_3d`, `GoldenExpectation`, `GoldenResult`, `verify_golden`, `encode_golden_png`; `caps: []`, zero FFI) | `plasma.math`, `plasma.rhi`, `plasma.rhi.drawlist` (plus `image` from `.Blood`) |
 | `engine/packages/renderer/2d` | `plasma.render_2d` | Pure 2D ECS render components and systems (`Quad`, `Sprite`, `Camera2D`, `DrawList2D`, `sys_collect_quads`, `sys_collect_sprites`, `sys_build_draw_list`; `caps: []`, zero FFI) | `plasma.entity`, `plasma.storage`, `plasma.math`, `plasma.rhi`, `plasma.rhi.drawlist` |
 | `engine/packages/renderer/3d` | `plasma.render_3d` | Pure 3D ECS render components, frustum-culled draw-list systems, and pure input-driven camera controllers (`Mesh3D`, `Camera3D`, `PitchOptions`, `CameraController`, `DrawList3D`, `sys_build_draw_list_3d`, `sys_update_camera_controllers`; `caps: []`, zero FFI) | `plasma.entity`, `plasma.storage`, `plasma.math`, `plasma.input`, `plasma.rhi`, `plasma.rhi.drawlist` |
 | `engine/packages/app` | `plasma.app` | Target-agnostic pure application harness composing ECS columns, unified 2D/3D `Camera`, input, fixed-step clock, and draw-list builders (`App`, `AppConfig`, `Camera`, `sys_update_app_cameras`; `caps: []`, zero FFI) | `plasma.entity`, `plasma.storage`, `plasma.math`, `plasma.schedule`, `plasma.input`, `plasma.rhi`, `plasma.rhi.drawlist`, `plasma.render_2d`, `plasma.render_3d` |
@@ -56,7 +57,8 @@ The root [workspace.blood](workspace.blood) declares segregated library packages
 ```text
 plasma.math ────────────────────────────────────────────┬─────────────┐
 plasma.rhi ─────────┬── plasma.rhi.canvas2d ────────────┼─────────────┤
-                    └── plasma.rhi.drawlist ─┬──────────┤             │
+                    └── plasma.rhi.drawlist ─┬──────────┼─────────────┤
+                                             ├─▶ plasma.rhi.software ─┤
 plasma.entity                                ▼          ▼             ├──▶ plasma.app / plasma.simulation / engine/examples/* / games/*
 ├── plasma.storage ──────────────────┬─▶ plasma.render_2d ────────────┤
 │                                    └─▶ plasma.render_3d ────────────┤
