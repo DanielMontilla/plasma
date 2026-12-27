@@ -4,7 +4,7 @@ test "text_showcase renders deterministic bitmap+TrueType showcase and layout go
     let empty: Vec<u8> = []
     let fb1: plasma.rhi.software.Framebuffer = render_showcase_frame(empty.view_of(), empty.view_of())?
     let fb2: plasma.rhi.software.Framebuffer = render_showcase_frame(empty.view_of(), empty.view_of())?
-    assert(fb1.width == 800u32 && fb1.height == 520u32)
+    assert(fb1.width == 1120u32 && fb1.height == 700u32)
     assert(fb1.checksum() == fb2.checksum())
 
     let bg: plasma.rhi.software.Rgba8 = fb1.get_pixel(0u32, 0u32)

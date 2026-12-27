@@ -177,7 +177,7 @@ priv fn tr_xy(x: f32, y: f32) -> plasma.math.Transform2D needs {} {
     plasma.math.Transform2D { x, y, rotation: 0.0f32, scale_x: 1.0f32, scale_y: 1.0f32 }
 }
 
-/// Renders the 800x520 bitmap + TrueType + CFF showcase scene using `Text2D` ECS systems and `plasma.rhi.software`.
+/// Renders the 1120x700 bitmap + TrueType + CFF showcase scene using `Text2D` ECS systems and `plasma.rhi.software`.
 /// Pass empty slices for `ttf_bytes` or `otf_bytes` to use the built-in zero-asset TrueType/CFF fallback.
 pub fn render_showcase_frame(
     ttf_bytes: [u8],
@@ -188,21 +188,25 @@ pub fn render_showcase_frame(
 
     let fb_ttf_vec: Vec<u8> = fallback_ttf_bytes()
     let ttf_slice: [u8] = if ttf_bytes.len() > 0u64 { ttf_bytes } else { fb_ttf_vec.view_of() }
-    let ttf_title: plasma.render_text.FontAtlas = plasma.render_text.build_font_atlas_ascii(ttf_slice, 30.0f32, 2u32)?
+    let ttf_title: plasma.render_text.FontAtlas = plasma.render_text.build_font_atlas_ascii(ttf_slice, 44.0f32, 2u32)?
     let sw_ttf_title: plasma.rhi.software.SpriteAtlas = to_sw_atlas(ttf_title.image)
 
-    let ttf_body: plasma.render_text.FontAtlas = plasma.render_text.build_font_atlas_ascii(ttf_slice, 18.0f32, 3u32)?
+    let ttf_body: plasma.render_text.FontAtlas = plasma.render_text.build_font_atlas_ascii(ttf_slice, 24.0f32, 3u32)?
     let sw_ttf_body: plasma.rhi.software.SpriteAtlas = to_sw_atlas(ttf_body.image)
 
     let otf_slice: [u8] = if otf_bytes.len() > 0u64 { otf_bytes } else { fb_ttf_vec.view_of() }
-    let otf_atlas: plasma.render_text.FontAtlas = plasma.render_text.build_font_atlas_ascii(otf_slice, 24.0f32, 4u32)?
-    let sw_otf: plasma.rhi.software.SpriteAtlas = to_sw_atlas(otf_atlas.image)
+    let otf_title: plasma.render_text.FontAtlas = plasma.render_text.build_font_atlas_ascii(otf_slice, 40.0f32, 4u32)?
+    let sw_otf_title: plasma.rhi.software.SpriteAtlas = to_sw_atlas(otf_title.image)
+
+    let otf_body: plasma.render_text.FontAtlas = plasma.render_text.build_font_atlas_ascii(otf_slice, 23.0f32, 5u32)?
+    let sw_otf_body: plasma.rhi.software.SpriteAtlas = to_sw_atlas(otf_body.image)
 
     let fonts: plasma.render_text.FontRegistry = plasma.render_text.FontRegistry.new()
     let f_bmp: plasma.render_text.FontId = fonts.register(move bmp_atlas)
     let f_ttf_title: plasma.render_text.FontId = fonts.register(move ttf_title)
     let f_ttf_body: plasma.render_text.FontId = fonts.register(move ttf_body)
-    let f_otf: plasma.render_text.FontId = fonts.register(move otf_atlas)
+    let f_otf_title: plasma.render_text.FontId = fonts.register(move otf_title)
+    let f_otf_body: plasma.render_text.FontId = fonts.register(move otf_body)
 
     let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
     let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.new()
@@ -220,33 +224,33 @@ pub fn render_showcase_frame(
     let muted: u32 = plasma.rhi.pack_rgba(148u8, 163u8, 184u8, 255u8)
 
     let e_hdr: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(e_hdr, tr_xy(0.0f32, -205.0f32))
-    let _ = quads.insert(e_hdr, plasma.render_2d.Quad.rounded_rect(760.0f32, 76.0f32, 12.0f32, header_bg))
+    let _ = transforms.insert(e_hdr, tr_xy(0.0f32, -274.0f32))
+    let _ = quads.insert(e_hdr, plasma.render_2d.Quad.rounded_rect(1060.0f32, 100.0f32, 14.0f32, header_bg))
 
     let e_left_card: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(e_left_card, tr_xy(-192.0f32, 36.0f32))
-    let _ = quads.insert(e_left_card, plasma.render_2d.Quad.rounded_rect(372.0f32, 384.0f32, 12.0f32, card_bg))
+    let _ = transforms.insert(e_left_card, tr_xy(-268.0f32, 54.0f32))
+    let _ = quads.insert(e_left_card, plasma.render_2d.Quad.rounded_rect(520.0f32, 520.0f32, 14.0f32, card_bg))
 
     let e_right_card: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(e_right_card, tr_xy(192.0f32, 36.0f32))
-    let _ = quads.insert(e_right_card, plasma.render_2d.Quad.rounded_rect(372.0f32, 384.0f32, 12.0f32, card_bg))
+    let _ = transforms.insert(e_right_card, tr_xy(268.0f32, 54.0f32))
+    let _ = quads.insert(e_right_card, plasma.render_2d.Quad.rounded_rect(520.0f32, 520.0f32, 14.0f32, card_bg))
 
-    // Top banner: Embedded 8x8 Bitmap Font (zero assets)
+    // Top banner: Embedded 8x8 Bitmap Font (integer 3x & 1x scale, zero assets)
     let e_t1: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(e_t1, tr_xy(-360.0f32, -230.0f32))
+    let _ = transforms.insert(e_t1, tr_xy(-500.0f32, -308.0f32))
     let _ = texts.insert(
         e_t1,
         plasma.render_text.Text2D.new("PLASMA TEXT RENDERING SHOWCASE", f_bmp, cyan)
-            .with_scale(2.0f32)
+            .with_scale(3.0f32)
             .with_layer(2),
     )
 
     let e_t2: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(e_t2, tr_xy(-360.0f32, -198.0f32))
+    let _ = transforms.insert(e_t2, tr_xy(-500.0f32, -260.0f32))
     let _ = texts.insert(
         e_t2,
         plasma.render_text.Text2D.new(
-            "EMBEDDED 8x8 BITMAP FONT (ZERO ASSETS, NEAREST) + TRUETYPE & CFF ATLASES",
+            "EMBEDDED 8x8 BITMAP FONT (ZERO ASSETS, NEAREST) + 8x SUPERSAMPLED TRUETYPE & CFF ATLASES",
             f_bmp,
             muted,
         )
@@ -256,16 +260,16 @@ pub fn render_showcase_frame(
 
     // Left Card: TrueType (.ttf) Heading + Wrapped Aligned Body + Kerning/Ligatures
     let e_ttf_lbl: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(e_ttf_lbl, tr_xy(-360.0f32, -138.0f32))
+    let _ = transforms.insert(e_ttf_lbl, tr_xy(-496.0f32, -184.0f32))
     let _ = texts.insert(
         e_ttf_lbl,
         plasma.render_text.Text2D.new("TRUETYPE (GLYF) ATLAS", f_bmp, teal)
-            .with_scale(1.0f32)
+            .with_scale(2.0f32)
             .with_layer(2),
     )
 
     let e_ttf_h: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(e_ttf_h, tr_xy(-360.0f32, -118.0f32))
+    let _ = transforms.insert(e_ttf_h, tr_xy(-496.0f32, -148.0f32))
     let _ = texts.insert(
         e_ttf_h,
         plasma.render_text.Text2D.new("Hello Plasma 2D!", f_ttf_title, white)
@@ -273,7 +277,7 @@ pub fn render_showcase_frame(
     )
 
     let e_ttf_p1: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(e_ttf_p1, tr_xy(-360.0f32, -70.0f32))
+    let _ = transforms.insert(e_ttf_p1, tr_xy(-496.0f32, -76.0f32))
     let _ = texts.insert(
         e_ttf_p1,
         plasma.render_text.Text2D.new(
@@ -281,13 +285,13 @@ pub fn render_showcase_frame(
             f_ttf_body,
             white,
         )
-            .with_max_width(336.0f32)
+            .with_max_width(464.0f32)
             .with_align(.Left)
             .with_layer(2),
     )
 
     let e_ttf_p2: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(e_ttf_p2, tr_xy(-360.0f32, 32.0f32))
+    let _ = transforms.insert(e_ttf_p2, tr_xy(-496.0f32, 68.0f32))
     let _ = texts.insert(
         e_ttf_p2,
         plasma.render_text.Text2D.new(
@@ -295,13 +299,13 @@ pub fn render_showcase_frame(
             f_ttf_body,
             amber,
         )
-            .with_max_width(336.0f32)
+            .with_max_width(464.0f32)
             .with_align(.Center)
             .with_layer(2),
     )
 
     let e_ttf_p3: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(e_ttf_p3, tr_xy(-360.0f32, 108.0f32))
+    let _ = transforms.insert(e_ttf_p3, tr_xy(-496.0f32, 176.0f32))
     let _ = texts.insert(
         e_ttf_p3,
         plasma.render_text.Text2D.new(
@@ -309,54 +313,53 @@ pub fn render_showcase_frame(
             f_ttf_body,
             teal,
         )
-            .with_max_width(336.0f32)
+            .with_max_width(464.0f32)
             .with_align(.Right)
             .with_layer(2),
     )
 
-    // Right Card: OpenType CFF (.otf) + Bitmap Multi-Scale & Bidi RTL
+    // Right Card: OpenType CFF (.otf) + Crisp Integer-Scale Bitmap & Bidi RTL
     let e_otf_lbl: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(e_otf_lbl, tr_xy(24.0f32, -138.0f32))
+    let _ = transforms.insert(e_otf_lbl, tr_xy(38.0f32, -184.0f32))
     let _ = texts.insert(
         e_otf_lbl,
         plasma.render_text.Text2D.new("OPENTYPE CFF (TYPE 2) ATLAS", f_bmp, rose)
-            .with_scale(1.0f32)
+            .with_scale(2.0f32)
             .with_layer(2),
     )
 
     let e_otf_h: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(e_otf_h, tr_xy(24.0f32, -114.0f32))
+    let _ = transforms.insert(e_otf_h, tr_xy(38.0f32, -144.0f32))
     let _ = texts.insert(
         e_otf_h,
-        plasma.render_text.Text2D.new("Cubic Bezier CFF!", f_otf, white)
+        plasma.render_text.Text2D.new("Cubic Bezier CFF!", f_otf_title, white)
             .with_layer(2),
     )
 
     let e_otf_sub: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(e_otf_sub, tr_xy(24.0f32, -74.0f32))
+    let _ = transforms.insert(e_otf_sub, tr_xy(38.0f32, -78.0f32))
     let _ = texts.insert(
         e_otf_sub,
         plasma.render_text.Text2D.new(
-            "Type 2 CharStrings with cubic curves, subroutines, and hint masks.",
-            f_otf,
+            "Type 2 CharStrings with smooth cubic curves, subroutines, and hint masks at native 1:1 pixel alignment.",
+            f_otf_body,
             muted,
         )
-            .with_scale(0.72f32)
-            .with_max_width(450.0f32)
+            .with_max_width(464.0f32)
             .with_layer(2),
     )
 
     let e_bmp_lbl: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(e_bmp_lbl, tr_xy(24.0f32, 22.0f32))
+    let _ = transforms.insert(e_bmp_lbl, tr_xy(38.0f32, 48.0f32))
     let _ = texts.insert(
         e_bmp_lbl,
-        plasma.render_text.Text2D.new("BITMAP FONT + RTL BIDI DEMO", f_bmp, amber)
-            .with_scale(1.0f32)
+        plasma.render_text.Text2D.new("BITMAP FONT + RTL BIDI", f_bmp, amber)
+            .with_scale(2.0f32)
             .with_layer(2),
     )
 
     let e_bmp_1: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(e_bmp_1, tr_xy(24.0f32, 48.0f32))
+    let _ = transforms.insert(e_bmp_1, tr_xy(38.0f32, 88.0f32))
     let _ = texts.insert(
         e_bmp_1,
         plasma.render_text.Text2D.new(
@@ -364,21 +367,21 @@ pub fn render_showcase_frame(
             f_bmp,
             white,
         )
-            .with_scale(1.5f32)
+            .with_scale(2.0f32)
             .with_layer(2),
     )
 
     let e_bmp_rtl: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(e_bmp_rtl, tr_xy(24.0f32, 128.0f32))
+    let _ = transforms.insert(e_bmp_rtl, tr_xy(38.0f32, 188.0f32))
     let _ = texts.insert(
         e_bmp_rtl,
         plasma.render_text.Text2D.new("RTL ORDER (123) [OK]", f_bmp, cyan)
-            .with_scale(1.5f32)
+            .with_scale(2.0f32)
             .with_direction(.Rtl)
             .with_layer(2),
     )
 
-    let cam: plasma.render_2d.Camera2D = plasma.render_2d.Camera2D.new(800u32, 520u32)
+    let cam: plasma.render_2d.Camera2D = plasma.render_2d.Camera2D.new(1120u32, 700u32)
     let list: plasma.render_2d.DrawList2D = plasma.render_2d.DrawList2D.new()
     list.begin_frame(cam, 0.0f32)
     plasma.render_2d.sys_collect_quads(transforms, quads, cam, mut list)
@@ -389,9 +392,10 @@ pub fn render_showcase_frame(
         plasma.rhi.software.AtlasBinding.nearest(1u32, move sw_bmp),
         plasma.rhi.software.AtlasBinding.linear(2u32, move sw_ttf_title),
         plasma.rhi.software.AtlasBinding.linear(3u32, move sw_ttf_body),
-        plasma.rhi.software.AtlasBinding.linear(4u32, move sw_otf),
+        plasma.rhi.software.AtlasBinding.linear(4u32, move sw_otf_title),
+        plasma.rhi.software.AtlasBinding.linear(5u32, move sw_otf_body),
     ]
-    let fb: plasma.rhi.software.Framebuffer = plasma.rhi.software.Framebuffer.new(800u32, 520u32)
+    let fb: plasma.rhi.software.Framebuffer = plasma.rhi.software.Framebuffer.new(1120u32, 700u32)
     plasma.rhi.software.rasterize_2d_with_atlases(
         mut fb,
         list.header(),
@@ -435,11 +439,11 @@ pub fn render_layout_golden_frame() -> plasma.rhi.software.Framebuffer fails { p
     let _ = quads.insert(b3, plasma.render_2d.Quad.rounded_rect(188.0f32, 280.0f32, 8.0f32, box_bg))
 
     let t_title: plasma.entity.EntityId = alloc.spawn()?
-    let _ = transforms.insert(t_title, tr_xy(-295.0f32, -162.0f32))
+    let _ = transforms.insert(t_title, tr_xy(-296.0f32, -162.0f32))
     let _ = texts.insert(
         t_title,
-        plasma.render_text.Text2D.new("GOLDEN LAYOUT: ALIGNMENT + WORD WRAPPING", f_bmp, white)
-            .with_scale(1.5f32)
+        plasma.render_text.Text2D.new("GOLDEN LAYOUT: ALIGN + WRAP", f_bmp, white)
+            .with_scale(2.0f32)
             .with_layer(2),
     )
 
@@ -448,8 +452,8 @@ pub fn render_layout_golden_frame() -> plasma.rhi.software.Framebuffer fails { p
     let _ = texts.insert(
         t1,
         plasma.render_text.Text2D.new("ALIGN: LEFT\n\nPlasma ECS text layout wraps words cleanly across lines.", f_bmp, cyan)
-            .with_scale(1.5f32)
-            .with_max_width(114.0f32)
+            .with_scale(2.0f32)
+            .with_max_width(86.0f32)
             .with_align(.Left)
             .with_layer(2),
     )
@@ -459,8 +463,8 @@ pub fn render_layout_golden_frame() -> plasma.rhi.software.Framebuffer fails { p
     let _ = texts.insert(
         t2,
         plasma.render_text.Text2D.new("ALIGN: CENTER\n\nPlasma ECS text layout wraps words cleanly across lines.", f_bmp, amber)
-            .with_scale(1.5f32)
-            .with_max_width(114.0f32)
+            .with_scale(2.0f32)
+            .with_max_width(86.0f32)
             .with_align(.Center)
             .with_layer(2),
     )
@@ -470,8 +474,8 @@ pub fn render_layout_golden_frame() -> plasma.rhi.software.Framebuffer fails { p
     let _ = texts.insert(
         t3,
         plasma.render_text.Text2D.new("ALIGN: RIGHT\n\nPlasma ECS text layout wraps words cleanly across lines.", f_bmp, teal)
-            .with_scale(1.5f32)
-            .with_max_width(114.0f32)
+            .with_scale(2.0f32)
+            .with_max_width(86.0f32)
             .with_align(.Right)
             .with_layer(2),
     )
