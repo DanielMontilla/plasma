@@ -469,12 +469,92 @@ priv fn rasterize_mesh_3d(
     }
 }
 
+priv fn rasterize_custom_mesh_3d(
+    mut fb: Framebuffer,
+    frame: Frame3DInput,
+    inst: Instance3DInput,
+    mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
+    vertices: [plasma.rhi.drawlist.Vertex3D],
+    indices: [u32],
+) needs {} {
+    let desc_idx: u64 = inst.mesh_id.to_u64()
+    if desc_idx >= mesh_descs.len() {
+        return
+    }
+    let desc: plasma.rhi.drawlist.MeshDesc3D = mesh_descs[desc_idx]
+    let first_v: u64 = desc.first_vertex.to_u64()
+    let v_count: u64 = desc.vertex_count.to_u64()
+    let first_i: u64 = desc.first_index.to_u64()
+    let i_count: u64 = desc.index_count.to_u64()
+    if first_v + v_count > vertices.len() || first_i + i_count > indices.len() || i_count < 3u64 {
+        return
+    }
+
+    let (base_r, base_g, base_b, base_af): (f32, f32, f32, f32) = plasma.rhi.unpack_rgba_f32(inst.rgba)
+    let base_a: u8 = plasma.math.clamp_f32(base_af * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    if base_a == 0u8 {
+        return
+    }
+    let fw: f32 = fb.width.to_f32()
+    let fh: f32 = fb.height.to_f32()
+    let empty: ClipVert3D = empty_clip_vert()
+
+    let tri_count: u64 = i_count / 3u64
+    for ti in 0..tri_count {
+        let idx0: u64 = indices[first_i + ti * 3u64].to_u64()
+        let idx1: u64 = indices[first_i + ti * 3u64 + 1u64].to_u64()
+        let idx2: u64 = indices[first_i + ti * 3u64 + 2u64].to_u64()
+        if idx0 >= v_count || idx1 >= v_count || idx2 >= v_count {
+            continue
+        }
+        let rv0: plasma.rhi.drawlist.Vertex3D = vertices[first_v + idx0]
+        let rv1: plasma.rhi.drawlist.Vertex3D = vertices[first_v + idx1]
+        let rv2: plasma.rhi.drawlist.Vertex3D = vertices[first_v + idx2]
+        let u0: UnitVertex = UnitVertex {
+            pos: plasma.math.Vec3.new(rv0.pos_x, rv0.pos_y, rv0.pos_z),
+            normal: plasma.math.Vec3.new(rv0.normal_x, rv0.normal_y, rv0.normal_z),
+        }
+        let u1: UnitVertex = UnitVertex {
+            pos: plasma.math.Vec3.new(rv1.pos_x, rv1.pos_y, rv1.pos_z),
+            normal: plasma.math.Vec3.new(rv1.normal_x, rv1.normal_y, rv1.normal_z),
+        }
+        let u2: UnitVertex = UnitVertex {
+            pos: plasma.math.Vec3.new(rv2.pos_x, rv2.pos_y, rv2.pos_z),
+            normal: plasma.math.Vec3.new(rv2.normal_x, rv2.normal_y, rv2.normal_z),
+        }
+        let poly: [ClipVert3D; 8] = [
+            transform_to_clip(u0, inst.model, frame.view_proj),
+            transform_to_clip(u1, inst.model, frame.view_proj),
+            transform_to_clip(u2, inst.model, frame.view_proj),
+            empty, empty, empty, empty, empty,
+        ]
+        let (p1, c1) = clip_poly_plane_3d(poly, 3u64, 0u32)
+        if c1 >= 3u64 {
+            let (p2, c2) = clip_poly_plane_3d(p1, c1, 1u32)
+            if c2 >= 3u64 {
+                let (p3, c3) = clip_poly_plane_3d(p2, c2, 2u32)
+                if c3 >= 3u64 {
+                    let s0: ScreenVert3D = project_clip_vert_3d(p3[0u64], fw, fh)
+                    for i in 1u64..(c3 - 1u64) {
+                        let s1: ScreenVert3D = project_clip_vert_3d(p3[i], fw, fh)
+                        let s2: ScreenVert3D = project_clip_vert_3d(p3[i + 1u64], fw, fh)
+                        rasterize_screen_tri_3d(mut fb, frame, s0, s1, s2, base_r, base_g, base_b, base_a)
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn rasterize_3d_pass(
     mut fb: Framebuffer,
     frame: Frame3DInput,
     instances: [Instance3DInput],
     box_tris: [UnitTriangle],
     sphere_tris: [UnitTriangle],
+    mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
+    vertices: [plasma.rhi.drawlist.Vertex3D],
+    indices: [u32],
 ) needs {} {
     fb.clear(Rgba8.from_packed(frame.clear_rgba))
     for i in 0..instances.len() {
@@ -482,6 +562,8 @@ priv fn rasterize_3d_pass(
             rasterize_mesh_3d(mut fb, frame, instances[i], box_tris)
         } else if instances[i].mesh_kind == MESH_KIND_SPHERE {
             rasterize_mesh_3d(mut fb, frame, instances[i], sphere_tris)
+        } else if instances[i].mesh_kind == MESH_KIND_CUSTOM {
+            rasterize_custom_mesh_3d(mut fb, frame, instances[i], mesh_descs, vertices, indices)
         }
     }
 }
@@ -492,6 +574,28 @@ pub fn rasterize_3d_frame(
     frame: Frame3DInput,
     instances: [Instance3DInput],
 ) needs {} {
+    let empty_descs: Vec<plasma.rhi.drawlist.MeshDesc3D> = Vec.new()
+    let empty_verts: Vec<plasma.rhi.drawlist.Vertex3D> = Vec.new()
+    let empty_indices: Vec<u32> = Vec.new()
+    rasterize_3d_frame_with_meshes(
+        mut fb,
+        frame,
+        instances,
+        empty_descs.view_of(),
+        empty_verts.view_of(),
+        empty_indices.view_of(),
+    )
+}
+
+/// Internal 3D frame rasterizer supporting both built-in primitives and custom indexed meshes.
+pub fn rasterize_3d_frame_with_meshes(
+    mut fb: Framebuffer,
+    frame: Frame3DInput,
+    instances: [Instance3DInput],
+    mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
+    vertices: [plasma.rhi.drawlist.Vertex3D],
+    indices: [u32],
+) needs {} {
     if fb.width == 0u32 || fb.height == 0u32 {
         return
     }
@@ -501,7 +605,16 @@ pub fn rasterize_3d_frame(
     if frame.msaa_4x {
         let msaa_fb: Framebuffer = Framebuffer.new(fb.width * 2u32, fb.height * 2u32)
         msaa_fb.blend = fb.blend
-        rasterize_3d_pass(mut msaa_fb, frame, instances, box_tris.view_of(), sphere_tris.view_of())
+        rasterize_3d_pass(
+            mut msaa_fb,
+            frame,
+            instances,
+            box_tris.view_of(),
+            sphere_tris.view_of(),
+            mesh_descs,
+            vertices,
+            indices,
+        )
         let resolved: Framebuffer = msaa_fb.resolve_msaa_2x()
         for i in 0..fb.pixels.len() {
             if i < resolved.pixels.len() {
@@ -514,6 +627,15 @@ pub fn rasterize_3d_frame(
             }
         }
     } else {
-        rasterize_3d_pass(mut fb, frame, instances, box_tris.view_of(), sphere_tris.view_of())
+        rasterize_3d_pass(
+            mut fb,
+            frame,
+            instances,
+            box_tris.view_of(),
+            sphere_tris.view_of(),
+            mesh_descs,
+            vertices,
+            indices,
+        )
     }
 }
