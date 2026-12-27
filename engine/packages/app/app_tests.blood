@@ -255,3 +255,92 @@ test "advance_clock and end_tick step deterministically and clear keyboard edges
     assert app.config.tick_rate_hz == 50u32
     assert app.is_dirty()
 }
+
+test "App.ingest_mouse, step_active_camera_controller, sys_update_app_cameras, and 3D frustum culling" {
+    let app: App = App.new(AppConfig.default().with_viewport(800u32, 800u32))
+
+    // Orthographic 2D camera is unaffected by 3D camera controller.
+    let .Some(id_2d) = app.spawn_camera(Camera.orthographic_2d(1.0f32, 2.0f32, 1.0f32)) else {
+        assert false
+        return
+    }
+    assert !app.step_active_camera_controller(plasma.render_3d.CameraController.free(), 0.05f32)
+
+    // Spawn an active 3D perspective camera at (0, 0, 10) looking at origin.
+    let .Some(id_3d) = app.spawn_camera(
+        Camera.perspective_3d(
+            plasma.math.Vec3.new(0.0f32, 0.0f32, 10.0f32),
+            plasma.math.Vec3.zero(),
+            std.f32.HALF_PI,
+            1.0f32,
+            25.0f32,
+        ),
+    ) else {
+        assert false
+        return
+    }
+
+    // Spawn one visible box at origin and one culled box behind the camera at z = 20.
+    let .Some(e_vis) = app.spawn_entity() else {
+        assert false
+        return
+    }
+    app.transforms_3d.insert(e_vis, plasma.math.Transform3D.from_xyz(0.0f32, 0.0f32, 0.0f32))
+    app.meshes_3d.insert(e_vis, plasma.render_3d.Mesh3D.box(plasma.rhi.pack_rgba(50u8, 180u8, 255u8, 255u8)))
+
+    let .Some(e_behind) = app.spawn_entity() else {
+        assert false
+        return
+    }
+    app.transforms_3d.insert(e_behind, plasma.math.Transform3D.from_xyz(0.0f32, 0.0f32, 20.0f32))
+    app.meshes_3d.insert(e_behind, plasma.render_3d.Mesh3D.box(plasma.rhi.pack_rgba(255u8, 50u8, 50u8, 255u8)))
+
+    let mode: CameraMode = app.render_frame(.Web, .WebGpu) catch {
+        _ => {
+            assert false
+            .Mode2D
+        },
+    }
+    assert mode == .Mode3D
+    assert app.draw_list_3d.header().instance_count == 1u32
+    assert app.draw_list_3d.header().culled_count == 1u32
+
+    // Ingest mouse drag and step_active_camera_controller in Orbit mode.
+    app.ingest_mouse(plasma.input.MouseEvent { kind: .Press(.Left), x: 100, y: 100, mods: plasma.input.Modifiers.none() })
+    app.ingest_mouse(plasma.input.MouseEvent { kind: .Move, x: 150, y: 100, mods: plasma.input.Modifiers.none() })
+    assert app.mouse.dx == 50
+    assert app.mouse.is_held(.Left)
+
+    assert app.step_active_camera_controller(plasma.render_3d.CameraController.orbit(), 0.016f32)
+    assert app.is_dirty()
+    let .Some(orbited) = app.active_camera() else {
+        assert false
+        return
+    }
+    assert std.f32.abs(orbited.position.x) > 0.5f32
+
+    // end_tick clears mouse deltas while preserving held button; FocusLost releases held mouse button.
+    app.end_tick()
+    assert app.mouse.dx == 0
+    assert app.mouse.is_held(.Left)
+    app.ingest_focus(.Lost)
+    assert !app.mouse.is_held(.Left)
+
+    // sys_update_app_cameras updates 3D cameras and leaves 2D cameras untouched.
+    let controllers: plasma.storage.SparseSet<plasma.render_3d.CameraController> = plasma.storage.SparseSet.new()
+    controllers.insert(id_2d, plasma.render_3d.CameraController.first_person())
+    controllers.insert(id_3d, plasma.render_3d.CameraController.first_person())
+
+    let before_2d: plasma.math.Vec3 = app.cameras.get(id_2d)?.position
+    let before_3d: plasma.math.Vec3 = app.cameras.get(id_3d)?.position
+    app.ingest_key(
+        plasma.input.KeyboardEvent {
+            key: .Char(std.text.Char('w')),
+            phase: .Press,
+            mods: plasma.input.Modifiers.none(),
+        },
+    )
+    sys_update_app_cameras(mut app.cameras, controllers, app.keyboard, app.mouse, 0.1f32)
+    assert app.cameras.get(id_2d)?.position == before_2d
+    assert app.cameras.get(id_3d)?.position != before_3d
+}

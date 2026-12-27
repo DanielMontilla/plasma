@@ -333,7 +333,8 @@ pub fn KeyboardState.any_repeated(state: KeyboardState, keys: [KeyCode]) -> bool
     false
 }
 
-/// Retained per-tick mouse input state tracking buttons, pointer coordinates, and scroll deltas.
+/// Retained per-tick mouse input state tracking buttons, pointer coordinates, per-tick motion
+/// deltas, and scroll deltas.
 @derive(Eq)
 pub struct MouseState {
     priv buttons_held: Vec<MouseButton>
@@ -341,9 +342,12 @@ pub struct MouseState {
     priv buttons_just_released: Vec<MouseButton>
     pub x: i32
     pub y: i32
+    pub dx: i32
+    pub dy: i32
     pub scroll_dx: i32
     pub scroll_dy: i32
     pub focused: bool
+    priv has_position: bool
 }
 
 /// Constructs an empty `MouseState`.
@@ -354,9 +358,12 @@ pub fn MouseState.new() -> MouseState needs {} {
         buttons_just_released: Vec.with_capacity(8),
         x: 0,
         y: 0,
+        dx: 0,
+        dy: 0,
         scroll_dx: 0,
         scroll_dy: 0,
         focused: true,
+        has_position: false,
     }
 }
 
@@ -368,19 +375,26 @@ pub fn MouseState.release_all(mut state: MouseState) needs {} {
     state.buttons_held.clear()
 }
 
-/// Clears per-tick button edge sets and scroll deltas while preserving held buttons and cursor position.
-/// Call once per fixed simulation tick.
+/// Clears per-tick button edge sets, motion deltas, and scroll deltas while preserving held buttons
+/// and cursor position. Call once per fixed simulation tick.
 pub fn MouseState.clear_edges(mut state: MouseState) needs {} {
     state.buttons_just_pressed.clear()
     state.buttons_just_released.clear()
+    state.dx = 0
+    state.dy = 0
     state.scroll_dx = 0
     state.scroll_dy = 0
 }
 
 /// Applies a `MouseEvent` to `state`.
 pub fn MouseState.ingest(mut state: MouseState, event: MouseEvent) needs {} {
+    if state.has_position {
+        state.dx += event.x - state.x
+        state.dy += event.y - state.y
+    }
     state.x = event.x
     state.y = event.y
+    state.has_position = true
     match event.kind {
         .Press(btn) => {
             if !contains_button(state.buttons_held, btn) {
@@ -399,7 +413,9 @@ pub fn MouseState.ingest(mut state: MouseState, event: MouseEvent) needs {} {
         .ScrollDown => { state.scroll_dy += 1 },
         .ScrollLeft => { state.scroll_dx -= 1 },
         .ScrollRight => { state.scroll_dx += 1 },
-        .Leave => {},
+        .Leave => {
+            state.has_position = false
+        },
     }
 }
 
@@ -418,6 +434,7 @@ pub fn MouseState.ingest_focus(mut state: MouseState, event: FocusEvent) needs {
         },
         .Lost => {
             state.focused = false
+            state.has_position = false
             state.release_all()
         },
     }

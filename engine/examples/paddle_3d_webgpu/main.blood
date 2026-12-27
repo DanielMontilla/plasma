@@ -59,6 +59,15 @@ pub enum PaddleAction {
     MoveLeft
     MoveRight
     Reset
+    CycleCameraMode
+}
+
+/// Active camera control mode for `Paddle3DSession`.
+@derive(Copy, Eq, Hash, Show)
+pub enum CameraViewMode {
+    Follow
+    Orbit
+    Free
 }
 
 /// Explicit 3D ECS paddle and ping pong ball simulation built on `plasma.render_3d` and `plasma.input`.
@@ -70,6 +79,9 @@ pub struct Paddle3DSession {
     pub handle_entity: plasma.entity.EntityId
     pub ball_entity: plasma.entity.EntityId
     pub camera: plasma.render_3d.Camera3D
+    pub camera_view_mode: CameraViewMode
+    pub orbit_controller: plasma.render_3d.CameraController
+    pub free_controller: plasma.render_3d.CameraController
     pub render_settings: plasma.render_3d.RenderSettings3D
     pub draw_list: plasma.render_3d.DrawList3D
     pub tick_state: plasma.schedule.TickState
@@ -205,8 +217,10 @@ priv fn sync_scene_transforms(mut s: Paddle3DSession) needs {} {
         ),
     )
 
-    s.camera.position = plasma.math.Vec3.new(0.0f32, 2.6f32, 0.0f32)
-    s.camera.target = orbit_pos(s.camera_angle, ORBIT_RADIUS, 0.85f32)
+    if s.camera_view_mode == .Follow {
+        s.camera.position = plasma.math.Vec3.new(0.0f32, 2.6f32, 0.0f32)
+        s.camera.target = orbit_pos(s.camera_angle, ORBIT_RADIUS, 0.85f32)
+    }
 }
 
 priv fn rebuild_draw_list(mut s: Paddle3DSession) needs {} {
@@ -279,6 +293,7 @@ pub fn Paddle3DSession.new(width_px: u32, height_px: u32) -> Paddle3DSession nee
     actions.bind_keys(.MoveLeft, [.ArrowLeft, .Char(std.text.Char('a'))])
     actions.bind_keys(.MoveRight, [.ArrowRight, .Char(std.text.Char('d'))])
     actions.bind(.Reset, .Char(std.text.Char('r')))
+    actions.bind(.CycleCameraMode, .Char(std.text.Char('c')))
 
     let session: Paddle3DSession = Paddle3DSession {
         entities: plasma.entity.EntityAllocator.new(),
@@ -288,6 +303,9 @@ pub fn Paddle3DSession.new(width_px: u32, height_px: u32) -> Paddle3DSession nee
         handle_entity: plasma.entity.EntityId.new(0u32, 0u32),
         ball_entity: plasma.entity.EntityId.new(0u32, 0u32),
         camera: default_camera(width_px, height_px),
+        camera_view_mode: .Follow,
+        orbit_controller: plasma.render_3d.CameraController.orbit(),
+        free_controller: plasma.render_3d.CameraController.free(),
         render_settings: plasma.render_3d.RenderSettings3D.default(),
         draw_list: plasma.render_3d.DrawList3D.with_capacity(16),
         tick_state: plasma.schedule.TickState.new(FIXED_DELTA_SECONDS),
@@ -394,6 +412,15 @@ pub fn Paddle3DSession.push_focus(mut s: Paddle3DSession, gained: bool) needs {}
 }
 
 priv fn step_input_phase(mut s: Paddle3DSession) needs {} {
+    if s.actions.just_pressed(s.keyboard, .CycleCameraMode) {
+        s.camera_view_mode = match s.camera_view_mode {
+            .Follow => .Orbit,
+            .Orbit => .Free,
+            .Free => .Follow,
+        }
+        s.dirty = true
+    }
+
     if s.actions.just_pressed(s.keyboard, .Reset) {
         s.paddle_angle = 0.0f32
         s.paddle_omega = 0.0f32
@@ -411,6 +438,20 @@ priv fn step_input_phase(mut s: Paddle3DSession) needs {} {
         sync_scene_transforms(mut s)
         s.dirty = true
         return
+    }
+
+    match s.camera_view_mode {
+        .Orbit => {
+            s.orbit_controller.step(mut s.camera, s.keyboard, s.mouse, FIXED_DT)
+            s.dirty = true
+            return
+        },
+        .Free => {
+            s.free_controller.step(mut s.camera, s.keyboard, s.mouse, FIXED_DT)
+            s.dirty = true
+            return
+        },
+        .Follow => {},
     }
 
     let move_left: bool = s.actions.is_held(s.keyboard, .MoveLeft)
@@ -697,6 +738,13 @@ pub fn paddle3d_misses(handle: u64) -> u32 {
 pub fn paddle3d_instance_count(handle: u64) -> u32 {
     std.hot.with_box<WasmPaddle3DHost, u32>(handle) { host =>
         host.session.draw_list.header().instance_count
+    }
+}
+
+@export("paddle3d_culled_count")
+pub fn paddle3d_culled_count(handle: u64) -> u32 {
+    std.hot.with_box<WasmPaddle3DHost, u32>(handle) { host =>
+        host.session.draw_list.header().culled_count
     }
 }
 

@@ -50,8 +50,11 @@ test "initial scene builds valid 256B-aligned DrawList3D with box primitives and
     assert state.target_lane == 1i32
     assert !state.game_over
 
-    // Player + track + 2 curbs + 2 active lane dividers * 10 rows = 24 box instances.
-    assert hdr.instance_count == 24u32
+    // Player + track + 2 curbs + 2 active lane dividers * 10 rows = 24 visible box meshes;
+    // 2 lane-divider markers at z = 12.0 behind the camera (z = 8.2) are frustum-culled.
+    assert hdr.instance_count == 22u32
+    assert hdr.culled_count == 2u32
+    assert hdr.instance_count + hdr.culled_count == 24u32
     for i in 0..instances.len() {
         assert instances[i].mesh_kind == plasma.rhi.drawlist.MESH_KIND_BOX
     }
@@ -298,4 +301,27 @@ test "hidden lane dividers use Mesh3D.visible == false with non-zero scale" {
     }
     assert visible_count == 2u32 * MARKER_ROWS
     assert hidden_count == 4u32 * MARKER_ROWS
+}
+
+test "spawning an obstacle behind the camera increases DrawList3D culled_count" {
+    let (app, state): (plasma.app.App, GameState) = init()
+    let _ = app.render_frame(.Web, .WebGpu) catch {
+        _ => {
+            assert false
+            .Mode2D
+        },
+    }
+    let base_instances: u32 = app.draw_list_3d.header().instance_count
+    let base_culled: u32 = app.draw_list_3d.header().culled_count
+
+    // Spawn an obstacle well behind the camera (cam_z = 8.2) -> culled without adding an instance.
+    let _ = state.spawn_obstacle(mut app, 1i32, .Full, 20.0f32)
+    let _ = app.render_frame(.Web, .WebGpu) catch {
+        _ => {
+            assert false
+            .Mode2D
+        },
+    }
+    assert app.draw_list_3d.header().instance_count == base_instances
+    assert app.draw_list_3d.header().culled_count == base_culled + 1u32
 }

@@ -195,6 +195,43 @@ pub fn Camera.to_camera_3d(
     }
 }
 
+/// Applies `ctrl` to `cam` when `cam` is a `Perspective3D` camera, returning `true` if updated.
+/// Leaves `Orthographic2D` cameras unchanged and returns `false`.
+pub fn Camera.apply_controller(
+    mut cam: Camera,
+    ctrl: plasma.render_3d.CameraController,
+    keyboard: plasma.input.KeyboardState,
+    mouse: plasma.input.MouseState,
+    dt: f32,
+) -> bool needs {} {
+    let .Some(cam_3d) = cam.to_camera_3d(1u32, 1u32) else {
+        return false
+    }
+    ctrl.step(mut cam_3d, keyboard, mouse, dt)
+    cam.position = cam_3d.position
+    cam.projection = .Perspective3D {
+        target: cam_3d.target,
+        up: cam_3d.up,
+        fov_y_rad: cam_3d.fov_y_rad,
+        near: cam_3d.near,
+        far: cam_3d.far,
+    }
+    true
+}
+
+/// Pure ECS system (`needs {}`): updates every entity with `(Camera, CameraController)` from input state.
+pub fn sys_update_app_cameras(
+    mut cameras: plasma.storage.SparseSet<Camera>,
+    controllers: plasma.storage.SparseSet<plasma.render_3d.CameraController>,
+    keyboard: plasma.input.KeyboardState,
+    mouse: plasma.input.MouseState,
+    dt: f32,
+) needs {} {
+    plasma.storage.query_2_mut_a(mut cameras, controllers) { _entity, mut cam, ctrl =>
+        let _: bool = cam.apply_controller(ctrl, keyboard, mouse, dt)
+    }
+}
+
 /// Validates that `mode` is supported by both `target` and `renderer`.
 pub fn validate_camera_support(
     mode: CameraMode,
@@ -492,10 +529,38 @@ pub fn App.ingest_key(mut app: App, ev: plasma.input.KeyboardEvent) needs {} {
     app.dirty = true
 }
 
-/// Ingests a `FocusEvent` into `app.keyboard` and marks the frame dirty.
+/// Ingests a `MouseEvent` into `app.mouse` and marks the frame dirty.
+pub fn App.ingest_mouse(mut app: App, ev: plasma.input.MouseEvent) needs {} {
+    app.mouse.ingest(ev)
+    app.dirty = true
+}
+
+/// Ingests a `FocusEvent` into `app.keyboard` and `app.mouse` and marks the frame dirty.
 pub fn App.ingest_focus(mut app: App, ev: plasma.input.FocusEvent) needs {} {
     app.keyboard.ingest_focus(ev)
+    app.mouse.ingest_focus(ev)
     app.dirty = true
+}
+
+/// Steps the active 3D camera in `app.cameras` using `ctrl`, `app.keyboard`, and `app.mouse`.
+/// Returns `true` and marks `app.dirty` when an active `Perspective3D` camera was updated.
+pub fn App.step_active_camera_controller(
+    mut app: App,
+    ctrl: plasma.render_3d.CameraController,
+    dt: f32,
+) -> bool needs {} {
+    let .Some(active_id) = app.active_camera_entity() else {
+        return false
+    }
+    let .Some(cam) = app.active_camera() else {
+        return false
+    }
+    if !cam.apply_controller(ctrl, app.keyboard, app.mouse, dt) {
+        return false
+    }
+    app.cameras.insert(active_id, cam)
+    app.dirty = true
+    true
 }
 
 /// Marks the application frame as needing re-render.
@@ -539,9 +604,10 @@ pub fn App.advance_clock(mut app: App, now_ns: u64) -> u64 needs {} {
     ) { _phase, _state => {} }
 }
 
-/// Finalizes a fixed simulation tick by clearing per-tick keyboard edges and advancing `sim_time_sec`.
+/// Finalizes a fixed simulation tick by clearing per-tick keyboard/mouse edges and advancing `sim_time_sec`.
 pub fn App.end_tick(mut app: App) needs {} {
     app.keyboard.clear_edges()
+    app.mouse.clear_edges()
     app.sim_time_sec += app.fixed_dt()
 }
 

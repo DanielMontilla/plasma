@@ -160,6 +160,58 @@ test "MouseState tracks mouse buttons, coordinates, scroll deltas, and focus los
     assert mouse.just_released(.Right)
 }
 
+test "MouseState tracks per-tick deltas without initial jump and resets on Leave and FocusLost" {
+    let mouse: MouseState = MouseState.new()
+    assert mouse.dx == 0
+    assert mouse.dy == 0
+
+    // First event establishes position without producing a jump delta.
+    mouse.ingest(MouseEvent { kind: .Move, x: 100, y: 200, mods: Modifiers.none() })
+    assert mouse.x == 100
+    assert mouse.y == 200
+    assert mouse.dx == 0
+    assert mouse.dy == 0
+
+    // Multiple moves in the same tick accumulate deltas.
+    mouse.ingest(MouseEvent { kind: .Move, x: 112, y: 195, mods: Modifiers.none() })
+    mouse.ingest(MouseEvent { kind: .Move, x: 120, y: 210, mods: Modifiers.none() })
+    assert mouse.x == 120
+    assert mouse.y == 210
+    assert mouse.dx == 20
+    assert mouse.dy == 10
+
+    // clear_edges resets dx/dy while preserving cursor position.
+    mouse.clear_edges()
+    assert mouse.dx == 0
+    assert mouse.dy == 0
+    assert mouse.x == 120
+    assert mouse.y == 210
+
+    // Subsequent move computes delta from preserved position.
+    mouse.ingest(MouseEvent { kind: .Move, x: 115, y: 200, mods: Modifiers.none() })
+    assert mouse.dx == -5
+    assert mouse.dy == -10
+    mouse.clear_edges()
+
+    // Leave clears position anchor so re-entry does not produce a jump.
+    mouse.ingest(MouseEvent { kind: .Leave, x: 115, y: 200, mods: Modifiers.none() })
+    mouse.clear_edges()
+    mouse.ingest(MouseEvent { kind: .Move, x: 400, y: 500, mods: Modifiers.none() })
+    assert mouse.x == 400
+    assert mouse.y == 500
+    assert mouse.dx == 0
+    assert mouse.dy == 0
+
+    // FocusLost also clears position anchor so refocused pointer does not jump.
+    mouse.ingest_focus(.Lost)
+    mouse.clear_edges()
+    mouse.ingest(MouseEvent { kind: .Move, x: 10, y: 20, mods: Modifiers.none() })
+    assert mouse.x == 10
+    assert mouse.y == 20
+    assert mouse.dx == 0
+    assert mouse.dy == 0
+}
+
 test "late Repeat after Release and two-key release never stick keys held" {
     let keyboard: KeyboardState = KeyboardState.new(true)
     let das: DirectionalDas = DirectionalDas.new(3, 2)

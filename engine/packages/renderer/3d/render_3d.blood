@@ -163,6 +163,400 @@ pub fn Camera3D.view_projection_matrix(cam: Camera3D) -> plasma.math.Mat4 needs 
     plasma.math.Mat4.mul(cam.projection_matrix(), cam.view_matrix())
 }
 
+/// Extracts the six normalized Gribb-Hartmann view-frustum planes for `cam`.
+pub fn Camera3D.frustum(cam: Camera3D) -> plasma.math.Frustum needs {} {
+    plasma.math.Frustum.from_view_proj(cam.view_projection_matrix())
+}
+
+// --- Pure 3D Camera Movement, Rotation & Input Controllers (`needs {}`) ---
+
+priv const CAM_MIN_DIST: f32 = 0.05f32
+priv const CAM_MAX_PITCH_RAD: f32 = 1.553343f32 // 89 degrees
+
+/// Options controlling `Camera3D.pitch` behavior.
+@derive(Copy, Eq, Show)
+pub struct PitchOptions {
+    pub lock_view: bool = true
+    pub rotate_around_target: bool = false
+    pub rotate_up: bool = false
+}
+
+priv fn vec3_rotate_axis(
+    v: plasma.math.Vec3,
+    axis: plasma.math.Vec3,
+    angle_rad: f32,
+) -> plasma.math.Vec3 needs {} {
+    let n: plasma.math.Vec3 = plasma.math.Vec3.normalize(axis)
+    if plasma.math.Vec3.length_squared(n) < 1.0e-6f32 {
+        return v
+    }
+    plasma.math.Quat.from_axis_angle(n, angle_rad).rotate_vec3(v)
+}
+
+/// Returns the unit forward direction vector from `cam.position` toward `cam.target`.
+pub fn Camera3D.forward(cam: Camera3D) -> plasma.math.Vec3 needs {} {
+    let f: plasma.math.Vec3 = plasma.math.Vec3.normalize(plasma.math.Vec3.sub(cam.target, cam.position))
+    if plasma.math.Vec3.length_squared(f) < 1.0e-6f32 {
+        plasma.math.Vec3.new(0.0f32, 0.0f32, -1.0f32)
+    } else {
+        f
+    }
+}
+
+/// Returns the unit up direction vector of `cam`.
+pub fn Camera3D.up_dir(cam: Camera3D) -> plasma.math.Vec3 needs {} {
+    let u: plasma.math.Vec3 = plasma.math.Vec3.normalize(cam.up)
+    if plasma.math.Vec3.length_squared(u) < 1.0e-6f32 {
+        plasma.math.Vec3.unit_y()
+    } else {
+        u
+    }
+}
+
+/// Returns the unit right direction vector of `cam` (`normalize(forward x up)`).
+pub fn Camera3D.right(cam: Camera3D) -> plasma.math.Vec3 needs {} {
+    let f: plasma.math.Vec3 = cam.forward()
+    let u: plasma.math.Vec3 = cam.up_dir()
+    let r: plasma.math.Vec3 = plasma.math.Vec3.normalize(plasma.math.Vec3.cross(f, u))
+    if plasma.math.Vec3.length_squared(r) < 1.0e-6f32 {
+        plasma.math.Vec3.unit_x()
+    } else {
+        r
+    }
+}
+
+/// Translates `cam.position` and `cam.target` along `cam.forward()` by `distance`.
+/// When `move_in_world_plane` is `true`, projects the movement vector onto the horizontal XZ plane.
+pub fn Camera3D.move_forward(mut cam: Camera3D, distance: f32, move_in_world_plane: bool) needs {} {
+    let fwd: plasma.math.Vec3 = cam.forward()
+    if move_in_world_plane {
+        fwd = plasma.math.Vec3.normalize(plasma.math.Vec3.new(fwd.x, 0.0f32, fwd.z))
+    }
+    let delta: plasma.math.Vec3 = plasma.math.Vec3.scale(fwd, distance)
+    cam.position = plasma.math.Vec3.add(cam.position, delta)
+    cam.target = plasma.math.Vec3.add(cam.target, delta)
+}
+
+/// Translates `cam.position` and `cam.target` along `cam.right()` by `distance`.
+/// When `move_in_world_plane` is `true`, projects the movement vector onto the horizontal XZ plane.
+pub fn Camera3D.move_right(mut cam: Camera3D, distance: f32, move_in_world_plane: bool) needs {} {
+    let right: plasma.math.Vec3 = cam.right()
+    if move_in_world_plane {
+        right = plasma.math.Vec3.normalize(plasma.math.Vec3.new(right.x, 0.0f32, right.z))
+    }
+    let delta: plasma.math.Vec3 = plasma.math.Vec3.scale(right, distance)
+    cam.position = plasma.math.Vec3.add(cam.position, delta)
+    cam.target = plasma.math.Vec3.add(cam.target, delta)
+}
+
+/// Translates `cam.position` and `cam.target` along `cam.up_dir()` by `distance`.
+pub fn Camera3D.move_up(mut cam: Camera3D, distance: f32) needs {} {
+    let delta: plasma.math.Vec3 = plasma.math.Vec3.scale(cam.up_dir(), distance)
+    cam.position = plasma.math.Vec3.add(cam.position, delta)
+    cam.target = plasma.math.Vec3.add(cam.target, delta)
+}
+
+/// Adjusts the distance between `cam.position` and `cam.target` by `delta`, clamped to `>= 0.05`.
+pub fn Camera3D.move_to_target(mut cam: Camera3D, delta: f32) needs {} {
+    let diff: plasma.math.Vec3 = plasma.math.Vec3.sub(cam.position, cam.target)
+    let dist: f32 = plasma.math.Vec3.length(diff)
+    if dist < 1.0e-5f32 {
+        return
+    }
+    let next_dist: f32 = if dist + delta > CAM_MIN_DIST { dist + delta } else { CAM_MIN_DIST }
+    cam.position = plasma.math.Vec3.add(cam.target, plasma.math.Vec3.scale(diff, next_dist / dist))
+}
+
+/// Rotates `cam` around its up axis by `angle_rad` (orbiting `target` when `rotate_around_target` is `true`).
+pub fn Camera3D.yaw(mut cam: Camera3D, angle_rad: f32, rotate_around_target: bool) needs {} {
+    let up: plasma.math.Vec3 = cam.up_dir()
+    let target_pos: plasma.math.Vec3 = plasma.math.Vec3.sub(cam.target, cam.position)
+    let rotated: plasma.math.Vec3 = vec3_rotate_axis(target_pos, up, angle_rad)
+    if rotate_around_target {
+        cam.position = plasma.math.Vec3.sub(cam.target, rotated)
+    } else {
+        cam.target = plasma.math.Vec3.add(cam.position, rotated)
+    }
+}
+
+/// Rotates `cam` around its right axis by `angle_rad`, clamping pitch to +/- 89 deg when `options.lock_view` is `true`.
+pub fn Camera3D.pitch(mut cam: Camera3D, angle_rad: f32, options: PitchOptions) needs {} {
+    let up: plasma.math.Vec3 = cam.up_dir()
+    let target_pos: plasma.math.Vec3 = plasma.math.Vec3.sub(cam.target, cam.position)
+    let len: f32 = plasma.math.Vec3.length(target_pos)
+    if len < 1.0e-5f32 {
+        return
+    }
+
+    let clamped_angle: f32 = angle_rad
+    if options.lock_view {
+        let f: plasma.math.Vec3 = plasma.math.Vec3.scale(target_pos, 1.0f32 / len)
+        let cos_up: f32 = plasma.math.clamp_f32(plasma.math.Vec3.dot(f, up), -1.0f32, 1.0f32)
+        let cur_pitch: f32 = std.f32.HALF_PI - std.f32.acos(cos_up)
+        let target_pitch: f32 = plasma.math.clamp_f32(cur_pitch + angle_rad, -CAM_MAX_PITCH_RAD, CAM_MAX_PITCH_RAD)
+        clamped_angle = target_pitch - cur_pitch
+    }
+
+    let right: plasma.math.Vec3 = cam.right()
+    let rotated: plasma.math.Vec3 = vec3_rotate_axis(target_pos, right, clamped_angle)
+    if options.rotate_around_target {
+        cam.position = plasma.math.Vec3.sub(cam.target, rotated)
+    } else {
+        cam.target = plasma.math.Vec3.add(cam.position, rotated)
+    }
+    if options.rotate_up {
+        cam.up = plasma.math.Vec3.normalize(vec3_rotate_axis(up, right, clamped_angle))
+    }
+}
+
+/// Rolls `cam.up` around `cam.forward()` by `angle_rad`.
+pub fn Camera3D.roll(mut cam: Camera3D, angle_rad: f32) needs {} {
+    let fwd: plasma.math.Vec3 = cam.forward()
+    cam.up = plasma.math.Vec3.normalize(vec3_rotate_axis(cam.up_dir(), fwd, angle_rad))
+}
+
+/// Pure ECS component configuring an input-driven 3D camera controller.
+@derive(Copy, Eq, Show)
+pub enum CameraController {
+    Orbit {
+        orbit_speed: f32
+        zoom_speed: f32
+        min_distance: f32
+        max_distance: f32
+        auto_orbit_rad_per_sec: f32
+        require_drag_button: Option<plasma.input.MouseButton>
+    }
+    Free {
+        move_speed: f32
+        look_sensitivity: f32
+        zoom_speed: f32
+        require_drag_button: Option<plasma.input.MouseButton>
+    }
+    FirstPerson {
+        move_speed: f32
+        look_sensitivity: f32
+        require_drag_button: Option<plasma.input.MouseButton>
+    }
+}
+
+/// Constructs an orbit `CameraController` with default speed, zoom bounds, and left-drag requirement.
+pub fn CameraController.orbit() -> CameraController needs {} {
+    .Orbit {
+        orbit_speed: 0.008f32,
+        zoom_speed: 0.5f32,
+        min_distance: 1.0f32,
+        max_distance: 50.0f32,
+        auto_orbit_rad_per_sec: 0.0f32,
+        require_drag_button: .Some(.Left),
+    }
+}
+
+/// Constructs a free-fly `CameraController` with default speed, look sensitivity, and left-drag requirement.
+pub fn CameraController.free() -> CameraController needs {} {
+    .Free {
+        move_speed: 8.0f32,
+        look_sensitivity: 0.004f32,
+        zoom_speed: 0.5f32,
+        require_drag_button: .Some(.Left),
+    }
+}
+
+/// Constructs a first-person `CameraController` moving on the horizontal world plane with direct mouse look.
+pub fn CameraController.first_person() -> CameraController needs {} {
+    .FirstPerson {
+        move_speed: 8.0f32,
+        look_sensitivity: 0.004f32,
+        require_drag_button: .None,
+    }
+}
+
+priv fn drag_active(
+    req: Option<plasma.input.MouseButton>,
+    mouse: plasma.input.MouseState,
+) -> bool needs {} {
+    match req {
+        .None => true,
+        .Some(btn) => mouse.is_held(btn),
+    }
+}
+
+priv fn clamp_orbit_distance(mut cam: Camera3D, min_distance: f32, max_distance: f32) needs {} {
+    let diff: plasma.math.Vec3 = plasma.math.Vec3.sub(cam.position, cam.target)
+    let dist: f32 = plasma.math.Vec3.length(diff)
+    if dist < 1.0e-5f32 {
+        return
+    }
+    let lo: f32 = if std.f32.is_finite(min_distance) && min_distance > CAM_MIN_DIST {
+        min_distance
+    } else {
+        CAM_MIN_DIST
+    }
+    let hi: f32 = if std.f32.is_finite(max_distance) && max_distance >= lo {
+        max_distance
+    } else {
+        lo
+    }
+    let clamped: f32 = plasma.math.clamp_f32(dist, lo, hi)
+    if clamped != dist {
+        cam.position = plasma.math.Vec3.add(cam.target, plasma.math.Vec3.scale(diff, clamped / dist))
+    }
+}
+
+/// Advances `cam` for one tick according to `ctrl`, `keyboard`, `mouse`, and `dt` (seconds, clamped to `[0, 0.1]`).
+pub fn CameraController.step(
+    ctrl: CameraController,
+    mut cam: Camera3D,
+    keyboard: plasma.input.KeyboardState,
+    mouse: plasma.input.MouseState,
+    dt: f32,
+) needs {} {
+    let safe_dt: f32 = if std.f32.is_finite(dt) && dt > 0.0f32 {
+        plasma.math.clamp_f32(dt, 0.0f32, 0.1f32)
+    } else {
+        0.0f32
+    }
+    let key_w: plasma.input.KeyCode = .Char(std.text.Char('w'))
+    let key_s: plasma.input.KeyCode = .Char(std.text.Char('s'))
+    let key_a: plasma.input.KeyCode = .Char(std.text.Char('a'))
+    let key_d: plasma.input.KeyCode = .Char(std.text.Char('d'))
+    let key_e: plasma.input.KeyCode = .Char(std.text.Char('e'))
+    let key_q: plasma.input.KeyCode = .Char(std.text.Char('q'))
+
+    match ctrl {
+        .Orbit {
+            orbit_speed,
+            zoom_speed,
+            min_distance,
+            max_distance,
+            auto_orbit_rad_per_sec,
+            require_drag_button,
+        } => {
+            let orbit_pitch_opts: PitchOptions = PitchOptions {
+                lock_view: true,
+                rotate_around_target: true,
+                rotate_up: false,
+            }
+            if auto_orbit_rad_per_sec != 0.0f32 && safe_dt > 0.0f32 {
+                cam.yaw(auto_orbit_rad_per_sec * safe_dt, true)
+            }
+            if drag_active(require_drag_button, mouse) {
+                if mouse.dx != 0 {
+                    cam.yaw(-mouse.dx.to_f32() * orbit_speed, true)
+                }
+                if mouse.dy != 0 {
+                    cam.pitch(-mouse.dy.to_f32() * orbit_speed, orbit_pitch_opts)
+                }
+            }
+            if safe_dt > 0.0f32 {
+                let key_angle: f32 = 1.8f32 * safe_dt
+                if keyboard.is_held(key_a) || keyboard.is_held(.ArrowLeft) {
+                    cam.yaw(key_angle, true)
+                }
+                if keyboard.is_held(key_d) || keyboard.is_held(.ArrowRight) {
+                    cam.yaw(-key_angle, true)
+                }
+                if keyboard.is_held(key_w) || keyboard.is_held(.ArrowUp) {
+                    cam.pitch(key_angle, orbit_pitch_opts)
+                }
+                if keyboard.is_held(key_s) || keyboard.is_held(.ArrowDown) {
+                    cam.pitch(-key_angle, orbit_pitch_opts)
+                }
+            }
+            if mouse.scroll_dy != 0 {
+                cam.move_to_target(mouse.scroll_dy.to_f32() * zoom_speed)
+            }
+            clamp_orbit_distance(mut cam, min_distance, max_distance)
+        },
+        .Free {
+            move_speed,
+            look_sensitivity,
+            zoom_speed,
+            require_drag_button,
+        } => {
+            if safe_dt > 0.0f32 {
+                let dist: f32 = move_speed * safe_dt
+                if keyboard.is_held(key_w) {
+                    cam.move_forward(dist, false)
+                }
+                if keyboard.is_held(key_s) {
+                    cam.move_forward(-dist, false)
+                }
+                if keyboard.is_held(key_d) {
+                    cam.move_right(dist, false)
+                }
+                if keyboard.is_held(key_a) {
+                    cam.move_right(-dist, false)
+                }
+                if keyboard.is_held(key_e) || keyboard.is_held(.Space) {
+                    cam.move_up(dist)
+                }
+                if keyboard.is_held(key_q) {
+                    cam.move_up(-dist)
+                }
+            }
+            if drag_active(require_drag_button, mouse) {
+                if mouse.dx != 0 {
+                    cam.yaw(-mouse.dx.to_f32() * look_sensitivity, false)
+                }
+                if mouse.dy != 0 {
+                    cam.pitch(
+                        -mouse.dy.to_f32() * look_sensitivity,
+                        PitchOptions { lock_view: true, rotate_around_target: false, rotate_up: false },
+                    )
+                }
+            }
+            if mouse.scroll_dy != 0 {
+                cam.move_to_target(mouse.scroll_dy.to_f32() * zoom_speed)
+            }
+        },
+        .FirstPerson {
+            move_speed,
+            look_sensitivity,
+            require_drag_button,
+        } => {
+            if safe_dt > 0.0f32 {
+                let dist: f32 = move_speed * safe_dt
+                if keyboard.is_held(key_w) {
+                    cam.move_forward(dist, true)
+                }
+                if keyboard.is_held(key_s) {
+                    cam.move_forward(-dist, true)
+                }
+                if keyboard.is_held(key_d) {
+                    cam.move_right(dist, true)
+                }
+                if keyboard.is_held(key_a) {
+                    cam.move_right(-dist, true)
+                }
+            }
+            if drag_active(require_drag_button, mouse) {
+                if mouse.dx != 0 {
+                    cam.yaw(-mouse.dx.to_f32() * look_sensitivity, false)
+                }
+                if mouse.dy != 0 {
+                    cam.pitch(
+                        -mouse.dy.to_f32() * look_sensitivity,
+                        PitchOptions { lock_view: true, rotate_around_target: false, rotate_up: false },
+                    )
+                }
+            }
+        },
+    }
+}
+
+/// Pure ECS system (`needs {}`): updates every entity with `(Camera3D, CameraController)` from input state.
+pub fn sys_update_camera_controllers(
+    mut cameras: plasma.storage.SparseSet<Camera3D>,
+    controllers: plasma.storage.SparseSet<CameraController>,
+    keyboard: plasma.input.KeyboardState,
+    mouse: plasma.input.MouseState,
+    dt: f32,
+) needs {} {
+    plasma.storage.query_2_mut_a(mut cameras, controllers) { _entity, mut cam, ctrl =>
+        ctrl.step(mut cam, keyboard, mouse, dt)
+    }
+}
+
 // --- DrawList3D & Pure ECS Render Systems (`needs {}`) ---
 
 /// Retained pure 3D draw-list builder producing `Instance3D` records and GPU-aligned headers.
@@ -170,6 +564,7 @@ pub struct DrawList3D {
     priv header: plasma.rhi.drawlist.DrawList3DHeader
     priv uniforms: plasma.rhi.drawlist.SceneUniforms3D
     priv instances: Vec<plasma.rhi.drawlist.Instance3D>
+    priv frustum: plasma.math.Frustum
 }
 
 priv fn default_header_3d() -> plasma.rhi.drawlist.DrawList3DHeader needs {} {
@@ -227,6 +622,7 @@ pub fn DrawList3D.with_capacity(cap: u64) -> DrawList3D needs {} {
         header: default_header_3d(),
         uniforms: default_uniforms_3d(),
         instances: Vec.with_capacity(cap),
+        frustum: plasma.math.Frustum.invalid(),
     }
 }
 
@@ -241,6 +637,7 @@ pub fn DrawList3D.begin_frame_with_settings(
     list.instances.clear()
 
     let vp: plasma.math.Mat4 = camera.view_projection_matrix()
+    list.frustum = plasma.math.Frustum.from_view_proj(vp)
     let norm_light: plasma.math.Vec3 = plasma.math.Vec3.normalize(light_dir)
     let safe_light: plasma.math.Vec3 = if plasma.math.Vec3.length_squared(norm_light) > 0.5f32 {
         norm_light
@@ -336,28 +733,67 @@ pub fn DrawList3D.total_bytes(list: DrawList3D) -> u64 needs {} {
     list.header.total_bytes.to_u64()
 }
 
-/// Pure ECS system (`needs {}`): collects visible `(Transform3D, Mesh3D)` entities into `list`, skipping hidden and zero-scale entities.
+/// Borrows the active view frustum extracted during `begin_frame` / `begin_frame_with_settings`.
+pub fn DrawList3D.frustum(list: DrawList3D) -> view plasma.math.Frustum from { list } needs {} {
+    list.frustum
+}
+
+/// Pure ECS system (`needs {}`): collects visible `(Transform3D, Mesh3D)` entities into `list`,
+/// skipping hidden and zero-scale entities and frustum-culling against `list.frustum` when valid.
 pub fn sys_collect_meshes(
     transforms: plasma.storage.SparseSet<plasma.math.Transform3D>,
     meshes: plasma.storage.SparseSet<Mesh3D>,
     mut list: DrawList3D,
 ) needs {} {
+    let unit_box: plasma.math.Aabb3D = plasma.math.Aabb3D {
+        min: plasma.math.Vec3.new(-0.5f32, -0.5f32, -0.5f32),
+        max: plasma.math.Vec3.new(0.5f32, 0.5f32, 0.5f32),
+    }
     plasma.storage.query_2(transforms, meshes) { _entity, t, m =>
         if m.visible && (t.scale.x != 0.0f32 || t.scale.y != 0.0f32 || t.scale.z != 0.0f32) {
-            let model: plasma.math.Mat4 = t.to_mat4()
-            let mesh_kind: u32 = match m.kind {
-                .Box => plasma.rhi.drawlist.MESH_KIND_BOX,
-                .Sphere => plasma.rhi.drawlist.MESH_KIND_SPHERE,
-            }
-            list.push_instance(
-                move plasma.rhi.drawlist.Instance3D {
-                    model: model.m,
-                    rgba: m.material.rgba,
-                    mesh_kind,
-                    material_flags: m.material.flags,
-                    pad0: 0u32,
+            match m.kind {
+                .Sphere => {
+                    if list.frustum.valid {
+                        let sx: f32 = std.f32.abs(t.scale.x)
+                        let sy: f32 = std.f32.abs(t.scale.y)
+                        let sz: f32 = std.f32.abs(t.scale.z)
+                        let max_xy: f32 = if sx > sy { sx } else { sy }
+                        let max_scale: f32 = if max_xy > sz { max_xy } else { sz }
+                        if !list.frustum.intersects_sphere(t.position, 0.5f32 * max_scale) {
+                            list.header.culled_count += 1u32
+                            return
+                        }
+                    }
+                    let model: plasma.math.Mat4 = t.to_mat4()
+                    list.push_instance(
+                        move plasma.rhi.drawlist.Instance3D {
+                            model: model.m,
+                            rgba: m.material.rgba,
+                            mesh_kind: plasma.rhi.drawlist.MESH_KIND_SPHERE,
+                            material_flags: m.material.flags,
+                            pad0: 0u32,
+                        },
+                    )
                 },
-            )
+                .Box => {
+                    let model: plasma.math.Mat4 = t.to_mat4()
+                    if list.frustum.valid {
+                        if !list.frustum.intersects_transformed_aabb(unit_box, model) {
+                            list.header.culled_count += 1u32
+                            return
+                        }
+                    }
+                    list.push_instance(
+                        move plasma.rhi.drawlist.Instance3D {
+                            model: model.m,
+                            rgba: m.material.rgba,
+                            mesh_kind: plasma.rhi.drawlist.MESH_KIND_BOX,
+                            material_flags: m.material.flags,
+                            pad0: 0u32,
+                        },
+                    )
+                },
+            }
         }
     }
 }
