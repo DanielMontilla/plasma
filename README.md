@@ -19,7 +19,24 @@ blood check
 blood lint
 ```
 
-Build or run the example targets from the workspace root.
+Run a standalone game with `plsm` from its directory.
+
+```bash
+cd games/runner_3d
+plsm dev --target web
+```
+
+Create a new pure Blood game with `plsm`.
+
+```bash
+cd games
+plsm new my_game
+cd my_game
+plsm dev --target web
+plsm play --target web
+```
+
+Build or run the engine examples from the workspace root.
 
 ```bash
 bun run build
@@ -30,11 +47,13 @@ bun run serve
 
 ## Workspace layout
 
-The root [workspace.blood](workspace.blood) divides the codebase into three top-level directories.
+The repository is organized into `engine/`, `games/`, `apps/`, and `docs/`.
 
-- `packages/` contains library crates for math (`plasma.math`), ECS core (`plasma.entity`, `plasma.storage`, `plasma.command`, `plasma.event`, `plasma.schedule`, `plasma.simulation`), platform input (`plasma.input`, `plasma.platform.web`), RHI data layouts (`plasma.rhi`, `plasma.rhi.webgpu`, `plasma.rhi.canvas2d`), 2D and 3D renderers (`plasma.render_2d`, `plasma.render_3d`), and the terminal target (`plasma.render.tui`).
-- `examples/` contains shared pure game cores (`examples/tetris_core`), runnable WebGPU, Canvas 2D, and TUI examples, and the local HTTP dev server (`examples/web_server`).
+- `engine/packages/` contains library crates for math (`plasma.math`), ECS core (`plasma.entity`, `plasma.storage`, `plasma.command`, `plasma.event`, `plasma.schedule`, `plasma.simulation`), platform input (`plasma.input`, `plasma.platform.web`), RHI data layouts (`plasma.rhi`, `plasma.rhi.webgpu`, `plasma.rhi.canvas2d`), 2D and 3D renderers (`plasma.render_2d`, `plasma.render_3d`), and the terminal target (`plasma.render.tui`).
+- `engine/examples/` contains shared pure game cores (`engine/examples/tetris_core`), runnable WebGPU, Canvas 2D, and TUI examples, and the local HTTP dev server (`engine/examples/web_server`).
 - `games/` contains standalone games built on Plasma, starting with `games/runner_3d`.
+- `apps/` contains the `plsm` CLI (`apps/cli`), the static Astro documentation site (`apps/website`), and the MCP server placeholder (`apps/mcp`).
+- `docs/cookbook/` contains test-verified Blood usage guides for core Plasma primitives.
 
 See [AGENTS.md](AGENTS.md) for the dependency DAG and package capability boundaries.
 

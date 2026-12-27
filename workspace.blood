@@ -1,6 +1,6 @@
 /// Root workspace for Plasma.
 Workspace {
-    members: ["packages/**", "examples/*", "games/*", "docs/cookbook"]
+    members: ["engine/packages/**", "engine/examples/*", "games/*", "docs/cookbook"]
     grants: [
         Grant { via: ["tui", "terminal"], caps: [.Env], allow_ffi: true }
         Grant { via: ["http", "schedule"], caps: [.Clock] }

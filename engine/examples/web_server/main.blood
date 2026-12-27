@@ -3,10 +3,9 @@ namespace examples.web_server
 
 pub const DEFAULT_PORT: u16 = 8080u16
 
-/// Returns `true` when `name` is one of the allowed Plasma web example or game directories.
+/// Returns `true` when `name` is one of the allowed Plasma engine web example directories.
 pub fn is_allowed_example(name: str) -> bool {
-    name == "runner_3d"
-        || name == "dino_run_webgpu"
+    name == "dino_run_webgpu"
         || name == "render_2d_web"
         || name == "pong_web"
         || name == "tetris_web"
@@ -14,10 +13,8 @@ pub fn is_allowed_example(name: str) -> bool {
 }
 
 priv fn web_root_for(name: str) -> Option<str> {
-    if name == "runner_3d" {
-        .Some("games/runner_3d/web")
-    } else if is_allowed_example(name) {
-        .Some("examples/${name}/web")
+    if is_allowed_example(name) {
+        .Some("engine/examples/${name}/web")
     } else {
         .None
     }
@@ -157,12 +154,6 @@ pub fn landing_page_html() -> str {
     <p class="subtitle">Pure Blood ECS simulations compiled to WASM32 and served natively by Blood.</p>
     <ul>
       <li>
-        <a class="card" href="/runner_3d/">
-          <span class="title">3D Infinite Runner</span>
-          <span class="desc">WebGPU 3D lane runner (3–7 lanes, jump &amp; slide)</span>
-        </a>
-      </li>
-      <li>
         <a class="card" href="/paddle_3d_webgpu/">
           <span class="title">Paddle 3D</span>
           <span class="desc">WebGPU 3D renderer + depth buffer</span>
@@ -221,7 +212,7 @@ priv fn serve_example_file(example: str, filename: str) -> http.Response needs {
     }
 }
 
-/// Static-asset HTTP application serving `/` and `examples/<example>/web/<file>`.
+/// Static-asset HTTP application serving `/` and `engine/examples/<example>/web/<file>`.
 pub layer WebServerApp: http.App needs { std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0u32)?
@@ -264,7 +255,7 @@ pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict } {
         let port: u16 = match parse_port_arg(args.view_of()) {
             .Some(p) => p,
             .None => {
-                std.sys.Stdio.eprintln("usage: blood run examples/web_server -- [port]")
+                std.sys.Stdio.eprintln("usage: blood run engine/examples/web_server -- [port]")
                 return 2u8
             },
         }
