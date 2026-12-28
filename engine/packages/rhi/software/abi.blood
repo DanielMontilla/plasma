@@ -71,6 +71,7 @@ pub struct Frame3DInput {
     pub clear_g: f32
     pub clear_b: f32
     pub exposure: f32
+    pub apply_exposure: bool
     pub msaa_4x: bool
     pub depth_fog: bool
     pub specular: bool
@@ -179,6 +180,7 @@ pub fn frame_3d_input(
         clear_g: cg,
         clear_b: cb,
         exposure,
+        apply_exposure: true,
         msaa_4x: (header.flags & RENDER_FLAG_3D_MSAA_4X) != 0u32,
         depth_fog: (header.flags & RENDER_FLAG_3D_DEPTH_FOG) != 0u32,
         specular: (header.flags & RENDER_FLAG_3D_SPECULAR) != 0u32,
@@ -362,4 +364,73 @@ pub fn rasterize_3d_with_meshes_and_materials(
         bindings,
         shaders,
     )
+}
+
+priv fn frame_3d_without_exposure(frame: Frame3DInput) -> Frame3DInput needs {} {
+    Frame3DInput {
+        view_proj: frame.view_proj,
+        camera_pos: frame.camera_pos,
+        light_dir: frame.light_dir,
+        time_sec: frame.time_sec,
+        clear_rgba: frame.clear_rgba,
+        clear_r: frame.clear_r,
+        clear_g: frame.clear_g,
+        clear_b: frame.clear_b,
+        exposure: frame.exposure,
+        apply_exposure: false,
+        msaa_4x: frame.msaa_4x,
+        depth_fog: frame.depth_fog,
+        specular: frame.specular,
+        backface_cull: frame.backface_cull,
+    }
+}
+
+/// Rasterizes a 3D draw list into `fb` and applies `post_fx` passes in order.
+/// When `post_fx` is empty the legacy rasterization path runs unchanged.
+pub fn rasterize_3d_with_post_fx(
+    mut fb: Framebuffer,
+    header: plasma.rhi.drawlist.DrawList3DHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms3D,
+    instances: [plasma.rhi.drawlist.Instance3D],
+    post_fx: [plasma.rhi.drawlist.PostFxPass],
+) needs {} {
+    let empty_descs: Vec<plasma.rhi.drawlist.MeshDesc3D> = Vec.new()
+    let empty_verts: Vec<plasma.rhi.drawlist.Vertex3D> = Vec.new()
+    let empty_indices: Vec<u32> = Vec.new()
+    rasterize_3d_with_meshes_and_post_fx(
+        mut fb,
+        header,
+        uniforms,
+        instances,
+        empty_descs.view_of(),
+        empty_verts.view_of(),
+        empty_indices.view_of(),
+        post_fx,
+    )
+}
+
+/// Rasterizes a 3D draw list with optional custom meshes and applies `post_fx` passes in order.
+/// When `post_fx` is non-empty, shader exposure is disabled so the AgX pass applies exposure once.
+pub fn rasterize_3d_with_meshes_and_post_fx(
+    mut fb: Framebuffer,
+    header: plasma.rhi.drawlist.DrawList3DHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms3D,
+    instances: [plasma.rhi.drawlist.Instance3D],
+    mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
+    vertices: [plasma.rhi.drawlist.Vertex3D],
+    indices: [u32],
+    post_fx: [plasma.rhi.drawlist.PostFxPass],
+) needs {} {
+    let unpacked: Vec<Instance3DInput> = Vec.with_capacity(instances.len())
+    for i in 0..instances.len() {
+        unpacked.push(instance_3d_input(instances[i]))
+    }
+    let base_frame: Frame3DInput = frame_3d_input(header, uniforms)
+    if post_fx.len() == 0u64 {
+        rasterize_3d_frame_with_meshes(mut fb, base_frame, unpacked.view_of(), mesh_descs, vertices, indices)
+        return
+    }
+    let frame: Frame3DInput = frame_3d_without_exposure(base_frame)
+    rasterize_3d_frame_with_meshes(mut fb, frame, unpacked.view_of(), mesh_descs, vertices, indices)
+    apply_post_fx_chain(mut fb, post_fx)
 }

@@ -83,6 +83,7 @@ pub struct Paddle3DSession {
     pub orbit_controller: plasma.render_3d.CameraController
     pub free_controller: plasma.render_3d.CameraController
     pub render_settings: plasma.render_3d.RenderSettings3D
+    pub post_fx_preset: plasma.rhi.drawlist.PostFxPreset
     pub draw_list: plasma.render_3d.DrawList3D
     pub tick_state: plasma.schedule.TickState
     pub accumulator: plasma.schedule.FixedStepAccumulator
@@ -225,6 +226,8 @@ priv fn sync_scene_transforms(mut s: Paddle3DSession) needs {} {
 
 priv fn rebuild_draw_list(mut s: Paddle3DSession) needs {} {
     let light_dir: plasma.math.Vec3 = plasma.math.Vec3.new(0.45f32, 0.85f32, 0.55f32)
+    let chain: Vec<plasma.rhi.drawlist.PostFxPass> = s.post_fx_preset.to_chain(s.render_settings.exposure)
+    s.draw_list.set_post_fx_chain(chain.view_of())
     plasma.render_3d.sys_build_draw_list_3d_with_settings(
         s.transforms,
         s.meshes,
@@ -307,6 +310,7 @@ pub fn Paddle3DSession.new(width_px: u32, height_px: u32) -> Paddle3DSession nee
         orbit_controller: plasma.render_3d.CameraController.orbit(),
         free_controller: plasma.render_3d.CameraController.free(),
         render_settings: plasma.render_3d.RenderSettings3D.default(),
+        post_fx_preset: .Bloom,
         draw_list: plasma.render_3d.DrawList3D.with_capacity(16),
         tick_state: plasma.schedule.TickState.new(FIXED_DELTA_SECONDS),
         accumulator: plasma.schedule.FixedStepAccumulator.new(0u64, 4),
@@ -363,6 +367,16 @@ pub fn Paddle3DSession.set_render_flags(mut s: Paddle3DSession, flags: u32) need
 /// Updates renderer exposure (clamped to `[MIN_EXPOSURE, MAX_EXPOSURE]`) and rebuilds the 3D draw list.
 pub fn Paddle3DSession.set_exposure(mut s: Paddle3DSession, exposure: f32) needs {} {
     s.render_settings.exposure = plasma.math.clamp_f32(exposure, MIN_EXPOSURE, MAX_EXPOSURE)
+    rebuild_draw_list(mut s)
+    s.dirty = false
+}
+
+/// Sets the post-processing preset and rebuilds the 3D draw list with the new pass chain.
+pub fn Paddle3DSession.set_post_fx_preset(
+    mut s: Paddle3DSession,
+    preset: plasma.rhi.drawlist.PostFxPreset,
+) needs {} {
+    s.post_fx_preset = preset
     rebuild_draw_list(mut s)
     s.dirty = false
 }
@@ -644,6 +658,36 @@ priv fn sync_draw_list_buffer(mut host: WasmPaddle3DHost) needs { WasmAlloc, std
         row_u32.write_at(18u64, instances[i].material_flags)
         row_u32.write_at(19u64, instances[i].mesh_id)
     }
+
+    let sections: [plasma.rhi.drawlist.DrawListSectionDesc] = host.session.draw_list.sections_view()
+    if header.section_count > 0u32 && header.section_table_offset_bytes > 0u32 {
+        let table_addr: u64 = base_addr + header.section_table_offset_bytes.to_u64()
+        for i in 0..sections.len() {
+            let desc_addr: u64 = table_addr + i * plasma.rhi.drawlist.DRAW_LIST_SECTION_DESC_BYTES.to_u64()
+            let desc_u32: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(desc_addr)
+            desc_u32.write_at(0u64, sections[i].kind)
+            desc_u32.write_at(1u64, sections[i].offset_bytes)
+            desc_u32.write_at(2u64, sections[i].count)
+            desc_u32.write_at(3u64, sections[i].stride_bytes)
+            if sections[i].kind == plasma.rhi.drawlist.SECTION_KIND_POST_FX_3D {
+                let passes: [plasma.rhi.drawlist.PostFxPass] = host.session.draw_list.post_fx_view()
+                let pass_base: u64 = base_addr + sections[i].offset_bytes.to_u64()
+                for p in 0..passes.len() {
+                    let pass_addr: u64 = pass_base + p * plasma.rhi.drawlist.POST_FX_PASS_BYTES.to_u64()
+                    let w_u32: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(pass_addr)
+                    let w_f32: std.ffi.MutPtr<f32> = std.ffi.MutPtr.from_raw<f32>(pass_addr)
+                    w_u32.write_at(0u64, passes[p].kind)
+                    w_u32.write_at(1u64, passes[p].flags)
+                    w_f32.write_at(2u64, passes[p].p0)
+                    w_f32.write_at(3u64, passes[p].p1)
+                    w_f32.write_at(4u64, passes[p].p2)
+                    w_f32.write_at(5u64, passes[p].p3)
+                    w_u32.write_at(6u64, passes[p].tint_rgba)
+                    w_u32.write_at(7u64, passes[p].pad)
+                }
+            }
+        }
+    }
 }
 
 @export("paddle3d_init")
@@ -801,6 +845,31 @@ pub fn paddle3d_set_exposure_milli(handle: u64, exposure_milli: u32) -> u32 {
 pub fn paddle3d_exposure_milli(handle: u64) -> u32 {
     std.hot.with_box<WasmPaddle3DHost, u32>(handle) { host =>
         (host.session.render_settings.exposure * 1000.0f32).to_u32()
+    }
+}
+
+@export("paddle3d_set_post_fx_preset")
+pub fn paddle3d_set_post_fx_preset(handle: u64, preset_code: u32) -> u32 {
+    provide { WasmAlloc, std.Unsafe } {
+        std.hot.with_box_mut<WasmPaddle3DHost, u32>(handle) { mut host =>
+            host.session.set_post_fx_preset(plasma.rhi.drawlist.PostFxPreset.from_code(preset_code))
+            sync_draw_list_buffer(mut host)
+            1u32
+        }
+    }
+}
+
+@export("paddle3d_post_fx_preset")
+pub fn paddle3d_post_fx_preset(handle: u64) -> u32 {
+    std.hot.with_box<WasmPaddle3DHost, u32>(handle) { host =>
+        host.session.post_fx_preset.code()
+    }
+}
+
+@export("paddle3d_post_fx_count")
+pub fn paddle3d_post_fx_count(handle: u64) -> u32 {
+    std.hot.with_box<WasmPaddle3DHost, u32>(handle) { host =>
+        host.session.draw_list.post_fx_view().len().to_u32()
     }
 }
 

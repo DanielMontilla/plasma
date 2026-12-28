@@ -8,8 +8,15 @@ test "model_3d_web initializes GLB and OBJ custom meshes alongside built-in prim
 
     let hdr: plasma.rhi.drawlist.DrawList3DHeader = app.draw_list_3d.header()
     assert hdr.instance_count == 4u32
-    assert hdr.section_count == 3u32
+    assert hdr.section_count == 4u32
     assert hdr.section_table_offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    let post_fx_sections: u32 = 0u32
+    for desc in app.draw_list_3d.sections_view() {
+        if desc.kind == plasma.rhi.drawlist.SECTION_KIND_POST_FX_3D {
+            post_fx_sections += 1u32
+        }
+    }
+    assert post_fx_sections == 1u32
 
     update(mut app, mut state, 1.0f32 / 60.0f32)
     assert state.angle > 0.35f32

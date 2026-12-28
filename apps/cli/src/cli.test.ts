@@ -187,6 +187,9 @@ describe("templates", () => {
     expect(mainBlood).toContain('@export("plasma_init")')
     expect(mainBlood).toContain('@export("plasma_step")')
     expect(mainBlood).toContain('@export("plasma_draw_list_ptr")')
+    expect(mainBlood).toContain("SECTION_KIND_POST_FX_3D")
+    expect(mainBlood).toContain("post_fx_view()")
+    expect(mainBlood).toContain('@export("plasma_set_post_fx_preset")')
   })
 
   test("scaffoldGame refuses to overwrite a non-empty directory", async () => {

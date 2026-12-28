@@ -111,6 +111,142 @@ test "2D instance kind constants are distinct and include line segments" {
     }
 }
 
+test "PostFxPass C-ABI size, WGSL layout, and derives" {
+    assert std.mem.size_of<PostFxPass>() == POST_FX_PASS_BYTES.to_u64()
+    assert std.mem.size_of<PostFxPass>() == 32u64
+    assert std.mem.align_of<PostFxPass>() == 4u64
+    assert POST_FX_PASS_BYTES % 16u32 == 0u32
+    assert SECTION_KIND_POST_FX_3D == 5u32
+
+    let c_pass: str = abi.C.c_decl(Option<PostFxPass>.None)
+    let w_pass: str = abi.Wgsl.wgsl_decl(Option<PostFxPass>.None)
+    assert c_pass.contains("PostFxPass") && c_pass.contains("32")
+    assert w_pass.contains("PostFxPass") && w_pass.contains("32")
+
+    let pass: PostFxPass = PostFxPass.agx_default(1.0f32)
+    let copy: PostFxPass = pass
+    assert copy == pass
+    let shown: str = std.text.show(pass)
+    assert shown.contains("PostFxPass")
+
+    let seen: Map<PostFxPass, u32> = Map.new()
+    seen.insert(pass, 7u32)
+    assert (seen.get(pass) ?? 0u32) == 7u32
+}
+
+test "PostFxPass constructors clamp parameters and set kinds" {
+    let through: PostFxPass = PostFxPass.passthrough()
+    assert through.kind == POST_FX_KIND_PASSTHROUGH
+    assert through.p0 == 0.0f32 && through.p1 == 0.0f32 && through.p2 == 0.0f32 && through.p3 == 0.0f32
+
+    let bloom_lo: PostFxPass = PostFxPass.bloom(-1.0f32, -5.0f32, 0.1f32)
+    assert bloom_lo.kind == POST_FX_KIND_BLOOM
+    assert bloom_lo.p0 == 0.0f32
+    assert bloom_lo.p1 == 0.0f32
+    assert bloom_lo.p2 == 0.5f32
+    assert bloom_lo.p3 == 0.0f32 && bloom_lo.tint_rgba == 0u32 && bloom_lo.pad == 0u32
+
+    let bloom_hi: PostFxPass = PostFxPass.bloom(3.0f32, 4.0f32, 99.0f32)
+    assert bloom_hi.p0 == 1.0f32
+    assert bloom_hi.p1 == 4.0f32
+    assert bloom_hi.p2 == 16.0f32
+
+    let crt_lo: PostFxPass = PostFxPass.crt(-2.0f32, -1.0f32, -1.0f32)
+    assert crt_lo.kind == POST_FX_KIND_CRT_SCANLINE
+    assert crt_lo.p0 == 0.0f32 && crt_lo.p1 == 0.0f32 && crt_lo.p2 == 0.0f32 && crt_lo.p3 == 0.0f32
+    let crt_hi: PostFxPass = PostFxPass.crt(9.0f32, 9.0f32, 9.0f32)
+    assert crt_hi.p0 == 1.0f32 && crt_hi.p1 == 0.5f32 && crt_hi.p2 == 1.0f32
+
+    let ca_lo: PostFxPass = PostFxPass.chromatic_aberration(-99.0f32)
+    let ca_hi: PostFxPass = PostFxPass.chromatic_aberration(99.0f32)
+    assert ca_lo.kind == POST_FX_KIND_CHROMATIC_ABERRATION
+    assert ca_lo.p0 == -16.0f32
+    assert ca_hi.p0 == 16.0f32
+    assert ca_lo.p1 == 0.0f32 && ca_lo.p2 == 0.0f32 && ca_lo.p3 == 0.0f32
+
+    let tint: u32 = plasma.rhi.pack_rgba(10u8, 20u8, 30u8, 255u8)
+    let grade_lo: PostFxPass = PostFxPass.vignette_grade(-1.0f32, -1.0f32, -1.0f32, -1.0f32, tint)
+    assert grade_lo.kind == POST_FX_KIND_VIGNETTE_GRADE
+    assert grade_lo.p0 == 0.0f32 && grade_lo.p1 == 0.0f32 && grade_lo.p2 == 0.0f32 && grade_lo.p3 == 0.0f32
+    assert grade_lo.tint_rgba == tint && grade_lo.pad == 0u32
+    let grade_hi: PostFxPass = PostFxPass.vignette_grade(99.0f32, 99.0f32, 99.0f32, 99.0f32, tint)
+    assert grade_hi.p0 == 4.0f32 && grade_hi.p1 == 3.0f32 && grade_hi.p2 == 3.0f32 && grade_hi.p3 == 1.0f32
+
+    let agx_lo: PostFxPass = PostFxPass.agx(-1.0f32, -1.0f32, 0.1f32, 0.1f32)
+    assert agx_lo.kind == POST_FX_KIND_AGX_TONEMAP
+    assert agx_lo.p0 == 0.0f32 && agx_lo.p1 == 0.0f32 && agx_lo.p2 == 0.5f32 && agx_lo.p3 == 0.5f32
+    let agx_hi: PostFxPass = PostFxPass.agx(99.0f32, 99.0f32, 99.0f32, 99.0f32)
+    assert agx_hi.p0 == 16.0f32 && agx_hi.p1 == 3.0f32 && agx_hi.p2 == 4.0f32 && agx_hi.p3 == 2.5f32
+    let agx_def: PostFxPass = PostFxPass.agx_default(2.5f32)
+    assert agx_def.p0 == 2.5f32 && agx_def.p1 == 1.0f32 && agx_def.p2 == 2.2f32 && agx_def.p3 == 1.0f32
+
+    let dk_lo: PostFxPass = PostFxPass.dual_kawase_down(-1.0f32, -1.0f32, 0.1f32)
+    assert dk_lo.kind == POST_FX_KIND_DUAL_KAWASE_DOWN
+    assert dk_lo.p0 == 0.0f32 && dk_lo.p1 == 0.0f32 && dk_lo.p2 == 0.5f32 && dk_lo.p3 == 0.0f32
+    let dk_hi: PostFxPass = PostFxPass.dual_kawase_down(99.0f32, 99.0f32, 99.0f32)
+    assert dk_hi.p0 == 64.0f32 && dk_hi.p1 == 8.0f32 && dk_hi.p2 == 8.0f32
+    let up_lo: PostFxPass = PostFxPass.dual_kawase_up(-1.0f32, 0.1f32)
+    assert up_lo.kind == POST_FX_KIND_DUAL_KAWASE_UP
+    assert up_lo.p0 == 0.0f32 && up_lo.p1 == 0.5f32 && up_lo.p2 == 0.0f32 && up_lo.p3 == 0.0f32
+    let up_hi: PostFxPass = PostFxPass.dual_kawase_up(99.0f32, 99.0f32)
+    assert up_hi.p0 == 8.0f32 && up_hi.p1 == 8.0f32
+}
+
+test "PostFxPreset codes, fallbacks, and complete chain order" {
+    let presets: [PostFxPreset; 6] = [
+        .Standard,
+        .Bloom,
+        .Crt,
+        .ChromaticAberration,
+        .VignetteGrade,
+        .Cinematic,
+    ]
+    for i in 0..6u64 {
+        assert presets[i].code() == i.to_u32()
+        assert PostFxPreset.from_code(i.to_u32()) == presets[i]
+    }
+    assert PostFxPreset.from_code(99u32) == .Standard
+
+    let standard: Vec<PostFxPass> = PostFxPreset.Standard.to_chain(1.5f32)
+    assert standard.len() == 1u64
+    assert standard[0].kind == POST_FX_KIND_AGX_TONEMAP
+    assert standard[0].p0 == 1.5f32
+
+    let bloom: Vec<PostFxPass> = PostFxPreset.Bloom.to_chain(1.0f32)
+    assert bloom.len() == 2u64
+    assert bloom[0].kind == POST_FX_KIND_BLOOM
+    assert bloom[0].p0 == 0.75f32 && bloom[0].p1 == 1.25f32 && bloom[0].p2 == 5.0f32
+    assert bloom[1].kind == POST_FX_KIND_AGX_TONEMAP
+
+    let crt: Vec<PostFxPass> = PostFxPreset.Crt.to_chain(1.0f32)
+    assert crt.len() == 2u64
+    assert crt[0].kind == POST_FX_KIND_AGX_TONEMAP
+    assert crt[1].kind == POST_FX_KIND_CRT_SCANLINE
+    assert crt[1].p0 == 0.35f32 && crt[1].p1 == 0.12f32 && crt[1].p2 == 0.35f32
+
+    let ca: Vec<PostFxPass> = PostFxPreset.ChromaticAberration.to_chain(1.0f32)
+    assert ca.len() == 2u64
+    assert ca[0].kind == POST_FX_KIND_AGX_TONEMAP
+    assert ca[1].kind == POST_FX_KIND_CHROMATIC_ABERRATION && ca[1].p0 == 3.0f32
+
+    let white: u32 = plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8)
+    let vg: Vec<PostFxPass> = PostFxPreset.VignetteGrade.to_chain(1.0f32)
+    assert vg.len() == 2u64
+    assert vg[0].kind == POST_FX_KIND_AGX_TONEMAP
+    assert vg[1].kind == POST_FX_KIND_VIGNETTE_GRADE
+    assert vg[1].tint_rgba == white
+    assert vg[1].p0 == 1.0f32 && vg[1].p1 == 1.05f32 && vg[1].p2 == 1.05f32 && vg[1].p3 == 0.45f32
+
+    let cinematic: Vec<PostFxPass> = PostFxPreset.Cinematic.to_chain(1.0f32)
+    assert cinematic.len() == 5u64
+    assert cinematic[0].kind == POST_FX_KIND_BLOOM
+    assert cinematic[0].p0 == 0.7f32 && cinematic[0].p1 == 1.4f32 && cinematic[0].p2 == 6.0f32
+    assert cinematic[1].kind == POST_FX_KIND_AGX_TONEMAP
+    assert cinematic[2].kind == POST_FX_KIND_CRT_SCANLINE
+    assert cinematic[3].kind == POST_FX_KIND_CHROMATIC_ABERRATION && cinematic[3].p0 == 2.0f32
+    assert cinematic[4].kind == POST_FX_KIND_VIGNETTE_GRADE && cinematic[4].tint_rgba == white
+}
+
 test "DrawListSection and TextureUploadDesc C-ABI and WGSL layouts" {
     assert std.mem.size_of<DrawListSection>() == DRAW_LIST_SECTION_BYTES.to_u64()
     assert std.mem.size_of<DrawListSection>() == 16u64
