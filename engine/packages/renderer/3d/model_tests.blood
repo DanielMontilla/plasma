@@ -95,6 +95,15 @@ test "encode_glb_single_mesh and parse_glb round-trip geometry, material, tangen
     assert model.parts.len() == 1u64
     assert model.parts[0u64].mesh.indices.len() == 18u64
     assert model.parts[0u64].material.rgba == gold_rgba
+    assert (model.parts[0u64].material.flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_PBR) != 0u32
+    if model.parts[0u64].material.pbr is .Some(pbr) {
+        assert std.f32.abs(pbr.metallic - 1.0f32) < 0.001f32
+        assert std.f32.abs(pbr.roughness - 1.0f32) < 0.001f32
+        assert pbr.albedo_texture.is_procedural()
+        assert !pbr.has_textures()
+    } else {
+        assert false
+    }
     assert std.f32.abs(model.bounds.max.y - 1.0f32) < 0.001f32
 
     // Invalid GLB magic fails cleanly.

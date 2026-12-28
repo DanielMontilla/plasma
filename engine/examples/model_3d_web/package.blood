@@ -1,4 +1,4 @@
-/// `examples.model_3d_web`: Pure 3D custom-mesh and GLB/OBJ model showcase built on `plasma.app` & `plasma.render_3d`.
+/// `examples.model_3d_web`: Pure 3D PBR-textured GLB and OBJ showcase built on `plasma.app` & `plasma.render_3d`.
 Package {
     name: "examples.model_3d_web"
     caps: []
@@ -8,6 +8,7 @@ Package {
         Dep { name: "plasma.storage" }
         Dep { name: "plasma.math" }
         Dep { name: "plasma.rhi" }
+        Dep { name: "plasma.rhi.texture" }
         Dep { name: "plasma.render_3d" }
     ]
     test_deps: [

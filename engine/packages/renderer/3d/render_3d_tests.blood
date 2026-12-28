@@ -61,6 +61,10 @@ test "DrawList3D header magic, version, offsets, alignment, revision, and defaul
             mesh_kind: plasma.rhi.drawlist.MESH_KIND_BOX,
             material_flags: 0u32,
             mesh_id: 0u32,
+            material_id: plasma.rhi.drawlist.NO_MATERIAL_3D,
+            pad0: 0u32,
+            pad1: 0u32,
+            pad2: 0u32,
         },
     )
     list.finish_frame()
@@ -144,7 +148,7 @@ test "sys_collect_meshes and sys_build_draw_list_3d collect boxes and spheres an
 
     let e_sphere: plasma.entity.EntityId = alloc.spawn()?
     transforms.insert(e_sphere, sphere_tf)
-    meshes.insert(e_sphere, Mesh3D.new(.Sphere, Material3D { rgba: sphere_rgba, flags: 7u32 }))
+    meshes.insert(e_sphere, Mesh3D.new(.Sphere, Material3D { rgba: sphere_rgba, flags: 7u32, pbr: .None }))
 
     let list: DrawList3D = DrawList3D.new()
     let cam: Camera3D = Camera3D.new(1024u32, 768u32)
@@ -495,4 +499,147 @@ test "CameraController Free and FirstPerson movement, pitch clamping, and ECS sy
     let static_cam: view Camera3D = cameras.get(e_static)?
     assert moved_cam.position.z < static_cam.position.z
     assert static_cam.position == Camera3D.new(800u32, 600u32).position
+}
+
+test "PbrMaterial flags, ABI packing, and textures" {
+    let base: PbrMaterial = PbrMaterial.default()
+    assert base.metallic == 0.0f32 && base.roughness == 1.0f32
+    assert base.flags() == plasma.rhi.drawlist.MATERIAL_FLAG_3D_PBR
+    assert !base.has_textures()
+
+    let reg: plasma.rhi.texture.TextureRegistry = plasma.rhi.texture.TextureRegistry.new()
+    let pixels: Vec<plasma.rhi.texture.Texel> = Vec.new()
+    pixels.push(plasma.rhi.texture.Texel.new(255u8, 128u8, 64u8, 255u8))
+    let id_opt: Option<plasma.rhi.texture.TextureId> = (try reg.create_rgba(
+        1u32,
+        1u32,
+        move pixels,
+        .Srgb,
+        plasma.rhi.texture.TextureSampler.linear_clamp(),
+    )).ok()
+    let .Some(tex_id) = id_opt else { assert false; return }
+
+    let textured: PbrMaterial = PbrMaterial {
+        base_color_r: 0.8f32,
+        base_color_g: 0.6f32,
+        base_color_b: 0.4f32,
+        base_color_a: 1.0f32,
+        metallic: 0.25f32,
+        roughness: 0.5f32,
+        normal_scale: 1.2f32,
+        occlusion_strength: 0.9f32,
+        emissive_r: 0.1f32,
+        emissive_g: 0.2f32,
+        emissive_b: 0.3f32,
+        emissive_strength: 2.0f32,
+        albedo_texture: tex_id,
+        metallic_roughness_texture: tex_id,
+        normal_texture: tex_id,
+        occlusion_texture: tex_id,
+        emissive_texture: tex_id,
+        unlit: false,
+    }
+    assert textured.has_textures()
+    let flags: u32 = textured.flags()
+    assert (flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_PBR) != 0u32
+    assert (flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_ALBEDO_MAP) != 0u32
+    assert (flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_METALLIC_ROUGHNESS_MAP) != 0u32
+    assert (flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_NORMAL_MAP) != 0u32
+    assert (flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_OCCLUSION_MAP) != 0u32
+    assert (flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_EMISSIVE_MAP) != 0u32
+    assert (flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_EMISSIVE) != 0u32
+
+    let abi_mat: plasma.rhi.drawlist.PbrMaterial3D = textured.to_abi()
+    assert abi_mat.albedo_texture == tex_id.to_atlas_id()
+    assert abi_mat.flags == flags
+    assert std.f32.abs(abi_mat.normal_scale - 1.2f32) < 0.0001f32
+
+    let unlit_mat: Material3D = Material3D.from_pbr(textured.with_unlit(true))
+    let unlit_flags: u32 = unlit_mat.flags
+    assert (unlit_flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_UNLIT) != 0u32
+    assert (unlit_flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_PBR) != 0u32
+    let glow: PbrMaterial = textured.with_emissive(0.25f32, 0.5f32, 1.0f32, 2.0f32).with_unlit(false)
+    assert std.f32.abs(glow.emissive_strength - 2.0f32) < 0.0001f32
+
+    let list: DrawList3D = DrawList3D.new()
+    let cam: Camera3D = Camera3D.new(320u32, 200u32)
+    let lights: [Light3D; 5] = [
+        Light3D.directional(plasma.math.Vec3.new(0.5f32, -1.0f32, -0.5f32), plasma.math.Vec3.one(), 3.0f32),
+        Light3D.point(plasma.math.Vec3.new(1.0f32, 2.0f32, 3.0f32), plasma.math.Vec3.new(1.0f32, 0.5f32, 0.2f32), 8.0f32, 5.0f32),
+        Light3D.spot(plasma.math.Vec3.new(-1.0f32, 2.0f32, 1.0f32), plasma.math.Vec3.new(0.0f32, -1.0f32, 0.0f32), plasma.math.Vec3.new(0.2f32, 0.4f32, 1.0f32), 12.0f32, 7.0f32, 0.3f32, 0.6f32),
+        Light3D.point(plasma.math.Vec3.new(0.0f32, 1.0f32, -2.0f32), plasma.math.Vec3.one(), 4.0f32, 0.0f32),
+        Light3D.point(plasma.math.Vec3.new(9.0f32, 9.0f32, 9.0f32), plasma.math.Vec3.one(), 1.0f32, 1.0f32),
+    ]
+    let ambient: AmbientLight = AmbientLight { color: plasma.math.Vec3.new(0.2f32, 0.3f32, 0.4f32), intensity: 0.6f32 }
+    list.begin_frame_with_lighting(cam, 0.0f32, RenderSettings3D.default(), lights, ambient)
+    let u: view plasma.rhi.drawlist.SceneUniforms3D = list.uniforms()
+    assert u.light_count == 4u32
+    assert std.f32.abs(u.ambient_intensity - 0.6f32) < 0.0001f32
+    assert std.f32.abs(u.lights[0u64].kind - plasma.rhi.drawlist.LIGHT_KIND_3D_DIRECTIONAL) < 0.0001f32
+    assert std.f32.abs(u.lights[1u64].kind - plasma.rhi.drawlist.LIGHT_KIND_3D_POINT) < 0.0001f32
+    assert std.f32.abs(u.lights[2u64].kind - plasma.rhi.drawlist.LIGHT_KIND_3D_SPOT) < 0.0001f32
+    // Legacy light_dir is derived from the first directional light.
+    assert std.f32.abs(u.light_dir_x - (-0.5f32 / 1.2247449f32)) < 0.001f32
+    assert u.light_dir_y > 0.7f32
+
+    let spot_abi: plasma.rhi.drawlist.PunctualLight3D = lights[2u64].to_abi()
+    assert spot_abi.inner_cone_cos > spot_abi.outer_cone_cos
+}
+
+test "sys_collect_meshes emits PBR materials and staged texture uploads sections" {
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform3D> = plasma.storage.SparseSet.new()
+    let meshes: plasma.storage.SparseSet<Mesh3D> = plasma.storage.SparseSet.new()
+
+    let reg: plasma.rhi.texture.TextureRegistry = plasma.rhi.texture.TextureRegistry.new()
+    let pixels: Vec<plasma.rhi.texture.Texel> = Vec.new()
+    pixels.push(plasma.rhi.texture.Texel.new(200u8, 100u8, 50u8, 255u8))
+    pixels.push(plasma.rhi.texture.Texel.new(10u8, 20u8, 30u8, 255u8))
+    pixels.push(plasma.rhi.texture.Texel.new(40u8, 50u8, 60u8, 255u8))
+    pixels.push(plasma.rhi.texture.Texel.new(70u8, 80u8, 90u8, 255u8))
+    let tex_opt: Option<plasma.rhi.texture.TextureId> = (try reg.create_rgba(
+        2u32,
+        2u32,
+        move pixels,
+        .Srgb,
+        plasma.rhi.texture.TextureSampler.linear_clamp(),
+    )).ok()
+    let .Some(tex_id) = tex_opt else { assert false; return }
+
+    let pbr: PbrMaterial = PbrMaterial.with_albedo(1.0f32, 0.5f32, 0.25f32, 1.0f32, 0.0f32, 0.8f32)
+    pbr.albedo_texture = tex_id
+    let e: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e, plasma.math.Transform3D.identity())
+    meshes.insert(e, Mesh3D.new(.Box, Material3D.from_pbr(pbr)))
+
+    let list: DrawList3D = DrawList3D.new()
+    let cam: Camera3D = Camera3D.new(320u32, 200u32)
+    let lights: [Light3D; 1] = [Light3D.directional(plasma.math.Vec3.new(0.0f32, -1.0f32, 0.0f32), plasma.math.Vec3.one(), 3.0f32)]
+    let ambient: AmbientLight = AmbientLight.default()
+    list.begin_frame_with_lighting(cam, 0.0f32, RenderSettings3D.default(), lights, ambient)
+    sys_collect_meshes(transforms, meshes, mut list)
+    list.stage_texture_uploads(reg)
+    list.finish_frame()
+
+    let insts: [plasma.rhi.drawlist.Instance3D] = list.instances_view()
+    assert insts.len() == 1u64
+    assert insts[0u64].material_id == 0u32
+    assert (insts[0u64].material_flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_PBR) != 0u32
+    assert (insts[0u64].material_flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_ALBEDO_MAP) != 0u32
+    assert list.materials_view().len() == 1u64
+    assert list.texture_uploads_view().len() == 1u64
+    assert list.texture_pixels_view().len() == 4u64
+    assert list.texture_uploads_view()[0u64].data_bytes == 16u32
+    assert list.texture_uploads_view()[0u64].data_offset_bytes > 0u32
+    assert list.texture_uploads_view()[0u64].data_offset_bytes % 4u32 == 0u32
+
+    let hdr: plasma.rhi.drawlist.DrawList3DHeader = list.header()
+    assert hdr.section_count == 2u32
+    let secs: [plasma.rhi.drawlist.DrawListSectionDesc] = list.sections_view()
+    assert secs[0u64].kind == plasma.rhi.drawlist.SECTION_KIND_PBR_MATERIALS_3D
+    assert secs[0u64].stride_bytes == plasma.rhi.drawlist.PBR_MATERIAL_3D_BYTES
+    assert secs[1u64].kind == plasma.rhi.drawlist.SECTION_KIND_TEXTURE_UPLOADS_3D
+    assert secs[1u64].stride_bytes == plasma.rhi.drawlist.TEXTURE_UPLOAD_DESC_BYTES
+    assert secs[0u64].offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert secs[1u64].offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
 }

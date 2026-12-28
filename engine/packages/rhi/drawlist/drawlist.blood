@@ -127,14 +127,25 @@ pub struct Instance2D {
 /// ASCII "PL3G" magic tag validating `DrawList3DHeader` in linear memory.
 pub const DRAW_LIST_3D_MAGIC: u32 = 0x504C_3347
 /// Binary layout version for `DrawList3DHeader` + `SceneUniforms3D` + `Instance3D[]`.
-pub const DRAW_LIST_3D_VERSION: u32 = 1u32
+/// Version 2 extends uniforms with ambient + 4 punctual lights and instances with `material_id`.
+pub const DRAW_LIST_3D_VERSION: u32 = 2u32
 
 /// Byte size of `DrawList3DHeader` (`16 * 4 = 64` bytes).
 pub const DRAW_LIST_3D_HEADER_BYTES: u32 = 64u32
-/// Byte size of `SceneUniforms3D` (`32 * 4 = 128` bytes).
-pub const SCENE_UNIFORMS_3D_BYTES: u32 = 128u32
-/// Byte stride of `Instance3D` (`20 * 4 = 80` bytes).
-pub const INSTANCE_3D_BYTES: u32 = 80u32
+/// Byte size of `SceneUniforms3D` (`104 * 4 = 416` bytes).
+pub const SCENE_UNIFORMS_3D_BYTES: u32 = 416u32
+/// Byte stride of `Instance3D` (`24 * 4 = 96` bytes).
+pub const INSTANCE_3D_BYTES: u32 = 96u32
+/// Byte size of `PbrMaterial3D` (`20 * 4 = 80` bytes).
+pub const PBR_MATERIAL_3D_BYTES: u32 = 80u32
+/// Byte size of `PunctualLight3D` (`16 * 4 = 64` bytes).
+pub const PUNCTUAL_LIGHT_3D_BYTES: u32 = 64u32
+/// Maximum punctual lights packed into one 3D frame.
+pub const MAX_LIGHTS_3D: u32 = 4u32
+/// Maximum PBR texture slots addressable by the canonical WebGPU texture bank.
+pub const MAX_PBR_TEXTURES_WEB: u32 = 8u32
+/// Sentinel `Instance3D.material_id` indicating the legacy non-PBR shading path.
+pub const NO_MATERIAL_3D: u32 = 0xFFFF_FFFFu32
 
 /// Byte offset of `SceneUniforms3D` within the 3D draw-list buffer (aligned to `plasma.rhi.WEBGPU_ROW_ALIGN`).
 pub const UNIFORM_3D_OFFSET_BYTES: u32 = 256u32
@@ -161,6 +172,34 @@ pub const SECTION_KIND_MESH_DESCS_3D: u32 = 1u32
 pub const SECTION_KIND_VERTICES_3D: u32 = 2u32
 /// Optional 3D draw-list section kind for `u32[]` triangle index data.
 pub const SECTION_KIND_INDICES_3D: u32 = 3u32
+/// Optional 3D draw-list section kind for `PbrMaterial3D[]` material records.
+pub const SECTION_KIND_PBR_MATERIALS_3D: u32 = 4u32
+/// Optional 3D draw-list section kind for `TextureUploadDesc[]` table + aligned pixel payload.
+pub const SECTION_KIND_TEXTURE_UPLOADS_3D: u32 = 5u32
+
+/// `Instance3D.material_flags` bit: unlit fast path (base color / albedo map only).
+pub const MATERIAL_FLAG_3D_UNLIT: u32 = 1u32
+/// `Instance3D.material_flags` bit: metallic-roughness PBR shading path.
+pub const MATERIAL_FLAG_3D_PBR: u32 = 2u32
+/// `Instance3D.material_flags` bit: material has an albedo/base-color texture.
+pub const MATERIAL_FLAG_3D_ALBEDO_MAP: u32 = 4u32
+/// `Instance3D.material_flags` bit: material has a metallic-roughness texture.
+pub const MATERIAL_FLAG_3D_METALLIC_ROUGHNESS_MAP: u32 = 8u32
+/// `Instance3D.material_flags` bit: material has a tangent-space normal texture.
+pub const MATERIAL_FLAG_3D_NORMAL_MAP: u32 = 16u32
+/// `Instance3D.material_flags` bit: material has an occlusion texture.
+pub const MATERIAL_FLAG_3D_OCCLUSION_MAP: u32 = 32u32
+/// `Instance3D.material_flags` bit: material has an emissive texture.
+pub const MATERIAL_FLAG_3D_EMISSIVE_MAP: u32 = 64u32
+/// `Instance3D.material_flags` bit: material has a nonzero emissive factor/strength.
+pub const MATERIAL_FLAG_3D_EMISSIVE: u32 = 128u32
+
+/// `PunctualLight3D.kind` value for a directional light.
+pub const LIGHT_KIND_3D_DIRECTIONAL: f32 = 0.0f32
+/// `PunctualLight3D.kind` value for a point light.
+pub const LIGHT_KIND_3D_POINT: f32 = 1.0f32
+/// `PunctualLight3D.kind` value for a spot light.
+pub const LIGHT_KIND_3D_SPOT: f32 = 2.0f32
 
 /// `DrawList3DHeader.flags` bit: enable 4x MSAA antialiasing.
 pub const RENDER_FLAG_3D_MSAA_4X: u32 = 1u32
@@ -199,7 +238,51 @@ pub struct DrawList3DHeader {
     pub section_count: u32
 }
 
-/// Stable 128-byte `@repr(C)` per-frame 3D uniform block matching WGSL `mat4x4<f32>` and `vec4` alignment.
+/// Stable 64-byte `@repr(C)` punctual light matching WGSL 4 `vec4` groups.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq, Show)
+pub struct PunctualLight3D {
+    pub position_x: f32
+    pub position_y: f32
+    pub position_z: f32
+    pub kind: f32
+    pub direction_x: f32
+    pub direction_y: f32
+    pub direction_z: f32
+    pub range: f32
+    pub color_r: f32
+    pub color_g: f32
+    pub color_b: f32
+    pub intensity: f32
+    pub inner_cone_cos: f32
+    pub outer_cone_cos: f32
+    pub pad0: f32
+    pub pad1: f32
+}
+
+/// Returns a zeroed `PunctualLight3D` (directional, black, zero intensity).
+pub fn PunctualLight3D.zero() -> PunctualLight3D needs {} {
+    PunctualLight3D {
+        position_x: 0.0f32,
+        position_y: 0.0f32,
+        position_z: 0.0f32,
+        kind: LIGHT_KIND_3D_DIRECTIONAL,
+        direction_x: 0.0f32,
+        direction_y: -1.0f32,
+        direction_z: 0.0f32,
+        range: 0.0f32,
+        color_r: 0.0f32,
+        color_g: 0.0f32,
+        color_b: 0.0f32,
+        intensity: 0.0f32,
+        inner_cone_cos: 0.0f32,
+        outer_cone_cos: 0.0f32,
+        pad0: 0.0f32,
+        pad1: 0.0f32,
+    }
+}
+
+/// Stable 416-byte `@repr(C)` per-frame 3D uniform block matching WGSL `mat4x4<f32>` and `vec4` alignment.
 @repr(C)
 @derive(abi.C, abi.Wgsl, Eq, Show)
 pub struct SceneUniforms3D {
@@ -220,9 +303,44 @@ pub struct SceneUniforms3D {
     pub viewport_h: f32
     pub time_sec: f32
     pub instance_count: u32
+    pub ambient_r: f32
+    pub ambient_g: f32
+    pub ambient_b: f32
+    pub ambient_intensity: f32
+    pub lights: [PunctualLight3D; 4]
+    pub light_count: u32
+    pub pbr_flags: u32
+    pub pad0: u32
+    pub pad1: u32
 }
 
-/// Stable 80-byte `@repr(C)` per-instance 3D GPU record matching WGSL storage-buffer layout.
+/// Stable 80-byte `@repr(C)` PBR material record matching WGSL storage-buffer layout.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq, Show)
+pub struct PbrMaterial3D {
+    pub base_color_r: f32
+    pub base_color_g: f32
+    pub base_color_b: f32
+    pub base_color_a: f32
+    pub metallic: f32
+    pub roughness: f32
+    pub normal_scale: f32
+    pub occlusion_strength: f32
+    pub emissive_r: f32
+    pub emissive_g: f32
+    pub emissive_b: f32
+    pub emissive_strength: f32
+    pub albedo_texture: u32
+    pub metallic_roughness_texture: u32
+    pub normal_texture: u32
+    pub occlusion_texture: u32
+    pub emissive_texture: u32
+    pub flags: u32
+    pub pad0: u32
+    pub pad1: u32
+}
+
+/// Stable 96-byte `@repr(C)` per-instance 3D GPU record matching WGSL storage-buffer layout.
 @repr(C)
 @derive(abi.C, abi.Wgsl, Eq, Show)
 pub struct Instance3D {
@@ -231,6 +349,10 @@ pub struct Instance3D {
     pub mesh_kind: u32
     pub material_flags: u32
     pub mesh_id: u32
+    pub material_id: u32
+    pub pad0: u32
+    pub pad1: u32
+    pub pad2: u32
 }
 
 /// Stable 16-byte `@repr(C)` descriptor for an optional 256-byte-aligned draw-list section.

@@ -10,16 +10,30 @@ pub enum MeshKind {
     Custom { mesh_id: MeshId }
 }
 
-/// Pure 3D surface material with packed RGBA albedo and material flags.
+/// Pure 3D surface material with packed RGBA fallback, material flags, and optional PBR parameters.
 @derive(Copy, Eq, Hash, Show)
 pub struct Material3D {
     pub rgba: u32
     pub flags: u32
+    pub pbr: Option<PbrMaterial>
 }
 
-/// Constructs a solid-color `Material3D` with zero material flags.
+/// Constructs a solid-color `Material3D` with zero material flags on the legacy shading path.
 pub fn Material3D.solid(rgba: u32) -> Material3D needs {} {
-    Material3D { rgba, flags: 0u32 }
+    Material3D { rgba, flags: 0u32, pbr: .None }
+}
+
+/// Constructs a PBR `Material3D` from `pbr`, packing a legacy RGBA fallback and PBR material flags.
+pub fn Material3D.from_pbr(pbr: PbrMaterial) -> Material3D needs {} {
+    let r: u8 = plasma.math.clamp_f32(pbr.base_color_r * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    let g: u8 = plasma.math.clamp_f32(pbr.base_color_g * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    let b: u8 = plasma.math.clamp_f32(pbr.base_color_b * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    let a: u8 = plasma.math.clamp_f32(pbr.base_color_a * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    Material3D {
+        rgba: plasma.rhi.pack_rgba(r, g, b, a),
+        flags: pbr.flags(),
+        pbr: .Some(pbr),
+    }
 }
 
 /// Pure 3D mesh component rendered at an entity's `plasma.math.Transform3D`.
@@ -576,6 +590,10 @@ pub struct DrawList3D {
     priv uniforms: plasma.rhi.drawlist.SceneUniforms3D
     priv instances: Vec<plasma.rhi.drawlist.Instance3D>
     priv sections: Vec<plasma.rhi.drawlist.DrawListSectionDesc>
+    priv materials: Vec<plasma.rhi.drawlist.PbrMaterial3D>
+    priv texture_uploads: Vec<plasma.rhi.drawlist.TextureUploadDesc>
+    priv texture_pixels: Vec<plasma.rhi.texture.Texel>
+    priv texture_pixel_starts: Vec<u64>
     priv frustum: plasma.math.Frustum
 }
 
@@ -620,6 +638,15 @@ priv fn default_uniforms_3d() -> plasma.rhi.drawlist.SceneUniforms3D needs {} {
         viewport_h: 0.0f32,
         time_sec: 0.0f32,
         instance_count: 0u32,
+        ambient_r: 0.35f32,
+        ambient_g: 0.38f32,
+        ambient_b: 0.45f32,
+        ambient_intensity: 0.8f32,
+        lights: [plasma.rhi.drawlist.PunctualLight3D.zero(); 4],
+        light_count: 0u32,
+        pbr_flags: 0u32,
+        pad0: 0u32,
+        pad1: 0u32,
     }
 }
 
@@ -634,21 +661,28 @@ pub fn DrawList3D.with_capacity(cap: u64) -> DrawList3D needs {} {
         header: default_header_3d(),
         uniforms: default_uniforms_3d(),
         instances: Vec.with_capacity(cap),
-        sections: Vec.with_capacity(4u64),
+        sections: Vec.with_capacity(6u64),
+        materials: Vec.new(),
+        texture_uploads: Vec.new(),
+        texture_pixels: Vec.new(),
+        texture_pixel_starts: Vec.new(),
         frustum: plasma.math.Frustum.invalid(),
     }
 }
 
-/// Begins a new frame, clearing queued instances while retaining capacity and updating camera, light, and renderer settings.
-pub fn DrawList3D.begin_frame_with_settings(
+priv fn begin_frame_base(
     mut list: DrawList3D,
     camera: Camera3D,
     light_dir: plasma.math.Vec3,
     time_sec: f32,
     settings: RenderSettings3D,
-) needs {} {
+) -> plasma.math.Vec3 needs {} {
     list.instances.clear()
     list.sections.clear()
+    list.materials.clear()
+    list.texture_uploads.clear()
+    list.texture_pixels.clear()
+    list.texture_pixel_starts.clear()
 
     let vp: plasma.math.Mat4 = camera.view_projection_matrix()
     list.frustum = plasma.math.Frustum.from_view_proj(vp)
@@ -692,6 +726,84 @@ pub fn DrawList3D.begin_frame_with_settings(
     list.uniforms.viewport_h = camera.viewport_height.to_f32()
     list.uniforms.time_sec = time_sec
     list.uniforms.instance_count = 0u32
+
+    let default_ambient: AmbientLight = AmbientLight.default()
+    list.uniforms.ambient_r = default_ambient.color.x
+    list.uniforms.ambient_g = default_ambient.color.y
+    list.uniforms.ambient_b = default_ambient.color.z
+    list.uniforms.ambient_intensity = default_ambient.intensity
+    list.uniforms.lights = [plasma.rhi.drawlist.PunctualLight3D.zero(); 4]
+    list.uniforms.light_count = 0u32
+    list.uniforms.pbr_flags = 0u32
+    list.uniforms.pad0 = 0u32
+    list.uniforms.pad1 = 0u32
+    safe_light
+}
+
+/// Packs up to `MAX_LIGHTS_3D` punctual lights and ambient light into the frame uniforms.
+/// Updates legacy `light_dir` from the first directional light when one is present.
+pub fn DrawList3D.set_lights(
+    mut list: DrawList3D,
+    lights: [Light3D],
+    ambient: AmbientLight,
+) needs {} {
+    list.uniforms.ambient_r = ambient.color.x
+    list.uniforms.ambient_g = ambient.color.y
+    list.uniforms.ambient_b = ambient.color.z
+    list.uniforms.ambient_intensity = ambient.intensity
+    list.uniforms.lights = [plasma.rhi.drawlist.PunctualLight3D.zero(); 4]
+    let max_lights: u64 = plasma.rhi.drawlist.MAX_LIGHTS_3D.to_u64()
+    let count: u64 = if lights.len() < max_lights { lights.len() } else { max_lights }
+    let found_directional: bool = false
+    for i in 0..count {
+        let packed: plasma.rhi.drawlist.PunctualLight3D = lights[i].to_abi()
+        list.uniforms.lights[i] = packed
+        if !found_directional && packed.kind == plasma.rhi.drawlist.LIGHT_KIND_3D_DIRECTIONAL {
+            list.uniforms.light_dir_x = -packed.direction_x
+            list.uniforms.light_dir_y = -packed.direction_y
+            list.uniforms.light_dir_z = -packed.direction_z
+            found_directional = true
+        }
+    }
+    list.uniforms.light_count = count.to_u32()
+}
+
+/// Begins a new frame with explicit camera, legacy light fallback direction, time, and renderer settings.
+pub fn DrawList3D.begin_frame_with_settings(
+    mut list: DrawList3D,
+    camera: Camera3D,
+    light_dir: plasma.math.Vec3,
+    time_sec: f32,
+    settings: RenderSettings3D,
+) needs {} {
+    let safe_light: plasma.math.Vec3 = begin_frame_base(mut list, camera, light_dir, time_sec, settings)
+    let default_lights: [Light3D; 1] = [
+        Light3D.directional(
+            plasma.math.Vec3.neg(safe_light),
+            plasma.math.Vec3.one(),
+            3.0f32,
+        ),
+    ]
+    list.set_lights(default_lights, AmbientLight.default())
+}
+
+/// Begins a new frame with explicit punctual lights and ambient light.
+pub fn DrawList3D.begin_frame_with_lighting(
+    mut list: DrawList3D,
+    camera: Camera3D,
+    time_sec: f32,
+    settings: RenderSettings3D,
+    lights: [Light3D],
+    ambient: AmbientLight,
+) needs {} {
+    let _safe_light: plasma.math.Vec3 = begin_frame_base(
+        mut list,
+        camera,
+        plasma.math.Vec3.new(0.4f32, 0.85f32, 0.5f32),
+        time_sec,
+        settings,
+    )
+    list.set_lights(lights, ambient)
 }
 
 /// Begins a new frame with default `RenderSettings3D`, clearing queued instances while retaining capacity.
@@ -709,9 +821,60 @@ pub fn DrawList3D.push_instance(mut list: DrawList3D, move inst: plasma.rhi.draw
     list.instances.push(move inst)
 }
 
-/// Finalizes the frame, aligning `total_bytes` to `plasma.rhi.WEBGPU_ROW_ALIGN`, incrementing `revision`,
-/// and synchronizing instance counts in the header and uniform block.
-pub fn DrawList3D.finish_frame(mut list: DrawList3D) needs {} {
+/// Stages pending texture uploads and removals from `reg` into the current 3D frame's optional section payload.
+pub fn DrawList3D.stage_texture_uploads(mut list: DrawList3D, reg: plasma.rhi.texture.TextureRegistry) needs {} {
+    let entries: [plasma.rhi.texture.TextureUploadEntry] = reg.pending_uploads_view()
+    for i in 0..entries.len() {
+        let entry: plasma.rhi.texture.TextureUploadEntry = entries[i]
+        match entry.kind {
+            .Upload => {
+                if reg.meta(entry.id) is .Some(meta) {
+                    if reg.pixels_view(entry.id) is .Some(pixels) {
+                        let start: u64 = list.texture_pixels.len()
+                        for p in 0..pixels.len() {
+                            list.texture_pixels.push(pixels[p])
+                        }
+                        list.texture_pixel_starts.push(start)
+                        list.texture_uploads.push(plasma.rhi.drawlist.TextureUploadDesc {
+                            texture_slot: entry.id.to_atlas_id(),
+                            generation: entry.id.generation,
+                            width: meta.width,
+                            height: meta.height,
+                            format: meta.color_space.to_abi(),
+                            filter_mode: meta.sampler.filter.to_abi(),
+                            wrap_u: meta.sampler.wrap_u.to_abi(),
+                            wrap_v: meta.sampler.wrap_v.to_abi(),
+                            data_offset_bytes: 0u32,
+                            data_bytes: meta.width * meta.height * 4u32,
+                            revision: entry.revision,
+                            flags: 0u32,
+                        })
+                    }
+                }
+            },
+            .Remove => {
+                let start: u64 = list.texture_pixels.len()
+                list.texture_pixel_starts.push(start)
+                list.texture_uploads.push(plasma.rhi.drawlist.TextureUploadDesc {
+                    texture_slot: entry.id.to_atlas_id(),
+                    generation: entry.id.generation,
+                    width: 0u32,
+                    height: 0u32,
+                    format: 0u32,
+                    filter_mode: 0u32,
+                    wrap_u: 0u32,
+                    wrap_v: 0u32,
+                    data_offset_bytes: 0u32,
+                    data_bytes: 0u32,
+                    revision: entry.revision,
+                    flags: plasma.rhi.drawlist.TEX_UPLOAD_FLAG_REMOVE,
+                })
+            },
+        }
+    }
+}
+
+priv fn finish_frame_base(mut list: DrawList3D) needs {} {
     let count: u32 = list.instances.len().to_u32()
     let raw_bytes: u32 = plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES + count * plasma.rhi.drawlist.INSTANCE_3D_BYTES
     let aligned_bytes: u32 = plasma.rhi.align_up_u32(raw_bytes, plasma.rhi.WEBGPU_ROW_ALIGN) ?? raw_bytes
@@ -731,59 +894,129 @@ pub fn DrawList3D.finish_frame(mut list: DrawList3D) needs {} {
     list.uniforms.instance_count = count
 }
 
-/// Finalizes the frame and records 256-byte-aligned mesh, vertex, and index section descriptors when `registry` is non-empty.
+pub fn DrawList3D.finish_frame(mut list: DrawList3D) needs {} {
+    finish_frame_base(mut list)
+    list.finish_frame_layout(MeshRegistry.new())
+}
+
+/// Finalizes the frame and records 256-byte-aligned mesh, PBR material, and texture upload sections.
 pub fn DrawList3D.finish_frame_with_registry(mut list: DrawList3D, registry: MeshRegistry) needs {} {
-    list.finish_frame()
+    finish_frame_base(mut list)
+    list.finish_frame_layout(registry)
+}
+
+priv fn DrawList3D.finish_frame_layout(mut list: DrawList3D, registry: MeshRegistry) needs {} {
     list.sections.clear()
-    if registry.is_empty() {
+
+    let has_meshes: bool = !registry.is_empty()
+    let has_materials: bool = !list.materials.is_empty()
+    let has_textures: bool = !list.texture_uploads.is_empty()
+    let mesh_sections: u32 = if has_meshes { 3u32 } else { 0u32 }
+    let material_sections: u32 = if has_materials { 1u32 } else { 0u32 }
+    let texture_sections: u32 = if has_textures { 1u32 } else { 0u32 }
+    let section_count: u32 = mesh_sections + material_sections + texture_sections
+    if section_count == 0u32 {
+        list.header.section_table_offset_bytes = 0u32
+        list.header.section_count = 0u32
         return
     }
 
     let align: u32 = plasma.rhi.WEBGPU_ROW_ALIGN
     let section_table_off: u32 = list.header.total_bytes
-    let section_table_bytes: u32 = 3u32 * plasma.rhi.drawlist.DRAW_LIST_SECTION_DESC_BYTES
-    let descs_off: u32 = plasma.rhi.align_up_u32(section_table_off + section_table_bytes, align) ?? (section_table_off + section_table_bytes)
-    let descs_count: u32 = registry.descs_view().len().to_u32()
-    let descs_bytes: u32 = descs_count * plasma.rhi.drawlist.MESH_DESC_3D_BYTES
+    let section_table_bytes: u32 = section_count * plasma.rhi.drawlist.DRAW_LIST_SECTION_DESC_BYTES
+    let cursor_after_table: u32 = section_table_off + section_table_bytes
+    let mut_cursor: u32 = plasma.rhi.align_up_u32(cursor_after_table, align) ?? cursor_after_table
 
-    let verts_off: u32 = plasma.rhi.align_up_u32(descs_off + descs_bytes, align) ?? (descs_off + descs_bytes)
-    let verts_count: u32 = registry.vertices_view().len().to_u32()
-    let verts_bytes: u32 = verts_count * plasma.rhi.drawlist.VERTEX_3D_BYTES
+    if has_meshes {
+        let descs_off: u32 = mut_cursor
+        let descs_count: u32 = registry.descs_view().len().to_u32()
+        let descs_bytes: u32 = descs_count * plasma.rhi.drawlist.MESH_DESC_3D_BYTES
+        list.sections.push(
+            plasma.rhi.drawlist.DrawListSectionDesc {
+                kind: plasma.rhi.drawlist.SECTION_KIND_MESH_DESCS_3D,
+                offset_bytes: descs_off,
+                count: descs_count,
+                stride_bytes: plasma.rhi.drawlist.MESH_DESC_3D_BYTES,
+            },
+        )
+        let after_descs: u32 = descs_off + descs_bytes
+        mut_cursor = plasma.rhi.align_up_u32(after_descs, align) ?? after_descs
 
-    let indices_off: u32 = plasma.rhi.align_up_u32(verts_off + verts_bytes, align) ?? (verts_off + verts_bytes)
-    let indices_count: u32 = registry.indices_view().len().to_u32()
-    let indices_bytes: u32 = indices_count * 4u32
+        let verts_off: u32 = mut_cursor
+        let verts_count: u32 = registry.vertices_view().len().to_u32()
+        let verts_bytes: u32 = verts_count * plasma.rhi.drawlist.VERTEX_3D_BYTES
+        list.sections.push(
+            plasma.rhi.drawlist.DrawListSectionDesc {
+                kind: plasma.rhi.drawlist.SECTION_KIND_VERTICES_3D,
+                offset_bytes: verts_off,
+                count: verts_count,
+                stride_bytes: plasma.rhi.drawlist.VERTEX_3D_BYTES,
+            },
+        )
+        let after_verts: u32 = verts_off + verts_bytes
+        mut_cursor = plasma.rhi.align_up_u32(after_verts, align) ?? after_verts
 
-    let end_bytes: u32 = plasma.rhi.align_up_u32(indices_off + indices_bytes, align) ?? (indices_off + indices_bytes)
+        let indices_off: u32 = mut_cursor
+        let indices_count: u32 = registry.indices_view().len().to_u32()
+        let indices_bytes: u32 = indices_count * 4u32
+        list.sections.push(
+            plasma.rhi.drawlist.DrawListSectionDesc {
+                kind: plasma.rhi.drawlist.SECTION_KIND_INDICES_3D,
+                offset_bytes: indices_off,
+                count: indices_count,
+                stride_bytes: 4u32,
+            },
+        )
+        let after_indices: u32 = indices_off + indices_bytes
+        mut_cursor = plasma.rhi.align_up_u32(after_indices, align) ?? after_indices
+    }
 
-    list.sections.push(
-        plasma.rhi.drawlist.DrawListSectionDesc {
-            kind: plasma.rhi.drawlist.SECTION_KIND_MESH_DESCS_3D,
-            offset_bytes: descs_off,
-            count: descs_count,
-            stride_bytes: plasma.rhi.drawlist.MESH_DESC_3D_BYTES,
-        },
-    )
-    list.sections.push(
-        plasma.rhi.drawlist.DrawListSectionDesc {
-            kind: plasma.rhi.drawlist.SECTION_KIND_VERTICES_3D,
-            offset_bytes: verts_off,
-            count: verts_count,
-            stride_bytes: plasma.rhi.drawlist.VERTEX_3D_BYTES,
-        },
-    )
-    list.sections.push(
-        plasma.rhi.drawlist.DrawListSectionDesc {
-            kind: plasma.rhi.drawlist.SECTION_KIND_INDICES_3D,
-            offset_bytes: indices_off,
-            count: indices_count,
-            stride_bytes: 4u32,
-        },
-    )
+    if has_materials {
+        let mats_off: u32 = mut_cursor
+        let mats_count: u32 = list.materials.len().to_u32()
+        let mats_bytes: u32 = mats_count * plasma.rhi.drawlist.PBR_MATERIAL_3D_BYTES
+        list.sections.push(
+            plasma.rhi.drawlist.DrawListSectionDesc {
+                kind: plasma.rhi.drawlist.SECTION_KIND_PBR_MATERIALS_3D,
+                offset_bytes: mats_off,
+                count: mats_count,
+                stride_bytes: plasma.rhi.drawlist.PBR_MATERIAL_3D_BYTES,
+            },
+        )
+        let after_mats: u32 = mats_off + mats_bytes
+        mut_cursor = plasma.rhi.align_up_u32(after_mats, align) ?? after_mats
+    }
+
+    if has_textures {
+        let uploads_off: u32 = mut_cursor
+        let upload_count: u32 = list.texture_uploads.len().to_u32()
+        let descs_end: u32 = uploads_off + upload_count * plasma.rhi.drawlist.TEXTURE_UPLOAD_DESC_BYTES
+        let aligned_pixels: u32 = plasma.rhi.align_up_u32(descs_end, 4u32) ?? descs_end
+        let pixel_cursor: u32 = aligned_pixels
+        for i in 0..upload_count.to_u64() {
+            let desc: plasma.rhi.drawlist.TextureUploadDesc = list.texture_uploads[i]
+            if desc.data_bytes > 0u32 {
+                list.texture_uploads[i].data_offset_bytes = pixel_cursor
+                pixel_cursor += desc.data_bytes
+            } else {
+                list.texture_uploads[i].data_offset_bytes = 0u32
+            }
+        }
+        list.sections.push(
+            plasma.rhi.drawlist.DrawListSectionDesc {
+                kind: plasma.rhi.drawlist.SECTION_KIND_TEXTURE_UPLOADS_3D,
+                offset_bytes: uploads_off,
+                count: upload_count,
+                stride_bytes: plasma.rhi.drawlist.TEXTURE_UPLOAD_DESC_BYTES,
+            },
+        )
+        let after_uploads: u32 = pixel_cursor
+        mut_cursor = plasma.rhi.align_up_u32(after_uploads, align) ?? after_uploads
+    }
 
     list.header.section_table_offset_bytes = section_table_off
-    list.header.section_count = 3u32
-    list.header.total_bytes = end_bytes
+    list.header.section_count = section_count
+    list.header.total_bytes = mut_cursor
 }
 
 /// Borrows the optional 3D section descriptors recorded by `finish_frame_with_registry`.
@@ -806,6 +1039,30 @@ pub fn DrawList3D.instances_view(list: DrawList3D) -> [plasma.rhi.drawlist.Insta
     list.instances.view_of()
 }
 
+/// Borrows the finalized `PbrMaterial3D` slice for the frame.
+pub fn DrawList3D.materials_view(list: DrawList3D) -> [plasma.rhi.drawlist.PbrMaterial3D] needs {} {
+    list.materials.view_of()
+}
+
+/// Borrows the finalized `TextureUploadDesc` slice for the frame.
+pub fn DrawList3D.texture_uploads_view(list: DrawList3D) -> [plasma.rhi.drawlist.TextureUploadDesc] needs {} {
+    list.texture_uploads.view_of()
+}
+
+/// Borrows the concatenated RGBA8 `Texel` payload for all staged 3D texture uploads.
+pub fn DrawList3D.texture_pixels_view(list: DrawList3D) -> [plasma.rhi.texture.Texel] needs {} {
+    list.texture_pixels.view_of()
+}
+
+/// Returns the starting index into `texture_pixels_view()` for `upload_index`.
+pub fn DrawList3D.texture_upload_pixel_start(list: DrawList3D, upload_index: u64) -> u64 needs {} {
+    if upload_index < list.texture_pixel_starts.len() {
+        list.texture_pixel_starts[upload_index]
+    } else {
+        list.texture_pixels.len()
+    }
+}
+
 /// Returns the total aligned byte size of the serialized 3D draw-list buffer.
 pub fn DrawList3D.total_bytes(list: DrawList3D) -> u64 needs {} {
     list.header.total_bytes.to_u64()
@@ -814,6 +1071,36 @@ pub fn DrawList3D.total_bytes(list: DrawList3D) -> u64 needs {} {
 /// Borrows the active view frustum extracted during `begin_frame` / `begin_frame_with_settings`.
 pub fn DrawList3D.frustum(list: DrawList3D) -> view plasma.math.Frustum from { list } needs {} {
     list.frustum
+}
+
+priv fn append_mesh_instance(
+    mut list: DrawList3D,
+    model: plasma.math.Mat4,
+    mesh_kind: u32,
+    mesh_id: u32,
+    mesh: Mesh3D,
+) needs {} {
+    let material: Material3D = mesh.material
+    let material_id: u32 = plasma.rhi.drawlist.NO_MATERIAL_3D
+    let flags: u32 = material.flags
+    if material.pbr is .Some(pbr) {
+        material_id = list.materials.len().to_u32()
+        list.materials.push(pbr.to_abi())
+        flags = pbr.flags()
+    }
+    list.push_instance(
+        move plasma.rhi.drawlist.Instance3D {
+            model: model.m,
+            rgba: material.rgba,
+            mesh_kind,
+            material_flags: flags,
+            mesh_id,
+            material_id,
+            pad0: 0u32,
+            pad1: 0u32,
+            pad2: 0u32,
+        },
+    )
 }
 
 /// Pure ECS system (`needs {}`): collects visible `(Transform3D, Mesh3D)` entities into `list`,
@@ -843,15 +1130,7 @@ pub fn sys_collect_meshes(
                         }
                     }
                     let model: plasma.math.Mat4 = t.to_mat4()
-                    list.push_instance(
-                        move plasma.rhi.drawlist.Instance3D {
-                            model: model.m,
-                            rgba: m.material.rgba,
-                            mesh_kind: plasma.rhi.drawlist.MESH_KIND_SPHERE,
-                            material_flags: m.material.flags,
-                            mesh_id: 0u32,
-                        },
-                    )
+                    append_mesh_instance(mut list, model, plasma.rhi.drawlist.MESH_KIND_SPHERE, 0u32, m)
                 },
                 .Box => {
                     let model: plasma.math.Mat4 = t.to_mat4()
@@ -861,15 +1140,7 @@ pub fn sys_collect_meshes(
                             return
                         }
                     }
-                    list.push_instance(
-                        move plasma.rhi.drawlist.Instance3D {
-                            model: model.m,
-                            rgba: m.material.rgba,
-                            mesh_kind: plasma.rhi.drawlist.MESH_KIND_BOX,
-                            material_flags: m.material.flags,
-                            mesh_id: 0u32,
-                        },
-                    )
+                    append_mesh_instance(mut list, model, plasma.rhi.drawlist.MESH_KIND_BOX, 0u32, m)
                 },
                 .Custom { .. } => {},
             }
@@ -905,15 +1176,7 @@ pub fn sys_collect_meshes_with_registry(
                         }
                     }
                     let model: plasma.math.Mat4 = t.to_mat4()
-                    list.push_instance(
-                        move plasma.rhi.drawlist.Instance3D {
-                            model: model.m,
-                            rgba: m.material.rgba,
-                            mesh_kind: plasma.rhi.drawlist.MESH_KIND_SPHERE,
-                            material_flags: m.material.flags,
-                            mesh_id: 0u32,
-                        },
-                    )
+                    append_mesh_instance(mut list, model, plasma.rhi.drawlist.MESH_KIND_SPHERE, 0u32, m)
                 },
                 .Box => {
                     let model: plasma.math.Mat4 = t.to_mat4()
@@ -923,15 +1186,7 @@ pub fn sys_collect_meshes_with_registry(
                             return
                         }
                     }
-                    list.push_instance(
-                        move plasma.rhi.drawlist.Instance3D {
-                            model: model.m,
-                            rgba: m.material.rgba,
-                            mesh_kind: plasma.rhi.drawlist.MESH_KIND_BOX,
-                            material_flags: m.material.flags,
-                            mesh_id: 0u32,
-                        },
-                    )
+                    append_mesh_instance(mut list, model, plasma.rhi.drawlist.MESH_KIND_BOX, 0u32, m)
                 },
                 .Custom { mesh_id } => {
                     let .Some(local_bounds) = registry.bounds(mesh_id) else {
@@ -944,15 +1199,7 @@ pub fn sys_collect_meshes_with_registry(
                             return
                         }
                     }
-                    list.push_instance(
-                        move plasma.rhi.drawlist.Instance3D {
-                            model: model.m,
-                            rgba: m.material.rgba,
-                            mesh_kind: plasma.rhi.drawlist.MESH_KIND_CUSTOM,
-                            material_flags: m.material.flags,
-                            mesh_id: mesh_id.id,
-                        },
-                    )
+                    append_mesh_instance(mut list, model, plasma.rhi.drawlist.MESH_KIND_CUSTOM, mesh_id.id, m)
                 },
             }
         }
@@ -972,6 +1219,25 @@ pub fn sys_build_draw_list_3d_with_registry(
 ) needs {} {
     list.begin_frame_with_settings(camera, light_dir, time_sec, settings)
     sys_collect_meshes_with_registry(transforms, meshes, registry, mut list)
+    list.finish_frame_with_registry(registry)
+}
+
+/// Pure ECS system (`needs {}`): builds a `DrawList3D` with custom meshes, explicit lights, ambient light, and staged textures.
+pub fn sys_build_draw_list_3d_with_lighting_and_textures(
+    transforms: plasma.storage.SparseSet<plasma.math.Transform3D>,
+    meshes: plasma.storage.SparseSet<Mesh3D>,
+    registry: MeshRegistry,
+    camera: Camera3D,
+    time_sec: f32,
+    settings: RenderSettings3D,
+    lights: [Light3D],
+    ambient: AmbientLight,
+    textures: plasma.rhi.texture.TextureRegistry,
+    mut list: DrawList3D,
+) needs {} {
+    list.begin_frame_with_lighting(camera, time_sec, settings, lights, ambient)
+    sys_collect_meshes_with_registry(transforms, meshes, registry, mut list)
+    list.stage_texture_uploads(textures)
     list.finish_frame_with_registry(registry)
 }
 

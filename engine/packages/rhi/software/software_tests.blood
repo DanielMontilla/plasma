@@ -231,6 +231,10 @@ test "rasterize_3d depth test occludes farther mesh regardless of submission ord
             mesh_kind: MESH_KIND_BOX,
             material_flags: 0u32,
             mesh_id: 0u32,
+            material_id: plasma.rhi.drawlist.NO_MATERIAL_3D,
+            pad0: 0u32,
+            pad1: 0u32,
+            pad2: 0u32,
         },
     )
     list_a.push_instance(
@@ -244,6 +248,10 @@ test "rasterize_3d depth test occludes farther mesh regardless of submission ord
             mesh_kind: MESH_KIND_SPHERE,
             material_flags: 0u32,
             mesh_id: 0u32,
+            material_id: plasma.rhi.drawlist.NO_MATERIAL_3D,
+            pad0: 0u32,
+            pad1: 0u32,
+            pad2: 0u32,
         },
     )
     list_a.finish_frame()
@@ -262,6 +270,10 @@ test "rasterize_3d depth test occludes farther mesh regardless of submission ord
             mesh_kind: MESH_KIND_SPHERE,
             material_flags: 0u32,
             mesh_id: 0u32,
+            material_id: plasma.rhi.drawlist.NO_MATERIAL_3D,
+            pad0: 0u32,
+            pad1: 0u32,
+            pad2: 0u32,
         },
     )
     list_b.push_instance(
@@ -275,6 +287,10 @@ test "rasterize_3d depth test occludes farther mesh regardless of submission ord
             mesh_kind: MESH_KIND_BOX,
             material_flags: 0u32,
             mesh_id: 0u32,
+            material_id: plasma.rhi.drawlist.NO_MATERIAL_3D,
+            pad0: 0u32,
+            pad1: 0u32,
+            pad2: 0u32,
         },
     )
     list_b.finish_frame()
@@ -718,7 +734,8 @@ priv fn build_glb_model_golden_fb() -> Framebuffer needs {} {
     )
 
     let fb: Framebuffer = Framebuffer.new(160u32, 90u32)
-    rasterize_3d_with_meshes(
+    let empty_textures: plasma.rhi.texture.TextureRegistry = plasma.rhi.texture.TextureRegistry.new()
+    rasterize_3d_with_scene(
         mut fb,
         list.header(),
         list.uniforms(),
@@ -726,6 +743,8 @@ priv fn build_glb_model_golden_fb() -> Framebuffer needs {} {
         reg.descs_view(),
         reg.vertices_view(),
         reg.indices_view(),
+        list.materials_view(),
+        empty_textures,
     )
     fb
 }
@@ -733,7 +752,7 @@ priv fn build_glb_model_golden_fb() -> Framebuffer needs {} {
 const GOLDEN_GLB_MODEL_3D: GoldenExpectation = GoldenExpectation {
     width: 160u32,
     height: 90u32,
-    checksum: 5152958476662430116u64,
+    checksum: 16030011053709225074u64,
 }
 
 test "golden frame: custom GLB model renders deterministically with 4x MSAA and encodes to PNG" {
@@ -1087,4 +1106,182 @@ test "rasterize_2d_with_textures renders procedural fallback atlas alongside PNG
     let green: Rgba8 = Rgba8.new(0u8, 220u8, 60u8, 255u8)
     assert fb.get_pixel(48u32, 16u32) == green
     assert fb.get_pixel(37u32, 5u32) == green
+}
+
+
+// --- PBR Material, Lighting & Embedded GLB Texture Pipeline Tests ---
+
+priv const PBR_TEST_GLB_BASE64: str = "Z2xURgIAAACoEwAAXAgAAEpTT057ImFzc2V0Ijp7InZlcnNpb24iOiIyLjAiLCJnZW5lcmF0b3IiOiJQbGFzbWEgUEJSIHRlc3QifSwic2NlbmUiOjAsInNjZW5lcyI6W3sibm9kZXMiOlswXX1dLCJub2RlcyI6W3sibmFtZSI6IlBCUlRlc3RCYWxsIiwibWVzaCI6MH1dLCJtYXRlcmlhbHMiOlt7Im5hbWUiOiJQQlJUZXN0IiwicGJyTWV0YWxsaWNSb3VnaG5lc3MiOnsiYmFzZUNvbG9yRmFjdG9yIjpbMSwxLDEsMV0sImJhc2VDb2xvclRleHR1cmUiOnsiaW5kZXgiOjB9LCJtZXRhbGxpY0ZhY3RvciI6MS4wLCJyb3VnaG5lc3NGYWN0b3IiOjAuOSwibWV0YWxsaWNSb3VnaG5lc3NUZXh0dXJlIjp7ImluZGV4IjoxfX0sIm5vcm1hbFRleHR1cmUiOnsiaW5kZXgiOjIsInNjYWxlIjoxLjB9LCJvY2NsdXNpb25UZXh0dXJlIjp7ImluZGV4IjozLCJzdHJlbmd0aCI6MS4wfSwiZW1pc3NpdmVGYWN0b3IiOlsxLDEsMV0sImVtaXNzaXZlVGV4dHVyZSI6eyJpbmRleCI6NH0sImV4dGVuc2lvbnMiOnsiS0hSX21hdGVyaWFsc19lbWlzc2l2ZV9zdHJlbmd0aCI6eyJlbWlzc2l2ZVN0cmVuZ3RoIjoxLjV9fX1dLCJtZXNoZXMiOlt7Im5hbWUiOiJQQlJUZXN0QmFsbCIsInByaW1pdGl2ZXMiOlt7ImF0dHJpYnV0ZXMiOnsiUE9TSVRJT04iOjAsIk5PUk1BTCI6MSwiVEVYQ09PUkRfMCI6MiwiVEFOR0VOVCI6M30sImluZGljZXMiOjQsIm1hdGVyaWFsIjowLCJtb2RlIjo0fV19XSwic2FtcGxlcnMiOlt7Im1hZ0ZpbHRlciI6OTcyOSwibWluRmlsdGVyIjo5NzI5LCJ3cmFwUyI6MTA0OTcsIndyYXBUIjoxMDQ5N31dLCJpbWFnZXMiOlt7ImJ1ZmZlclZpZXciOjUsIm1pbWVUeXBlIjoiaW1hZ2UvcG5nIn0seyJidWZmZXJWaWV3Ijo2LCJtaW1lVHlwZSI6ImltYWdlL3BuZyJ9LHsiYnVmZmVyVmlldyI6NywibWltZVR5cGUiOiJpbWFnZS9wbmcifSx7ImJ1ZmZlclZpZXciOjgsIm1pbWVUeXBlIjoiaW1hZ2UvcG5nIn0seyJidWZmZXJWaWV3Ijo5LCJtaW1lVHlwZSI6ImltYWdlL3BuZyJ9XSwidGV4dHVyZXMiOlt7InNhbXBsZXIiOjAsInNvdXJjZSI6MH0seyJzYW1wbGVyIjowLCJzb3VyY2UiOjF9LHsic2FtcGxlciI6MCwic291cmNlIjoyfSx7InNhbXBsZXIiOjAsInNvdXJjZSI6M30seyJzYW1wbGVyIjowLCJzb3VyY2UiOjR9XSwiYnVmZmVycyI6W3siYnl0ZUxlbmd0aCI6Mjg2NH1dLCJidWZmZXJWaWV3cyI6W3siYnVmZmVyIjowLCJieXRlT2Zmc2V0IjowLCJieXRlTGVuZ3RoIjo0MjAsInRhcmdldCI6MzQ5NjJ9LHsiYnVmZmVyIjowLCJieXRlT2Zmc2V0Ijo0MjAsImJ5dGVMZW5ndGgiOjQyMCwidGFyZ2V0IjozNDk2Mn0seyJidWZmZXIiOjAsImJ5dGVPZmZzZXQiOjg0MCwiYnl0ZUxlbmd0aCI6MjgwLCJ0YXJnZXQiOjM0OTYyfSx7ImJ1ZmZlciI6MCwiYnl0ZU9mZnNldCI6MTEyMCwiYnl0ZUxlbmd0aCI6NTYwLCJ0YXJnZXQiOjM0OTYyfSx7ImJ1ZmZlciI6MCwiYnl0ZU9mZnNldCI6MTY4MCwiYnl0ZUxlbmd0aCI6NTc2LCJ0YXJnZXQiOjM0OTYzfSx7ImJ1ZmZlciI6MCwiYnl0ZU9mZnNldCI6MjI1NiwiYnl0ZUxlbmd0aCI6MTEzfSx7ImJ1ZmZlciI6MCwiYnl0ZU9mZnNldCI6MjM3MiwiYnl0ZUxlbmd0aCI6Nzl9LHsiYnVmZmVyIjowLCJieXRlT2Zmc2V0IjoyNDUyLCJieXRlTGVuZ3RoIjoyMzJ9LHsiYnVmZmVyIjowLCJieXRlT2Zmc2V0IjoyNjg0LCJieXRlTGVuZ3RoIjo4MH0seyJidWZmZXIiOjAsImJ5dGVPZmZzZXQiOjI3NjQsImJ5dGVMZW5ndGgiOjEwMH1dLCJhY2Nlc3NvcnMiOlt7ImJ1ZmZlclZpZXciOjAsImNvbXBvbmVudFR5cGUiOjUxMjYsImNvdW50Ijoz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"
+
+priv fn build_pbr_test_glb() -> Vec<u8> needs {} {
+    let raw: Vec<u8> = std.bytes.of_str(PBR_TEST_GLB_BASE64)
+    (try std.enc.base64_decode_vec(raw.view_of(), .Standard)).ok() ?? Vec.new()
+}
+
+priv fn build_pbr_test_fb(
+    unlit: bool,
+    with_textures: bool,
+    with_lights: bool,
+) -> Framebuffer needs {} {
+    let glb_bytes: Vec<u8> = build_pbr_test_glb()
+    let textures: plasma.rhi.texture.TextureRegistry = plasma.rhi.texture.TextureRegistry.new()
+    let model_opt: Option<plasma.render_3d.Model3D> = if with_textures {
+        (try plasma.render_3d.parse_glb_with_textures(glb_bytes.view_of(), mut textures)).ok()
+    } else {
+        (try plasma.render_3d.parse_glb(glb_bytes.view_of())).ok()
+    }
+    let .Some(model) = model_opt else {
+        return Framebuffer.new(80u32, 64u32)
+    }
+    let mesh_reg: plasma.render_3d.MeshRegistry = plasma.render_3d.MeshRegistry.new()
+    let registered: Vec<plasma.render_3d.RegisteredModelPart> = model.register_meshes(mut mesh_reg)
+
+    let entities: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform3D> = plasma.storage.SparseSet.new()
+    let meshes: plasma.storage.SparseSet<plasma.render_3d.Mesh3D> = plasma.storage.SparseSet.new()
+    if (try entities.spawn()).ok() is .Some(ent) {
+        transforms.insert(ent, plasma.math.Transform3D.identity())
+        let material: plasma.render_3d.Material3D = if registered.is_empty() {
+            plasma.render_3d.Material3D.solid(plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8))
+        } else {
+            let base_mat: plasma.render_3d.Material3D = registered[0u64].material
+            let final_mat: plasma.render_3d.Material3D = base_mat
+            if unlit {
+                if base_mat.pbr is .Some(pbr) {
+                    final_mat = plasma.render_3d.Material3D.from_pbr(pbr.with_unlit(true))
+                }
+            }
+            final_mat
+        }
+        let mesh_id: plasma.render_3d.MeshId = if registered.is_empty() {
+            plasma.render_3d.MeshId { id: 0u32 }
+        } else {
+            registered[0u64].mesh_id
+        }
+        meshes.insert(ent, plasma.render_3d.Mesh3D.custom(mesh_id, material))
+    }
+
+    let lights: Vec<plasma.render_3d.Light3D> = Vec.new()
+    if with_lights {
+        lights.push(
+            plasma.render_3d.Light3D.directional(
+                plasma.math.Vec3.normalize(plasma.math.Vec3.new(0.4f32, -0.8f32, -0.5f32)),
+                plasma.math.Vec3.new(1.0f32, 0.95f32, 0.88f32),
+                2.6f32,
+            ),
+        )
+        lights.push(
+            plasma.render_3d.Light3D.point(
+                plasma.math.Vec3.new(-2.2f32, 2.0f32, 2.5f32),
+                plasma.math.Vec3.new(1.0f32, 0.45f32, 0.25f32),
+                16.0f32,
+                8.0f32,
+            ),
+        )
+        lights.push(
+            plasma.render_3d.Light3D.spot(
+                plasma.math.Vec3.new(2.4f32, 2.4f32, -1.4f32),
+                plasma.math.Vec3.normalize(plasma.math.Vec3.new(-0.55f32, -0.55f32, 0.45f32)),
+                plasma.math.Vec3.new(0.35f32, 0.72f32, 1.0f32),
+                24.0f32,
+                10.0f32,
+                0.25f32,
+                0.50f32,
+            ),
+        )
+        lights.push(
+            plasma.render_3d.Light3D.point(
+                plasma.math.Vec3.new(0.0f32, 0.0f32, 3.0f32),
+                plasma.math.Vec3.new(0.45f32, 0.55f32, 1.0f32),
+                3.5f32,
+                6.0f32,
+            ),
+        )
+    }
+    let ambient: plasma.render_3d.AmbientLight = plasma.render_3d.AmbientLight {
+        color: plasma.math.Vec3.new(0.25f32, 0.30f32, 0.40f32),
+        intensity: 0.55f32,
+    }
+    let cam: plasma.render_3d.Camera3D = plasma.render_3d.Camera3D {
+        position: plasma.math.Vec3.new(0.0f32, 0.35f32, 4.4f32),
+        target: plasma.math.Vec3.new(0.0f32, 0.0f32, 0.0f32),
+        up: plasma.math.Vec3.unit_y(),
+        fov_y_rad: 45.0f32 * plasma.math.DEG_TO_RAD,
+        near: 0.1f32,
+        far: 50.0f32,
+        viewport_width: 80u32,
+        viewport_height: 64u32,
+        clear_rgba: plasma.rhi.pack_rgba(12u8, 16u8, 24u8, 255u8),
+    }
+    let settings: plasma.render_3d.RenderSettings3D = plasma.render_3d.RenderSettings3D {
+        msaa_4x: true,
+        blueprint_grid: false,
+        depth_fog: true,
+        specular: true,
+        backface_cull: true,
+        exposure: 1.0f32,
+    }
+    let list: plasma.render_3d.DrawList3D = plasma.render_3d.DrawList3D.new()
+    list.begin_frame_with_lighting(cam, 0.0f32, settings, lights.view_of(), ambient)
+    plasma.render_3d.sys_collect_meshes_with_registry(transforms, meshes, mesh_reg, mut list)
+    list.stage_texture_uploads(textures)
+    list.finish_frame_with_registry(mesh_reg)
+
+    let fb: Framebuffer = Framebuffer.new(80u32, 64u32)
+    rasterize_3d_with_scene(
+        mut fb,
+        list.header(),
+        list.uniforms(),
+        list.instances_view(),
+        mesh_reg.descs_view(),
+        mesh_reg.vertices_view(),
+        mesh_reg.indices_view(),
+        list.materials_view(),
+        textures,
+    )
+    fb
+}
+
+const GOLDEN_PBR_GLB_3D: GoldenExpectation = GoldenExpectation {
+    width: 80u32,
+    height: 64u32,
+    checksum: 8977704708470304229u64,
+}
+
+test "golden frame: PBR GLB with embedded maps and 4 lights renders deterministically" {
+    let fb1: Framebuffer = build_pbr_test_fb(false, true, true)
+    let fb2: Framebuffer = build_pbr_test_fb(false, true, true)
+    assert fb1.checksum() == fb2.checksum()
+
+    let non_bg: u64 = count_non_bg_pixels(fb1, Rgba8.from_packed(plasma.rhi.pack_rgba(12u8, 16u8, 24u8, 255u8)))
+    assert non_bg > 500u64
+
+    let report: GoldenResult = verify_golden(fb1, GOLDEN_PBR_GLB_3D)
+    assert report.matched
+    let png_opt: Option<Vec<u8>> = (try encode_golden_png(fb1)).ok()
+    assert png_opt.is_some()
+    if png_opt is .Some(png) {
+        assert png.len() > 100u64 && png[0] == 0x89u8 && png[1] == 0x50u8
+    }
+}
+
+test "PBR shading distinguishes maps, lights, and unlit fast path" {
+    let with_maps: Framebuffer = build_pbr_test_fb(false, true, true)
+    let no_maps: Framebuffer = build_pbr_test_fb(false, false, true)
+    let no_lights: Framebuffer = build_pbr_test_fb(false, true, false)
+    let unlit_a: Framebuffer = build_pbr_test_fb(true, true, true)
+    let unlit_b: Framebuffer = build_pbr_test_fb(true, true, false)
+
+    // Maps materially change the PBR result versus the same factors with procedural (absent) maps.
+    assert with_maps.checksum() != no_maps.checksum()
+    // Punctual lights contribute beyond ambient.
+    assert with_maps.checksum() != no_lights.checksum()
+    // Unlit path ignores punctual lights and differs from lit PBR.
+    assert unlit_a.checksum() == unlit_b.checksum()
+    assert unlit_a.checksum() != with_maps.checksum()
+
+    // Center pixel is lit (non-background) in both PBR and unlit modes.
+    let bg: Rgba8 = Rgba8.from_packed(plasma.rhi.pack_rgba(12u8, 16u8, 24u8, 255u8))
+    assert with_maps.get_pixel(40u32, 32u32) != bg
+    assert unlit_a.get_pixel(40u32, 32u32) != bg
 }

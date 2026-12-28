@@ -1,11 +1,11 @@
 // Thin zero-dependency WebGPU 3D presenter for `examples/paddle_3d_webgpu`.
 
 export const DRAW_LIST_3D_MAGIC = 0x504c3347;
-export const DRAW_LIST_3D_VERSION = 1;
+export const DRAW_LIST_3D_VERSION = 2;
 export const WEBGPU_ROW_ALIGN = 256;
 export const DRAW_LIST_3D_HEADER_BYTES = 64;
-export const SCENE_UNIFORMS_3D_BYTES = 128;
-export const INSTANCE_3D_BYTES = 80;
+export const SCENE_UNIFORMS_3D_BYTES = 416;
+export const INSTANCE_3D_BYTES = 96;
 export const RENDER_EXTRA_UNIFORMS_BYTES = 80;
 
 export const MESH_KIND_BOX = 0;
@@ -267,6 +267,13 @@ export function buildUnitSphereVertices(stacks = 24, slices = 32) {
 // --- WGSL 3D Blueprint Background Shader ---
 
 export const WGSL_BLUEPRINT_3D = /* wgsl */ `
+struct PunctualLight3D {
+  position_kind: vec4<f32>,
+  direction_range: vec4<f32>,
+  color_intensity: vec4<f32>,
+  cone_params: vec4<f32>,
+};
+
 struct SceneUniforms3D {
   view_proj: mat4x4<f32>,
   camera_pos: vec4<f32>,
@@ -276,6 +283,12 @@ struct SceneUniforms3D {
   viewport_h: f32,
   time_sec: f32,
   instance_count: u32,
+  ambient: vec4<f32>,
+  lights: array<PunctualLight3D, 4>,
+  light_count: u32,
+  pbr_flags: u32,
+  pad0: u32,
+  pad1: u32,
 };
 
 struct RenderExtraUniforms {
@@ -389,6 +402,13 @@ fn fs_bg(in: BgVertexOut) -> @location(0) vec4<f32> {
 // --- WGSL 3D Lit Mesh Shader ---
 
 export const WGSL_SHADER_3D = /* wgsl */ `
+struct PunctualLight3D {
+  position_kind: vec4<f32>,
+  direction_range: vec4<f32>,
+  color_intensity: vec4<f32>,
+  cone_params: vec4<f32>,
+};
+
 struct SceneUniforms3D {
   view_proj: mat4x4<f32>,
   camera_pos: vec4<f32>,
@@ -398,6 +418,12 @@ struct SceneUniforms3D {
   viewport_h: f32,
   time_sec: f32,
   instance_count: u32,
+  ambient: vec4<f32>,
+  lights: array<PunctualLight3D, 4>,
+  light_count: u32,
+  pbr_flags: u32,
+  pad0: u32,
+  pad1: u32,
 };
 
 struct Instance3D {
@@ -405,7 +431,11 @@ struct Instance3D {
   rgba: u32,
   mesh_kind: u32,
   material_flags: u32,
+  mesh_id: u32,
+  material_id: u32,
   pad0: u32,
+  pad1: u32,
+  pad2: u32,
 };
 
 struct RenderExtraUniforms {
@@ -553,8 +583,9 @@ export async function createWebGpu3DPresenter(canvas, initialSettings = {}) {
   });
   device.queue.writeBuffer(sphereBuffer, 0, sphereData);
 
+  const uniformBufferSize = Math.ceil(SCENE_UNIFORMS_3D_BYTES / WEBGPU_ROW_ALIGN) * WEBGPU_ROW_ALIGN;
   const uniformBuffer = device.createBuffer({
-    size: WEBGPU_ROW_ALIGN,
+    size: uniformBufferSize,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
 
@@ -826,7 +857,7 @@ export async function createWebGpu3DPresenter(canvas, initialSettings = {}) {
       pass.setBindGroup(0, meshBindGroup);
       let activeKind = -1;
       for (let i = 0; i < header.instanceCount; i++) {
-        const meshKind = instanceU32[i * 20 + 17];
+        const meshKind = instanceU32[i * 24 + 17];
         if (meshKind === MESH_KIND_SPHERE) {
           if (activeKind !== MESH_KIND_SPHERE) {
             pass.setVertexBuffer(0, sphereBuffer);

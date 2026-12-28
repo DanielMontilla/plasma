@@ -1,6 +1,6 @@
 namespace examples.model_3d_web
 
-/// Pure showcase state holding entity IDs for the rotating Suzanne GLB, OBJ pyramid, and sphere.
+/// Pure showcase state holding entity IDs for the rotating PBR GLB hero, OBJ pyramid, and sphere.
 @derive(Copy)
 pub struct GameState {
     pub glb_entity: plasma.entity.EntityId
@@ -63,10 +63,11 @@ pub fn init() -> (plasma.app.App, GameState) needs {} {
         )
     }
 
-    // Center hero: CC0 Suzanne GLB loaded via `parse_glb` and registered in `app.mesh_registry`.
+    // Center hero: PBR-textured GLB with embedded albedo, metallic-roughness, normal,
+    // occlusion, and emissive PNG maps decoded through `parse_glb_with_textures`.
     let glb_entity: plasma.entity.EntityId = plasma.entity.EntityId.new(0u32, 0u32)
-    let glb_bytes: Vec<u8> = suzanne_glb_bytes()
-    if (try plasma.render_3d.parse_glb(glb_bytes.view_of())).ok() is .Some(model) {
+    let glb_bytes: Vec<u8> = pbr_glb_bytes()
+    if (try plasma.render_3d.parse_glb_with_textures(glb_bytes.view_of(), mut app.textures)).ok() is .Some(model) {
         let parts: Vec<plasma.render_3d.RegisteredModelPart> = model.register_meshes(mut app.mesh_registry)
         if !parts.is_empty() {
             if app.spawn_entity() is .Some(ent) {
@@ -74,7 +75,7 @@ pub fn init() -> (plasma.app.App, GameState) needs {} {
                 app.transforms_3d.insert(
                     ent,
                     plasma.math.Transform3D.from_trs(
-                        plasma.math.Vec3.new(0.0f32, 0.18f32, 0.0f32),
+                        plasma.math.Vec3.new(0.0f32, -0.05f32, 0.0f32),
                         plasma.math.Vec3.new(0.08f32, 0.35f32, 0.0f32),
                         plasma.math.Vec3.new(0.95f32, 0.95f32, 0.95f32),
                     ),
@@ -86,6 +87,39 @@ pub fn init() -> (plasma.app.App, GameState) needs {} {
             }
         }
     }
+
+    app.set_ambient_light(
+        plasma.render_3d.AmbientLight {
+            color: plasma.math.Vec3.new(0.24f32, 0.28f32, 0.36f32),
+            intensity: 0.65f32,
+        },
+    )
+    let _ = app.spawn_light(
+        plasma.render_3d.Light3D.directional(
+            plasma.math.Vec3.normalize(plasma.math.Vec3.new(0.4f32, -0.85f32, -0.5f32)),
+            plasma.math.Vec3.new(1.0f32, 0.96f32, 0.88f32),
+            3.2f32,
+        ),
+    )
+    let _ = app.spawn_light(
+        plasma.render_3d.Light3D.point(
+            plasma.math.Vec3.new(-2.6f32, 2.2f32, 2.4f32),
+            plasma.math.Vec3.new(1.0f32, 0.52f32, 0.28f32),
+            18.0f32,
+            9.0f32,
+        ),
+    )
+    let _ = app.spawn_light(
+        plasma.render_3d.Light3D.spot(
+            plasma.math.Vec3.new(2.8f32, 2.6f32, -1.8f32),
+            plasma.math.Vec3.normalize(plasma.math.Vec3.new(-0.62f32, -0.62f32, 0.45f32)),
+            plasma.math.Vec3.new(0.35f32, 0.75f32, 1.0f32),
+            28.0f32,
+            12.0f32,
+            0.22f32,
+            0.48f32,
+        ),
+    )
 
     // Left pedestal accent: OBJ pyramid loaded via `parse_obj`.
     let obj_entity: plasma.entity.EntityId = plasma.entity.EntityId.new(0u32, 0u32)
@@ -135,14 +169,14 @@ pub fn init() -> (plasma.app.App, GameState) needs {} {
     (move app, state)
 }
 
-/// Rotates Suzanne and the OBJ pyramid smoothly on each fixed simulation tick.
+/// Rotates the PBR GLB hero and the OBJ pyramid smoothly on each fixed simulation tick.
 pub fn update(mut app: plasma.app.App, mut state: GameState, dt: f32) needs {} {
     state.angle += dt * 1.05f32
     let (s, _c): (f32, f32) = std.f32.sin_cos(state.angle * 1.2f32)
     app.transforms_3d.insert(
         state.glb_entity,
         plasma.math.Transform3D.from_trs(
-            plasma.math.Vec3.new(0.0f32, 0.18f32 + s * 0.06f32, 0.0f32),
+            plasma.math.Vec3.new(0.0f32, -0.05f32 + s * 0.06f32, 0.0f32),
             plasma.math.Vec3.new(0.08f32, state.angle, 0.0f32),
             plasma.math.Vec3.new(0.95f32, 0.95f32, 0.95f32),
         ),

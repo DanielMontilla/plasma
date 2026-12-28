@@ -1,0 +1,368 @@
+namespace plasma.render_3d
+
+// --- Metallic-Roughness PBR Materials & Punctual Lights (`needs {}`) ---
+
+/// Pure glTF metallic-roughness PBR material description using generational `TextureId` bindings.
+@derive(Copy, Eq, Hash, Show)
+pub struct PbrMaterial {
+    pub base_color_r: f32
+    pub base_color_g: f32
+    pub base_color_b: f32
+    pub base_color_a: f32
+    pub metallic: f32
+    pub roughness: f32
+    pub normal_scale: f32
+    pub occlusion_strength: f32
+    pub emissive_r: f32
+    pub emissive_g: f32
+    pub emissive_b: f32
+    pub emissive_strength: f32
+    pub albedo_texture: plasma.rhi.texture.TextureId
+    pub metallic_roughness_texture: plasma.rhi.texture.TextureId
+    pub normal_texture: plasma.rhi.texture.TextureId
+    pub occlusion_texture: plasma.rhi.texture.TextureId
+    pub emissive_texture: plasma.rhi.texture.TextureId
+    pub unlit: bool
+}
+
+/// Returns a default white dielectric `PbrMaterial` (metallic 0, roughness 1, no textures).
+pub fn PbrMaterial.default() -> PbrMaterial needs {} {
+    PbrMaterial {
+        base_color_r: 1.0f32,
+        base_color_g: 1.0f32,
+        base_color_b: 1.0f32,
+        base_color_a: 1.0f32,
+        metallic: 0.0f32,
+        roughness: 1.0f32,
+        normal_scale: 1.0f32,
+        occlusion_strength: 1.0f32,
+        emissive_r: 0.0f32,
+        emissive_g: 0.0f32,
+        emissive_b: 0.0f32,
+        emissive_strength: 1.0f32,
+        albedo_texture: plasma.rhi.texture.TextureId.procedural(),
+        metallic_roughness_texture: plasma.rhi.texture.TextureId.procedural(),
+        normal_texture: plasma.rhi.texture.TextureId.procedural(),
+        occlusion_texture: plasma.rhi.texture.TextureId.procedural(),
+        emissive_texture: plasma.rhi.texture.TextureId.procedural(),
+        unlit: false,
+    }
+}
+
+/// Constructs a textured-friendly dielectric `PbrMaterial` with explicit linear base color, metallic, and roughness.
+pub fn PbrMaterial.with_albedo(
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+    metallic: f32,
+    roughness: f32,
+) -> PbrMaterial needs {} {
+    PbrMaterial {
+        base_color_r: r,
+        base_color_g: g,
+        base_color_b: b,
+        base_color_a: a,
+        metallic,
+        roughness,
+        normal_scale: 1.0f32,
+        occlusion_strength: 1.0f32,
+        emissive_r: 0.0f32,
+        emissive_g: 0.0f32,
+        emissive_b: 0.0f32,
+        emissive_strength: 1.0f32,
+        albedo_texture: plasma.rhi.texture.TextureId.procedural(),
+        metallic_roughness_texture: plasma.rhi.texture.TextureId.procedural(),
+        normal_texture: plasma.rhi.texture.TextureId.procedural(),
+        occlusion_texture: plasma.rhi.texture.TextureId.procedural(),
+        emissive_texture: plasma.rhi.texture.TextureId.procedural(),
+        unlit: false,
+    }
+}
+
+/// Returns a copy of `pbr` with `unlit` set.
+pub fn PbrMaterial.with_unlit(pbr: PbrMaterial, unlit: bool) -> PbrMaterial needs {} {
+    PbrMaterial {
+        base_color_r: pbr.base_color_r,
+        base_color_g: pbr.base_color_g,
+        base_color_b: pbr.base_color_b,
+        base_color_a: pbr.base_color_a,
+        metallic: pbr.metallic,
+        roughness: pbr.roughness,
+        normal_scale: pbr.normal_scale,
+        occlusion_strength: pbr.occlusion_strength,
+        emissive_r: pbr.emissive_r,
+        emissive_g: pbr.emissive_g,
+        emissive_b: pbr.emissive_b,
+        emissive_strength: pbr.emissive_strength,
+        albedo_texture: pbr.albedo_texture,
+        metallic_roughness_texture: pbr.metallic_roughness_texture,
+        normal_texture: pbr.normal_texture,
+        occlusion_texture: pbr.occlusion_texture,
+        emissive_texture: pbr.emissive_texture,
+        unlit,
+    }
+}
+
+/// Returns a copy of `pbr` with emissive factor and strength set.
+pub fn PbrMaterial.with_emissive(
+    pbr: PbrMaterial,
+    r: f32,
+    g: f32,
+    b: f32,
+    strength: f32,
+) -> PbrMaterial needs {} {
+    PbrMaterial {
+        base_color_r: pbr.base_color_r,
+        base_color_g: pbr.base_color_g,
+        base_color_b: pbr.base_color_b,
+        base_color_a: pbr.base_color_a,
+        metallic: pbr.metallic,
+        roughness: pbr.roughness,
+        normal_scale: pbr.normal_scale,
+        occlusion_strength: pbr.occlusion_strength,
+        emissive_r: r,
+        emissive_g: g,
+        emissive_b: b,
+        emissive_strength: strength,
+        albedo_texture: pbr.albedo_texture,
+        metallic_roughness_texture: pbr.metallic_roughness_texture,
+        normal_texture: pbr.normal_texture,
+        occlusion_texture: pbr.occlusion_texture,
+        emissive_texture: pbr.emissive_texture,
+        unlit: pbr.unlit,
+    }
+}
+
+/// Returns `true` when any of the five glTF PBR map slots uses a real texture binding.
+pub fn PbrMaterial.has_textures(pbr: PbrMaterial) -> bool needs {} {
+    !plasma.rhi.texture.TextureId.is_procedural(pbr.albedo_texture)
+        || !plasma.rhi.texture.TextureId.is_procedural(pbr.metallic_roughness_texture)
+        || !plasma.rhi.texture.TextureId.is_procedural(pbr.normal_texture)
+        || !plasma.rhi.texture.TextureId.is_procedural(pbr.occlusion_texture)
+        || !plasma.rhi.texture.TextureId.is_procedural(pbr.emissive_texture)
+}
+
+/// Computes `Instance3D.material_flags` bits for `pbr` (PBR bit, unlit bit, map bits, emissive bit).
+pub fn PbrMaterial.flags(pbr: PbrMaterial) -> u32 needs {} {
+    let flags: u32 = plasma.rhi.drawlist.MATERIAL_FLAG_3D_PBR
+    if pbr.unlit {
+        flags = flags | plasma.rhi.drawlist.MATERIAL_FLAG_3D_UNLIT
+    }
+    if !plasma.rhi.texture.TextureId.is_procedural(pbr.albedo_texture) {
+        flags = flags | plasma.rhi.drawlist.MATERIAL_FLAG_3D_ALBEDO_MAP
+    }
+    if !plasma.rhi.texture.TextureId.is_procedural(pbr.metallic_roughness_texture) {
+        flags = flags | plasma.rhi.drawlist.MATERIAL_FLAG_3D_METALLIC_ROUGHNESS_MAP
+    }
+    if !plasma.rhi.texture.TextureId.is_procedural(pbr.normal_texture) {
+        flags = flags | plasma.rhi.drawlist.MATERIAL_FLAG_3D_NORMAL_MAP
+    }
+    if !plasma.rhi.texture.TextureId.is_procedural(pbr.occlusion_texture) {
+        flags = flags | plasma.rhi.drawlist.MATERIAL_FLAG_3D_OCCLUSION_MAP
+    }
+    if !plasma.rhi.texture.TextureId.is_procedural(pbr.emissive_texture) {
+        flags = flags | plasma.rhi.drawlist.MATERIAL_FLAG_3D_EMISSIVE_MAP
+    }
+    if pbr.emissive_strength != 0.0f32
+        && (pbr.emissive_r != 0.0f32 || pbr.emissive_g != 0.0f32 || pbr.emissive_b != 0.0f32)
+    {
+        flags = flags | plasma.rhi.drawlist.MATERIAL_FLAG_3D_EMISSIVE
+    }
+    flags
+}
+
+/// Packs `pbr` into the `@repr(C)` 80-byte `PbrMaterial3D` draw-list ABI record.
+pub fn PbrMaterial.to_abi(pbr: PbrMaterial) -> plasma.rhi.drawlist.PbrMaterial3D needs {} {
+    plasma.rhi.drawlist.PbrMaterial3D {
+        base_color_r: pbr.base_color_r,
+        base_color_g: pbr.base_color_g,
+        base_color_b: pbr.base_color_b,
+        base_color_a: pbr.base_color_a,
+        metallic: pbr.metallic,
+        roughness: pbr.roughness,
+        normal_scale: pbr.normal_scale,
+        occlusion_strength: pbr.occlusion_strength,
+        emissive_r: pbr.emissive_r,
+        emissive_g: pbr.emissive_g,
+        emissive_b: pbr.emissive_b,
+        emissive_strength: pbr.emissive_strength,
+        albedo_texture: pbr.albedo_texture.to_atlas_id(),
+        metallic_roughness_texture: pbr.metallic_roughness_texture.to_atlas_id(),
+        normal_texture: pbr.normal_texture.to_atlas_id(),
+        occlusion_texture: pbr.occlusion_texture.to_atlas_id(),
+        emissive_texture: pbr.emissive_texture.to_atlas_id(),
+        flags: pbr.flags(),
+        pad0: 0u32,
+        pad1: 0u32,
+    }
+}
+
+/// Pure punctual light component contributing to PBR and legacy forward lighting.
+@derive(Copy, Eq, Show)
+pub enum Light3D {
+    Directional {
+        direction: plasma.math.Vec3
+        color: plasma.math.Vec3
+        intensity: f32
+    }
+    Point {
+        position: plasma.math.Vec3
+        color: plasma.math.Vec3
+        intensity: f32
+        range: f32
+    }
+    Spot {
+        position: plasma.math.Vec3
+        direction: plasma.math.Vec3
+        color: plasma.math.Vec3
+        intensity: f32
+        range: f32
+        inner_cone_rad: f32
+        outer_cone_rad: f32
+    }
+}
+
+/// Constructs a directional light whose `direction` is the direction light travels.
+pub fn Light3D.directional(
+    direction: plasma.math.Vec3,
+    color: plasma.math.Vec3,
+    intensity: f32,
+) -> Light3D needs {} {
+    .Directional { direction, color, intensity }
+}
+
+/// Constructs a point light at `position` with `intensity` and distance `range` (`<= 0` means no cutoff).
+pub fn Light3D.point(
+    position: plasma.math.Vec3,
+    color: plasma.math.Vec3,
+    intensity: f32,
+    range: f32,
+) -> Light3D needs {} {
+    .Point { position, color, intensity, range }
+}
+
+/// Constructs a spot light at `position` pointing along `direction` (light travel direction).
+pub fn Light3D.spot(
+    position: plasma.math.Vec3,
+    direction: plasma.math.Vec3,
+    color: plasma.math.Vec3,
+    intensity: f32,
+    range: f32,
+    inner_cone_rad: f32,
+    outer_cone_rad: f32,
+) -> Light3D needs {} {
+    .Spot {
+        position,
+        direction,
+        color,
+        intensity,
+        range,
+        inner_cone_rad,
+        outer_cone_rad,
+    }
+}
+
+priv fn safe_direction(dir: plasma.math.Vec3, fallback: plasma.math.Vec3) -> plasma.math.Vec3 needs {} {
+    let n: plasma.math.Vec3 = plasma.math.Vec3.normalize(dir)
+    if plasma.math.Vec3.length_squared(n) > 1.0e-8f32 {
+        n
+    } else {
+        fallback
+    }
+}
+
+/// Packs `light` into the `@repr(C)` 64-byte `PunctualLight3D` ABI record.
+pub fn Light3D.to_abi(light: Light3D) -> plasma.rhi.drawlist.PunctualLight3D needs {} {
+    match light {
+        .Directional { direction, color, intensity } => {
+            let d: plasma.math.Vec3 = safe_direction(direction, plasma.math.Vec3.new(0.0f32, -1.0f32, 0.0f32))
+            plasma.rhi.drawlist.PunctualLight3D {
+                position_x: 0.0f32,
+                position_y: 0.0f32,
+                position_z: 0.0f32,
+                kind: plasma.rhi.drawlist.LIGHT_KIND_3D_DIRECTIONAL,
+                direction_x: d.x,
+                direction_y: d.y,
+                direction_z: d.z,
+                range: 0.0f32,
+                color_r: color.x,
+                color_g: color.y,
+                color_b: color.z,
+                intensity,
+                inner_cone_cos: 0.0f32,
+                outer_cone_cos: 0.0f32,
+                pad0: 0.0f32,
+                pad1: 0.0f32,
+            }
+        },
+        .Point { position, color, intensity, range } => {
+            plasma.rhi.drawlist.PunctualLight3D {
+                position_x: position.x,
+                position_y: position.y,
+                position_z: position.z,
+                kind: plasma.rhi.drawlist.LIGHT_KIND_3D_POINT,
+                direction_x: 0.0f32,
+                direction_y: -1.0f32,
+                direction_z: 0.0f32,
+                range,
+                color_r: color.x,
+                color_g: color.y,
+                color_b: color.z,
+                intensity,
+                inner_cone_cos: 0.0f32,
+                outer_cone_cos: 0.0f32,
+                pad0: 0.0f32,
+                pad1: 0.0f32,
+            }
+        },
+        .Spot {
+            position,
+            direction,
+            color,
+            intensity,
+            range,
+            inner_cone_rad,
+            outer_cone_rad,
+        } => {
+            let d: plasma.math.Vec3 = safe_direction(direction, plasma.math.Vec3.new(0.0f32, -1.0f32, 0.0f32))
+            let inner_clamped: f32 = plasma.math.clamp_f32(inner_cone_rad, 0.0f32, plasma.math.PI)
+            let outer_clamped: f32 = plasma.math.clamp_f32(outer_cone_rad, 0.0f32, plasma.math.PI)
+            let inner_cos: f32 = plasma.math.clamp_f32(std.f32.cos(inner_clamped), -1.0f32, 1.0f32)
+            let outer_cos: f32 = plasma.math.clamp_f32(std.f32.cos(outer_clamped), -1.0f32, 1.0f32)
+            plasma.rhi.drawlist.PunctualLight3D {
+                position_x: position.x,
+                position_y: position.y,
+                position_z: position.z,
+                kind: plasma.rhi.drawlist.LIGHT_KIND_3D_SPOT,
+                direction_x: d.x,
+                direction_y: d.y,
+                direction_z: d.z,
+                range,
+                color_r: color.x,
+                color_g: color.y,
+                color_b: color.z,
+                intensity,
+                inner_cone_cos: inner_cos,
+                outer_cone_cos: outer_cos,
+                pad0: 0.0f32,
+                pad1: 0.0f32,
+            }
+        },
+    }
+}
+
+/// Ambient hemispheric sky/ground light applied to PBR and legacy surfaces.
+@derive(Copy, Eq, Show)
+pub struct AmbientLight {
+    pub color: plasma.math.Vec3
+    pub intensity: f32
+}
+
+/// Returns a neutral cool ambient light (color `(0.35, 0.38, 0.45)`, intensity `0.8`).
+pub fn AmbientLight.default() -> AmbientLight needs {} {
+    AmbientLight {
+        color: plasma.math.Vec3.new(0.35f32, 0.38f32, 0.45f32),
+        intensity: 0.8f32,
+    }
+}
