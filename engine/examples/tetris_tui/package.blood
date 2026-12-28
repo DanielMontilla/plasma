@@ -8,5 +8,8 @@ Package {
         Dep { name: "plasma.schedule" }
         Dep { name: "plasma.render.tui", caps: [.Env], allow_ffi: true }
         Dep { name: "examples.tetris_core" }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
     ]
 }
