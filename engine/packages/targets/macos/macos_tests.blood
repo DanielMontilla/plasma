@@ -1,0 +1,386 @@
+namespace plasma.target.macos
+
+priv fn make_pixel_texture() -> Vec<plasma.rhi.texture.Texel> needs {} {
+    [
+        plasma.rhi.texture.Texel.new(255u8, 0u8, 0u8, 255u8),
+        plasma.rhi.texture.Texel.new(0u8, 255u8, 0u8, 255u8),
+        plasma.rhi.texture.Texel.new(0u8, 0u8, 255u8, 255u8),
+        plasma.rhi.texture.Texel.new(255u8, 255u8, 0u8, 255u8),
+    ]
+}
+
+priv fn diff_u8(a: u8, b: u8) -> u32 needs {} {
+    if a > b { (a - b).to_u32() } else { (b - a).to_u32() }
+}
+
+priv fn pixel_diff(native: plasma.rhi.texture.Texel, software: plasma.rhi.software.Rgba8) -> u32 needs {} {
+    let dr: u32 = diff_u8(native.r, software.r)
+    let dg: u32 = diff_u8(native.g, software.g)
+    let db: u32 = diff_u8(native.b, software.b)
+    let da: u32 = diff_u8(native.a, software.a)
+    std.num.max(std.num.max(dr, dg), std.num.max(db, da))
+}
+
+@target(os: "macos")
+test "macOS Metal offscreen 2D draw list matches software rasterizer within tolerance" {
+  provide { MacosSys } {
+    let width: u32 = 160u32
+    let height: u32 = 80u32
+    let entities: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.new()
+    let quads: plasma.storage.SparseSet<plasma.render_2d.Quad> = plasma.storage.SparseSet.new()
+    let sprites: plasma.storage.SparseSet<plasma.render_2d.Sprite> = plasma.storage.SparseSet.new()
+
+    let bg_packed: u32 = plasma.rhi.pack_rgba(10u8, 12u8, 18u8, 255u8)
+    let camera: plasma.render_2d.Camera2D = plasma.render_2d.Camera2D {
+        x: 0.0f32,
+        y: 0.0f32,
+        zoom: 1.0f32,
+        rotation: 0.0f32,
+        viewport_width: width,
+        viewport_height: height,
+        clear_rgba: bg_packed,
+    }
+
+    if (try entities.spawn()).ok() is .Some(e0) {
+        transforms.insert(e0, plasma.math.Transform2D.new(-56.0f32, 0.0f32))
+        quads.insert(e0, plasma.render_2d.Quad.rect(20.0f32, 20.0f32, plasma.rhi.pack_rgba(240u8, 60u8, 60u8, 255u8)))
+    }
+    if (try entities.spawn()).ok() is .Some(e1) {
+        transforms.insert(e1, plasma.math.Transform2D.new(-28.0f32, 0.0f32))
+        quads.insert(e1, plasma.render_2d.Quad.rounded_rect(22.0f32, 22.0f32, 8.0f32, plasma.rhi.pack_rgba(60u8, 220u8, 90u8, 255u8)))
+    }
+    if (try entities.spawn()).ok() is .Some(e2) {
+        transforms.insert(e2, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+        quads.insert(e2, plasma.render_2d.Quad.circle(11.0f32, plasma.rhi.pack_rgba(60u8, 160u8, 250u8, 255u8)))
+    }
+    if (try entities.spawn()).ok() is .Some(e3) {
+        transforms.insert(e3, plasma.math.Transform2D.new(28.0f32, 0.0f32))
+        quads.insert(e3, plasma.render_2d.Quad.ring(12.0f32, 3.0f32, plasma.rhi.pack_rgba(250u8, 210u8, 60u8, 255u8)))
+    }
+
+    let registry: plasma.rhi.texture.TextureRegistry = plasma.rhi.texture.TextureRegistry.new()
+    if (try registry.create_rgba(
+        2u32,
+        2u32,
+        make_pixel_texture(),
+        .Linear,
+        plasma.rhi.texture.TextureSampler.nearest_clamp(),
+    )).ok() is .Some(tex_id) {
+        if (try entities.spawn()).ok() is .Some(e4) {
+            transforms.insert(e4, plasma.math.Transform2D.new(56.0f32, 0.0f32))
+            sprites.insert(
+                e4,
+                plasma.render_2d.Sprite.textured(
+                    24.0f32,
+                    24.0f32,
+                    tex_id,
+                    plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8),
+                ),
+            )
+        }
+    }
+
+    let list: plasma.render_2d.DrawList2D = plasma.render_2d.DrawList2D.new()
+    plasma.render_2d.sys_build_draw_list_with_textures(
+        transforms,
+        quads,
+        sprites,
+        camera,
+        0.0f32,
+        registry,
+        mut list,
+    )
+
+    let software: plasma.rhi.software.Framebuffer = plasma.rhi.software.Framebuffer.new(width, height)
+    plasma.rhi.software.rasterize_2d_with_textures(
+        mut software,
+        list.header(),
+        list.uniforms(),
+        list.instances_view(),
+        registry,
+        .None,
+    )
+
+    if !is_metal_available() {
+        return
+    }
+    let .Some(presenter) = MacosPresenter.open_offscreen(width, height) else {
+        assert false
+        return
+    }
+    defer MacosPresenter.close(move presenter)
+
+    assert MacosPresenter.present_2d(
+        presenter,
+        list.header(),
+        list.uniforms(),
+        list.instances_view(),
+        list.texture_uploads_view(),
+        list.texture_pixels_view(),
+    )
+    let native_opt: Option<Vec<plasma.rhi.texture.Texel>> = MacosPresenter.readback(presenter)
+    assert native_opt.is_some()
+    let .Some(native_pixels) = native_opt else { return }
+    assert native_pixels.len() == width.to_u64() * height.to_u64()
+
+    let max_diff: u32 = 0u32
+    let total_diff: u64 = 0u64
+    let over_tolerance: u64 = 0u64
+    for y in 0..height {
+        for x in 0..width {
+            let idx: u64 = y.to_u64() * width.to_u64() + x.to_u64()
+            let d: u32 = pixel_diff(native_pixels[idx], software.get_pixel(x, y))
+            if d > max_diff {
+                max_diff = d
+            }
+            total_diff += d.to_u64()
+            if d > 4u32 {
+                over_tolerance += 1u64
+            }
+        }
+    }
+    assert max_diff <= 4u32
+    assert over_tolerance == 0u64
+    assert total_diff <= width.to_u64() * height.to_u64()
+  }
+}
+
+priv fn make_custom_octahedron() -> plasma.render_3d.MeshData needs {} {
+    let vertices: Vec<plasma.rhi.drawlist.Vertex3D> = [
+        plasma.render_3d.vertex_3d(plasma.math.Vec3.new(0.0f32, 1.15f32, 0.0f32), plasma.math.Vec3.new(0.0f32, 1.0f32, 0.0f32), 0.5f32, 0.0f32),
+        plasma.render_3d.vertex_3d(plasma.math.Vec3.new(0.85f32, 0.0f32, 0.0f32), plasma.math.Vec3.new(1.0f32, 0.0f32, 0.0f32), 0.0f32, 0.5f32),
+        plasma.render_3d.vertex_3d(plasma.math.Vec3.new(0.0f32, 0.0f32, 0.85f32), plasma.math.Vec3.new(0.0f32, 0.0f32, 1.0f32), 0.5f32, 0.5f32),
+        plasma.render_3d.vertex_3d(plasma.math.Vec3.new(-0.85f32, 0.0f32, 0.0f32), plasma.math.Vec3.new(-1.0f32, 0.0f32, 0.0f32), 1.0f32, 0.5f32),
+        plasma.render_3d.vertex_3d(plasma.math.Vec3.new(0.0f32, 0.0f32, -0.85f32), plasma.math.Vec3.new(0.0f32, 0.0f32, -1.0f32), 0.5f32, 0.0f32),
+        plasma.render_3d.vertex_3d(plasma.math.Vec3.new(0.0f32, -1.15f32, 0.0f32), plasma.math.Vec3.new(0.0f32, -1.0f32, 0.0f32), 0.5f32, 1.0f32),
+    ]
+    let indices: Vec<u32> = [0u32, 2u32, 1u32, 0u32, 3u32, 2u32, 0u32, 4u32, 3u32, 0u32, 1u32, 4u32, 5u32, 1u32, 2u32, 5u32, 2u32, 3u32, 5u32, 3u32, 4u32, 5u32, 4u32, 1u32]
+    let bounds: plasma.math.Aabb3D = plasma.render_3d.compute_mesh_bounds(vertices.view_of())
+    plasma.render_3d.MeshData {
+        vertices,
+        indices,
+        bounds,
+    }
+}
+
+priv fn compare_frames_tolerance(
+    native_pixels: [plasma.rhi.texture.Texel],
+    software: plasma.rhi.software.Framebuffer,
+    width: u32,
+    height: u32,
+) -> u32 needs {} {
+    assert native_pixels.len() == width.to_u64() * height.to_u64()
+    let max_diff: u32 = 0u32
+    let total_diff: u64 = 0u64
+    let over_tolerance: u64 = 0u64
+    for y in 0..height {
+        for x in 0..width {
+            let idx: u64 = y.to_u64() * width.to_u64() + x.to_u64()
+            let d: u32 = pixel_diff(native_pixels[idx], software.get_pixel(x, y))
+            if d > max_diff {
+                max_diff = d
+            }
+            total_diff += d.to_u64()
+            if d > 6u32 {
+                over_tolerance += 1u64
+            }
+        }
+    }
+    assert max_diff <= 6u32
+    assert over_tolerance == 0u64
+    assert total_diff <= width.to_u64() * height.to_u64() * 2u64
+    max_diff
+}
+
+@target(os: "macos")
+test "macOS Metal offscreen 3D built-in meshes match software rasterizer within tolerance" {
+  provide { MacosSys } {
+    let width: u32 = 160u32
+    let height: u32 = 90u32
+    let entities: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform3D> = plasma.storage.SparseSet.new()
+    let meshes: plasma.storage.SparseSet<plasma.render_3d.Mesh3D> = plasma.storage.SparseSet.new()
+
+    let cam: plasma.render_3d.Camera3D = plasma.render_3d.Camera3D {
+        position: plasma.math.Vec3.new(0.0f32, 2.6f32, 0.0f32),
+        target: plasma.math.Vec3.new(0.0f32, 0.85f32, -7.2f32),
+        up: plasma.math.Vec3.unit_y(),
+        fov_y_rad: 48.0f32 * plasma.math.DEG_TO_RAD,
+        near: 0.1f32,
+        far: 120.0f32,
+        viewport_width: width,
+        viewport_height: height,
+        clear_rgba: plasma.rhi.pack_rgba(14u8, 18u8, 25u8, 255u8),
+    }
+    if (try entities.spawn()).ok() is .Some(blade) {
+        transforms.insert(blade, plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(0.0f32, 0.0f32, -7.2f32),
+            plasma.math.Vec3.zero(),
+            plasma.math.Vec3.new(2.2f32, 0.22f32, 1.35f32),
+        ))
+        meshes.insert(blade, plasma.render_3d.Mesh3D.box(plasma.rhi.pack_rgba(232u8, 72u8, 85u8, 255u8)).with_visible(true))
+    }
+    if (try entities.spawn()).ok() is .Some(handle) {
+        transforms.insert(handle, plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(0.0f32, 0.0f32, -6.12f32),
+            plasma.math.Vec3.zero(),
+            plasma.math.Vec3.new(0.36f32, 0.20f32, 0.95f32),
+        ))
+        meshes.insert(handle, plasma.render_3d.Mesh3D.box(plasma.rhi.pack_rgba(198u8, 152u8, 102u8, 255u8)))
+    }
+    if (try entities.spawn()).ok() is .Some(ball) {
+        transforms.insert(ball, plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(0.0f32, 1.8f32, -7.2f32),
+            plasma.math.Vec3.zero(),
+            plasma.math.Vec3.new(0.65f32, 0.65f32, 0.65f32),
+        ))
+        meshes.insert(ball, plasma.render_3d.Mesh3D.sphere(plasma.rhi.pack_rgba(248u8, 214u8, 78u8, 255u8)))
+    }
+    if (try entities.spawn()).ok() is .Some(far_box) {
+        transforms.insert(far_box, plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(1.8f32, 1.0f32, -9.0f32),
+            plasma.math.Vec3.zero(),
+            plasma.math.Vec3.new(2.4f32, 2.4f32, 2.4f32),
+        ))
+        meshes.insert(far_box, plasma.render_3d.Mesh3D.box(plasma.rhi.pack_rgba(70u8, 160u8, 235u8, 255u8)))
+    }
+    let list: plasma.render_3d.DrawList3D = plasma.render_3d.DrawList3D.new()
+    plasma.render_3d.sys_build_draw_list_3d_with_settings(
+        transforms,
+        meshes,
+        cam,
+        plasma.math.Vec3.new(0.45f32, 0.85f32, 0.55f32),
+        0.0f32,
+        plasma.render_3d.RenderSettings3D.default(),
+        mut list,
+    )
+
+    let software: plasma.rhi.software.Framebuffer = plasma.rhi.software.Framebuffer.new(width, height)
+    plasma.rhi.software.rasterize_3d(mut software, list.header(), list.uniforms(), list.instances_view())
+
+    if !is_metal_available() {
+        return
+    }
+    let .Some(presenter) = MacosPresenter.open_offscreen(width, height) else {
+        assert false
+        return
+    }
+    defer MacosPresenter.close(move presenter)
+    assert MacosPresenter.present_3d(
+        presenter,
+        list.header(),
+        list.uniforms(),
+        list.instances_view(),
+        list.sections_view(),
+        [],
+        [],
+        [],
+    )
+    let native_opt: Option<Vec<plasma.rhi.texture.Texel>> = MacosPresenter.readback(presenter)
+    assert native_opt.is_some()
+    let .Some(native_pixels) = native_opt else { return }
+    let _ = compare_frames_tolerance(native_pixels.view_of(), software, width, height)
+  }
+}
+
+@target(os: "macos")
+test "macOS Metal offscreen 3D custom mesh and MSAA-off path match software rasterizer" {
+  provide { MacosSys } {
+    let width: u32 = 160u32
+    let height: u32 = 90u32
+    let entities: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform3D> = plasma.storage.SparseSet.new()
+    let meshes: plasma.storage.SparseSet<plasma.render_3d.Mesh3D> = plasma.storage.SparseSet.new()
+    let registry: plasma.render_3d.MeshRegistry = plasma.render_3d.MeshRegistry.new()
+    let custom_id: plasma.render_3d.MeshId = registry.register(make_custom_octahedron())
+
+    if (try entities.spawn()).ok() is .Some(pedestal) {
+        transforms.insert(pedestal, plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(0.0f32, -1.35f32, 0.0f32),
+            plasma.math.Vec3.zero(),
+            plasma.math.Vec3.new(2.2f32, 0.28f32, 2.2f32),
+        ))
+        meshes.insert(pedestal, plasma.render_3d.Mesh3D.box(plasma.rhi.pack_rgba(52u8, 68u8, 94u8, 255u8)))
+    }
+    if (try entities.spawn()).ok() is .Some(crystal) {
+        transforms.insert(crystal, plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(0.0f32, 0.1f32, 0.0f32),
+            plasma.math.Vec3.new(0.15f32, 0.55f32, 0.0f32),
+            plasma.math.Vec3.one(),
+        ))
+        meshes.insert(crystal, plasma.render_3d.Mesh3D.custom(custom_id, plasma.render_3d.Material3D.solid(plasma.rhi.pack_rgba(56u8, 208u8, 240u8, 255u8))))
+    }
+    if (try entities.spawn()).ok() is .Some(ball) {
+        transforms.insert(ball, plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(1.4f32, 0.3f32, -1.2f32),
+            plasma.math.Vec3.zero(),
+            plasma.math.Vec3.new(1.5f32, 1.5f32, 1.5f32),
+        ))
+        meshes.insert(ball, plasma.render_3d.Mesh3D.sphere(plasma.rhi.pack_rgba(232u8, 96u8, 188u8, 190u8)))
+    }
+    let cam: plasma.render_3d.Camera3D = plasma.render_3d.Camera3D {
+        position: plasma.math.Vec3.new(0.0f32, 1.4f32, 4.4f32),
+        target: plasma.math.Vec3.new(0.0f32, -0.15f32, 0.0f32),
+        up: plasma.math.Vec3.unit_y(),
+        fov_y_rad: 45.0f32 * plasma.math.DEG_TO_RAD,
+        near: 0.1f32,
+        far: 50.0f32,
+        viewport_width: width,
+        viewport_height: height,
+        clear_rgba: plasma.rhi.pack_rgba(14u8, 18u8, 28u8, 255u8),
+    }
+    let settings: plasma.render_3d.RenderSettings3D = plasma.render_3d.RenderSettings3D {
+        msaa_4x: false,
+        blueprint_grid: false,
+        depth_fog: true,
+        specular: true,
+        backface_cull: true,
+        exposure: 1.0f32,
+    }
+    let list: plasma.render_3d.DrawList3D = plasma.render_3d.DrawList3D.new()
+    plasma.render_3d.sys_build_draw_list_3d_with_registry(
+        transforms,
+        meshes,
+        registry,
+        cam,
+        plasma.math.Vec3.new(0.45f32, 0.85f32, 0.55f32),
+        0.0f32,
+        settings,
+        mut list,
+    )
+    let software: plasma.rhi.software.Framebuffer = plasma.rhi.software.Framebuffer.new(width, height)
+    plasma.rhi.software.rasterize_3d_with_meshes(
+        mut software,
+        list.header(),
+        list.uniforms(),
+        list.instances_view(),
+        registry.descs_view(),
+        registry.vertices_view(),
+        registry.indices_view(),
+    )
+
+    if !is_metal_available() {
+        return
+    }
+    let .Some(presenter) = MacosPresenter.open_offscreen(width, height) else {
+        assert false
+        return
+    }
+    defer MacosPresenter.close(move presenter)
+    assert MacosPresenter.present_3d(
+        presenter,
+        list.header(),
+        list.uniforms(),
+        list.instances_view(),
+        list.sections_view(),
+        registry.descs_view(),
+        registry.vertices_view(),
+        registry.indices_view(),
+    )
+    let native_opt: Option<Vec<plasma.rhi.texture.Texel>> = MacosPresenter.readback(presenter)
+    assert native_opt.is_some()
+    let .Some(native_pixels) = native_opt else { return }
+    let _ = compare_frames_tolerance(native_pixels.view_of(), software, width, height)
+  }
+}

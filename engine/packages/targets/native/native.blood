@@ -1,0 +1,404 @@
+namespace plasma.target.native
+
+// --- Native Event ABI Constants (`needs {}`) ---
+
+/// Raw native keyboard press event.
+pub const EVENT_KEY_DOWN: u32 = 1u32
+/// Raw native keyboard release event.
+pub const EVENT_KEY_UP: u32 = 2u32
+/// Raw native keyboard repeat event.
+pub const EVENT_KEY_REPEAT: u32 = 3u32
+/// Raw native pointer motion event.
+pub const EVENT_MOUSE_MOVE: u32 = 4u32
+/// Raw native mouse button press event.
+pub const EVENT_MOUSE_DOWN: u32 = 5u32
+/// Raw native mouse button release event.
+pub const EVENT_MOUSE_UP: u32 = 6u32
+/// Raw native vertical scroll-up event.
+pub const EVENT_SCROLL_UP: u32 = 7u32
+/// Raw native vertical scroll-down event.
+pub const EVENT_SCROLL_DOWN: u32 = 8u32
+/// Raw native horizontal scroll-left event.
+pub const EVENT_SCROLL_LEFT: u32 = 9u32
+/// Raw native horizontal scroll-right event.
+pub const EVENT_SCROLL_RIGHT: u32 = 10u32
+/// Raw native window focus-gained event.
+pub const EVENT_FOCUS_GAINED: u32 = 11u32
+/// Raw native window focus-lost event.
+pub const EVENT_FOCUS_LOST: u32 = 12u32
+/// Raw native window resize event (`x` = width, `y` = height).
+pub const EVENT_RESIZE: u32 = 13u32
+/// Raw native window close request event.
+pub const EVENT_CLOSE: u32 = 14u32
+
+/// Native modifier bit: Shift.
+pub const MOD_SHIFT: u32 = 1u32
+/// Native modifier bit: Control.
+pub const MOD_CTRL: u32 = 2u32
+/// Native modifier bit: Alt / Option.
+pub const MOD_ALT: u32 = 4u32
+/// Native modifier bit: Super / Command.
+pub const MOD_SUPER: u32 = 8u32
+
+/// Native mouse button identity: left.
+pub const MOUSE_BUTTON_LEFT: u32 = 0u32
+/// Native mouse button identity: middle.
+pub const MOUSE_BUTTON_MIDDLE: u32 = 1u32
+/// Native mouse button identity: right.
+pub const MOUSE_BUTTON_RIGHT: u32 = 2u32
+
+/// Canonical non-printable key codes sit above max Unicode scalar (`0x10FFFF`).
+pub const KEY_ARROW_UP: u32 = 0x0011_0001u32
+pub const KEY_ARROW_DOWN: u32 = 0x0011_0002u32
+pub const KEY_ARROW_LEFT: u32 = 0x0011_0003u32
+pub const KEY_ARROW_RIGHT: u32 = 0x0011_0004u32
+pub const KEY_ENTER: u32 = 0x0011_0005u32
+pub const KEY_ESCAPE: u32 = 0x0011_0006u32
+pub const KEY_BACKSPACE: u32 = 0x0011_0007u32
+pub const KEY_TAB: u32 = 0x0011_0008u32
+pub const KEY_INSERT: u32 = 0x0011_0009u32
+pub const KEY_DELETE: u32 = 0x0011_000Au32
+pub const KEY_HOME: u32 = 0x0011_000Bu32
+pub const KEY_END: u32 = 0x0011_000Cu32
+pub const KEY_PAGE_UP: u32 = 0x0011_000Du32
+pub const KEY_PAGE_DOWN: u32 = 0x0011_000Eu32
+pub const KEY_F1: u32 = 0x0011_0010u32
+pub const KEY_F12: u32 = 0x0011_001Bu32
+
+// --- `@repr(C)` Native Event Record (`needs {}`) ---
+
+/// Stable 24-byte `@repr(C)` event packet written by native window shims and translated by `translate_event`.
+@repr(C)
+@derive(abi.C, Copy, Eq, Hash, Show)
+pub struct NativeEvent {
+    pub kind: u32
+    pub code: u32
+    pub x: f32
+    pub y: f32
+    pub mods: u32
+    pub reserved: u32
+}
+
+/// Constructs a neutral zeroed `NativeEvent` for fixed-capacity polling buffers.
+pub fn NativeEvent.empty() -> NativeEvent needs {} {
+    NativeEvent { kind: 0u32, code: 0u32, x: 0.0f32, y: 0.0f32, mods: 0u32, reserved: 0u32 }
+}
+
+/// Translates a raw native event into a target-agnostic plasma input or window event.
+@derive(Copy, Eq, Hash, Show)
+pub enum TargetInputEvent {
+    Keyboard(plasma.input.KeyboardEvent)
+    Mouse(plasma.input.MouseEvent)
+    Focus(plasma.input.FocusEvent)
+    Resize { width: u32, height: u32 }
+    Close
+}
+
+// --- Pure Input Translation (`needs {}`) ---
+
+/// Decodes native modifier bits (`MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_SUPER`) into `plasma.input.Modifiers`.
+pub fn translate_modifiers(mods: u32) -> plasma.input.Modifiers needs {} {
+    plasma.input.Modifiers {
+        shift: (mods & MOD_SHIFT) != 0u32,
+        ctrl: (mods & MOD_CTRL) != 0u32,
+        alt: (mods & MOD_ALT) != 0u32,
+        super_key: (mods & MOD_SUPER) != 0u32,
+    }
+}
+
+priv fn translate_key_phase(kind: u32) -> Option<plasma.input.KeyPhase> needs {} {
+    if kind == EVENT_KEY_UP {
+        .Some(.Release)
+    } else if kind == EVENT_KEY_DOWN {
+        .Some(.Press)
+    } else if kind == EVENT_KEY_REPEAT {
+        .Some(.Repeat)
+    } else {
+        .None
+    }
+}
+
+priv fn translate_mouse_button(code: u32) -> plasma.input.MouseButton needs {} {
+    if code == MOUSE_BUTTON_LEFT {
+        .Left
+    } else if code == MOUSE_BUTTON_MIDDLE {
+        .Middle
+    } else if code == MOUSE_BUTTON_RIGHT {
+        .Right
+    } else {
+        .Extra(code.to_u8())
+    }
+}
+
+priv fn translate_key(code: u32, phase: plasma.input.KeyPhase, mods: u32) -> Option<plasma.input.KeyboardEvent> needs {} {
+    let mapped_mods: plasma.input.Modifiers = translate_modifiers(mods)
+    if mapped_mods.ctrl && (code == 'c' || code == 'C') {
+        return .Some(plasma.input.KeyboardEvent { key: .CtrlC, phase, mods: mapped_mods })
+    }
+    let mapped_key: Option<plasma.input.KeyCode> = if code == KEY_ARROW_UP {
+        .Some(.ArrowUp)
+    } else if code == KEY_ARROW_DOWN {
+        .Some(.ArrowDown)
+    } else if code == KEY_ARROW_LEFT {
+        .Some(.ArrowLeft)
+    } else if code == KEY_ARROW_RIGHT {
+        .Some(.ArrowRight)
+    } else if code == KEY_ENTER || code == 0x0Du32 {
+        .Some(.Enter)
+    } else if code == KEY_ESCAPE || code == 0x1Bu32 {
+        .Some(.Escape)
+    } else if code == KEY_BACKSPACE || code == 0x08u32 {
+        .Some(.Backspace)
+    } else if code == KEY_TAB || code == 0x09u32 {
+        .Some(.Tab)
+    } else if code == KEY_INSERT {
+        .Some(.Insert)
+    } else if code == KEY_DELETE || code == 0x7Fu32 {
+        .Some(.Delete)
+    } else if code == KEY_HOME {
+        .Some(.Home)
+    } else if code == KEY_END {
+        .Some(.End)
+    } else if code == KEY_PAGE_UP {
+        .Some(.PageUp)
+    } else if code == KEY_PAGE_DOWN {
+        .Some(.PageDown)
+    } else if code >= KEY_F1 && code <= KEY_F12 {
+        .Some(.Function((code - KEY_F1 + 1u32).to_u8()))
+    } else if code == ' ' {
+        .Some(.Space)
+    } else if code >= 0x20u32 && code <= 0x10_FFFFu32 {
+        match plasma.input.normalize_key_scalar(code) {
+            .Some(ch) => .Some(.Char(ch)),
+            .None => .None,
+        }
+    } else {
+        .None
+    }
+    match mapped_key {
+        .Some(key) => .Some(plasma.input.KeyboardEvent { key, phase, mods: mapped_mods }),
+        .None => .None,
+    }
+}
+
+/// Translates one `NativeEvent` into `TargetInputEvent`, preserving key phases, modifiers, focus,
+/// resize, close, and mouse transitions.
+pub fn translate_event(ev: NativeEvent) -> Option<TargetInputEvent> needs {} {
+    let mapped_mods: plasma.input.Modifiers = translate_modifiers(ev.mods)
+    match ev.kind {
+        EVENT_KEY_DOWN | EVENT_KEY_UP | EVENT_KEY_REPEAT => {
+            let .Some(phase) = translate_key_phase(ev.kind) else {
+                return .None
+            }
+            if translate_key(ev.code, phase, ev.mods) is .Some(keyboard) {
+                .Some(.Keyboard(keyboard))
+            } else {
+                .None
+            }
+        },
+        EVENT_MOUSE_MOVE => .Some(.Mouse(plasma.input.MouseEvent {
+            kind: .Move,
+            x: ev.x.to_i32(),
+            y: ev.y.to_i32(),
+            mods: mapped_mods,
+        })),
+        EVENT_MOUSE_DOWN => .Some(.Mouse(plasma.input.MouseEvent {
+            kind: .Press(translate_mouse_button(ev.code)),
+            x: ev.x.to_i32(),
+            y: ev.y.to_i32(),
+            mods: mapped_mods,
+        })),
+        EVENT_MOUSE_UP => .Some(.Mouse(plasma.input.MouseEvent {
+            kind: .Release(translate_mouse_button(ev.code)),
+            x: ev.x.to_i32(),
+            y: ev.y.to_i32(),
+            mods: mapped_mods,
+        })),
+        EVENT_SCROLL_UP => .Some(.Mouse(plasma.input.MouseEvent {
+            kind: .ScrollUp,
+            x: ev.x.to_i32(),
+            y: ev.y.to_i32(),
+            mods: mapped_mods,
+        })),
+        EVENT_SCROLL_DOWN => .Some(.Mouse(plasma.input.MouseEvent {
+            kind: .ScrollDown,
+            x: ev.x.to_i32(),
+            y: ev.y.to_i32(),
+            mods: mapped_mods,
+        })),
+        EVENT_SCROLL_LEFT => .Some(.Mouse(plasma.input.MouseEvent {
+            kind: .ScrollLeft,
+            x: ev.x.to_i32(),
+            y: ev.y.to_i32(),
+            mods: mapped_mods,
+        })),
+        EVENT_SCROLL_RIGHT => .Some(.Mouse(plasma.input.MouseEvent {
+            kind: .ScrollRight,
+            x: ev.x.to_i32(),
+            y: ev.y.to_i32(),
+            mods: mapped_mods,
+        })),
+        EVENT_FOCUS_GAINED => .Some(.Focus(.Gained)),
+        EVENT_FOCUS_LOST => .Some(.Focus(.Lost)),
+        EVENT_RESIZE => {
+            let width: u32 = if ev.x > 0.0f32 { ev.x.to_u32() } else { 0u32 }
+            let height: u32 = if ev.y > 0.0f32 { ev.y.to_u32() } else { 0u32 }
+            .Some(.Resize { width, height })
+        },
+        EVENT_CLOSE => .Some(.Close),
+        _ => .None,
+    }
+}
+
+// --- Pure Draw-List ABI Validation (`needs {}`) ---
+
+/// Validation failure for a native 2D draw-list submission.
+@derive(Copy, Eq, Hash, Show)
+pub enum DrawListError {
+    BadMagic
+    BadVersion
+    BadStride
+    BadOffsets
+    BadInstanceCount
+    BadTotalBytes
+}
+
+/// Validates a 2D draw-list header against its typed instance slice length; `.None` means valid.
+pub fn validate_draw_list_2d_abi(
+    header: plasma.rhi.drawlist.DrawListHeader,
+    instance_count: u64,
+) -> Option<DrawListError> needs {} {
+    if header.magic != plasma.rhi.drawlist.DRAW_LIST_MAGIC {
+        return .Some(.BadMagic)
+    }
+    if header.version != plasma.rhi.drawlist.DRAW_LIST_VERSION {
+        return .Some(.BadVersion)
+    }
+    if header.instance_stride_bytes != plasma.rhi.drawlist.INSTANCE_2D_BYTES {
+        return .Some(.BadStride)
+    }
+    if header.uniform_offset_bytes < plasma.rhi.drawlist.DRAW_LIST_HEADER_BYTES
+        || header.uniform_bytes != plasma.rhi.drawlist.SCENE_UNIFORMS_BYTES
+        || header.instance_offset_bytes < header.uniform_offset_bytes + header.uniform_bytes
+    {
+        return .Some(.BadOffsets)
+    }
+    if header.instance_count.to_u64() != instance_count {
+        return .Some(.BadInstanceCount)
+    }
+    let needed: u64 = header.instance_offset_bytes.to_u64()
+        + instance_count * header.instance_stride_bytes.to_u64()
+    if header.total_bytes.to_u64() < needed {
+        return .Some(.BadTotalBytes)
+    }
+    .None
+}
+
+// --- Pure 3D Draw-List ABI Validation (`needs {}`) ---
+
+/// Validation failure for a native 3D draw-list submission.
+@derive(Copy, Eq, Hash, Show)
+pub enum DrawList3DError {
+    BadMagic
+    BadVersion
+    BadStride
+    BadOffsets
+    BadInstanceCount
+    BadTotalBytes
+    BadSectionTable
+    BadSections
+}
+
+/// Validates a 3D draw-list header against its typed instance slice length; `.None` means valid.
+pub fn validate_draw_list_3d_abi(
+    header: plasma.rhi.drawlist.DrawList3DHeader,
+    instance_count: u64,
+) -> Option<DrawList3DError> needs {} {
+    if header.magic != plasma.rhi.drawlist.DRAW_LIST_3D_MAGIC {
+        return .Some(.BadMagic)
+    }
+    if header.version != plasma.rhi.drawlist.DRAW_LIST_3D_VERSION {
+        return .Some(.BadVersion)
+    }
+    if header.instance_stride_bytes != plasma.rhi.drawlist.INSTANCE_3D_BYTES {
+        return .Some(.BadStride)
+    }
+    if header.uniform_offset_bytes < plasma.rhi.drawlist.DRAW_LIST_3D_HEADER_BYTES
+        || header.uniform_bytes != plasma.rhi.drawlist.SCENE_UNIFORMS_3D_BYTES
+        || header.instance_offset_bytes < header.uniform_offset_bytes + header.uniform_bytes
+    {
+        return .Some(.BadOffsets)
+    }
+    if header.instance_count.to_u64() != instance_count {
+        return .Some(.BadInstanceCount)
+    }
+    let needed: u64 = header.instance_offset_bytes.to_u64()
+        + instance_count * header.instance_stride_bytes.to_u64()
+    if header.total_bytes.to_u64() < needed {
+        return .Some(.BadTotalBytes)
+    }
+    if header.section_count > 0u32 {
+        let table_start: u64 = header.section_table_offset_bytes.to_u64()
+        let table_bytes: u64 = header.section_count.to_u64()
+            * plasma.rhi.drawlist.DRAW_LIST_SECTION_DESC_BYTES.to_u64()
+        if table_start < needed || header.total_bytes.to_u64() < table_start + table_bytes {
+            return .Some(.BadSectionTable)
+        }
+    } else if header.section_table_offset_bytes != 0u32 {
+        return .Some(.BadSectionTable)
+    }
+    .None
+}
+
+/// Validates that 3D section descriptors match the typed mesh, vertex, and index slices passed to a presenter.
+pub fn validate_draw_list_3d_sections(
+    header: plasma.rhi.drawlist.DrawList3DHeader,
+    sections: [plasma.rhi.drawlist.DrawListSectionDesc],
+    mesh_desc_count: u64,
+    vertex_count: u64,
+    index_count: u64,
+) -> Option<DrawList3DError> needs {} {
+    if header.section_count.to_u64() != sections.len() {
+        return .Some(.BadSections)
+    }
+    if sections.len() == 0u64 {
+        if mesh_desc_count != 0u64 || vertex_count != 0u64 || index_count != 0u64 {
+            return .Some(.BadSections)
+        }
+        return .None
+    }
+    let saw_meshes: bool = false
+    let saw_vertices: bool = false
+    let saw_indices: bool = false
+    for i in 0..sections.len() {
+        let sec: plasma.rhi.drawlist.DrawListSectionDesc = sections[i]
+        if sec.kind == plasma.rhi.drawlist.SECTION_KIND_MESH_DESCS_3D {
+            if saw_meshes
+                || sec.count.to_u64() != mesh_desc_count
+                || sec.stride_bytes != plasma.rhi.drawlist.MESH_DESC_3D_BYTES
+            {
+                return .Some(.BadSections)
+            }
+            saw_meshes = true
+        } else if sec.kind == plasma.rhi.drawlist.SECTION_KIND_VERTICES_3D {
+            if saw_vertices
+                || sec.count.to_u64() != vertex_count
+                || sec.stride_bytes != plasma.rhi.drawlist.VERTEX_3D_BYTES
+            {
+                return .Some(.BadSections)
+            }
+            saw_vertices = true
+        } else if sec.kind == plasma.rhi.drawlist.SECTION_KIND_INDICES_3D {
+            if saw_indices || sec.count.to_u64() != index_count || sec.stride_bytes != 4u32 {
+                return .Some(.BadSections)
+            }
+            saw_indices = true
+        } else {
+            return .Some(.BadSections)
+        }
+    }
+    if !saw_meshes || !saw_vertices || !saw_indices {
+        return .Some(.BadSections)
+    }
+    .None
+}

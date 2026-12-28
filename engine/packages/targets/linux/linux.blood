@@ -1,0 +1,204 @@
+namespace plasma.target.linux
+
+/// Minimal audited Linux native boundary: X11 windowing, Vulkan presentation, shaderc compilation,
+/// and readback. Resolved dynamically in the C shim; Blood callers never touch raw pointers.
+pub extern service LinuxSys {
+    fn context_create(headless: u32, title: std.ffi.CStr, width: u32, height: u32) -> u64 = "plasma_linux_context_create"
+    fn context_destroy(handle: u64) = "plasma_linux_context_destroy"
+    fn width(handle: u64) -> u32 = "plasma_linux_width"
+    fn height(handle: u64) -> u32 = "plasma_linux_height"
+    fn poll_events(handle: u64, mut out: [plasma.target.native.NativeEvent]) -> u32 = "plasma_linux_poll_events"
+    fn set_shader_glsl(handle: u64, vertex_source: std.ffi.CStr, fragment_source: std.ffi.CStr) -> i32 = "plasma_linux_set_shader_glsl"
+    fn present_2d(
+        handle: u64,
+        header: plasma.rhi.drawlist.DrawListHeader,
+        uniforms: plasma.rhi.drawlist.SceneUniforms,
+        instances: [plasma.rhi.drawlist.Instance2D],
+        texture_uploads: [plasma.rhi.drawlist.TextureUploadDesc],
+        texture_pixels: [plasma.rhi.texture.Texel],
+    ) -> i32 = "plasma_linux_present_2d"
+    fn readback(handle: u64, mut out: [plasma.rhi.texture.Texel]) -> i32 = "plasma_linux_readback"
+    fn present(handle: u64) -> i32 = "plasma_linux_present"
+    fn vulkan_available() -> i32 = "plasma_linux_vulkan_available"
+    fn set_shader_3d_glsl(handle: u64, vertex_source: std.ffi.CStr, fragment_source: std.ffi.CStr) -> i32 = "plasma_linux_set_shader_3d_glsl"
+    fn present_3d(
+        handle: u64,
+        header: plasma.rhi.drawlist.DrawList3DHeader,
+        uniforms: plasma.rhi.drawlist.SceneUniforms3D,
+        instances: [plasma.rhi.drawlist.Instance3D],
+        mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
+        vertices: [plasma.rhi.drawlist.Vertex3D],
+        indices: [u32],
+    ) -> i32 = "plasma_linux_present_3d"
+}
+
+/// Owns one Linux Vulkan context (offscreen or X11 window). Structurally linear until `close`.
+pub linear struct LinuxPresenter {
+    priv handle: u64
+    priv headless: bool
+}
+
+/// Returns `true` when a Vulkan loader and device can be created on this machine.
+pub fn is_vulkan_available() -> bool needs { LinuxSys } {
+    LinuxSys.vulkan_available() != 0i32
+}
+
+/// Opens a native X11 window with a Vulkan renderer, returning `.None` when no display or device is available.
+pub fn LinuxPresenter.open(title: str, width: u32, height: u32) -> Option<LinuxPresenter> needs { LinuxSys } {
+    provide { std.mem.Arena } {
+        let c_title: std.ffi.CStr = try { std.ffi.CStr.from_str(title)? } catch { std.Malformed { .. } => c"Plasma" }
+        let handle: u64 = LinuxSys.context_create(0u32, c_title, width, height)
+        if handle == 0u64 {
+            .None
+        } else {
+            .Some(LinuxPresenter { handle, headless: false })
+        }
+    }
+}
+
+/// Opens a headless Vulkan context for offscreen rendering and golden readback.
+pub fn LinuxPresenter.open_offscreen(width: u32, height: u32) -> Option<LinuxPresenter> needs { LinuxSys } {
+    let handle: u64 = LinuxSys.context_create(1u32, c"Plasma", width, height)
+    if handle == 0u64 {
+        .None
+    } else {
+        .Some(LinuxPresenter { handle, headless: true })
+    }
+}
+
+/// Destroys the Vulkan device and window owned by `presenter`.
+pub fn LinuxPresenter.close(move presenter: LinuxPresenter) needs { LinuxSys } {
+    let LinuxPresenter { handle, headless: _ } = move presenter
+    if handle != 0u64 {
+        LinuxSys.context_destroy(handle)
+    }
+}
+
+/// Returns `true` for an offscreen presenter.
+pub fn LinuxPresenter.is_offscreen(presenter: LinuxPresenter) -> bool needs {} {
+    presenter.headless
+}
+
+/// Returns the current render surface size.
+pub fn LinuxPresenter.size(presenter: LinuxPresenter) -> (u32, u32) needs { LinuxSys } {
+    (LinuxSys.width(presenter.handle), LinuxSys.height(presenter.handle))
+}
+
+pub fn LinuxPresenter.poll_events(
+    presenter: LinuxPresenter,
+    mut out: Vec<plasma.target.native.TargetInputEvent>,
+) -> u32 needs { LinuxSys } {
+    out.clear()
+    let raw: Vec<plasma.target.native.NativeEvent> = Vec.filled(64u64, plasma.target.native.NativeEvent.empty())
+    let count: u32 = LinuxSys.poll_events(presenter.handle, mut raw)
+    let limit: u64 = std.num.min(count.to_u64(), raw.len())
+    for i in 0u64..limit {
+        if plasma.target.native.translate_event(raw[i]) is .Some(ev) {
+            out.push(ev)
+        }
+    }
+    count
+}
+
+/// Installs GLSL 450 vertex/fragment shader sources from the #26 transpiler seam.
+/// Empty source for a stage selects the built-in Plasma 2D shader for that stage.
+pub fn LinuxPresenter.set_shader_glsl(
+    presenter: LinuxPresenter,
+    vertex_source: str,
+    fragment_source: str,
+) -> bool needs { LinuxSys } {
+    provide { std.mem.Arena } {
+        let vs: std.ffi.CStr = try { std.ffi.CStr.from_str(vertex_source)? } catch { std.Malformed { .. } => c"" }
+        let fs: std.ffi.CStr = try { std.ffi.CStr.from_str(fragment_source)? } catch { std.Malformed { .. } => c"" }
+        LinuxSys.set_shader_glsl(presenter.handle, vs, fs) == 0i32
+    }
+}
+
+/// Validates and renders one finalized 2D draw list by the native Vulkan presenter.
+pub fn LinuxPresenter.present_2d(
+    presenter: LinuxPresenter,
+    header: plasma.rhi.drawlist.DrawListHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms,
+    instances: [plasma.rhi.drawlist.Instance2D],
+    texture_uploads: [plasma.rhi.drawlist.TextureUploadDesc],
+    texture_pixels: [plasma.rhi.texture.Texel],
+) -> bool needs { LinuxSys } {
+    if plasma.target.native.validate_draw_list_2d_abi(header, instances.len()) is .Some(_) {
+        return false
+    }
+    LinuxSys.present_2d(
+        presenter.handle,
+        header,
+        uniforms,
+        instances,
+        texture_uploads,
+        texture_pixels,
+    ) == 0i32
+}
+
+/// Copies the last rendered frame into a new typed `Vec<plasma.rhi.texture.Texel>` (row-major RGBA8, top-left origin).
+pub fn LinuxPresenter.readback(presenter: LinuxPresenter) -> Option<Vec<plasma.rhi.texture.Texel>> needs { LinuxSys } {
+    let (width, height): (u32, u32) = presenter.size()
+    if width == 0u32 || height == 0u32 {
+        return .None
+    }
+    let count: u64 = width.to_u64() * height.to_u64()
+    let out: Vec<plasma.rhi.texture.Texel> = Vec.filled(count, plasma.rhi.texture.Texel.new(0u8, 0u8, 0u8, 0u8))
+    if LinuxSys.readback(presenter.handle, mut out) != 0i32 {
+        return .None
+    }
+    .Some(out)
+}
+
+/// Installs GLSL 450 3D vertex/fragment shader sources from the #26 transpiler seam.
+/// Empty source for a stage selects the built-in Plasma 3D shader for that stage.
+pub fn LinuxPresenter.set_shader_3d_glsl(
+    presenter: LinuxPresenter,
+    vertex_source: str,
+    fragment_source: str,
+) -> bool needs { LinuxSys } {
+    provide { std.mem.Arena } {
+        let vs: std.ffi.CStr = try { std.ffi.CStr.from_str(vertex_source)? } catch { std.Malformed { .. } => c"" }
+        let fs: std.ffi.CStr = try { std.ffi.CStr.from_str(fragment_source)? } catch { std.Malformed { .. } => c"" }
+        LinuxSys.set_shader_3d_glsl(presenter.handle, vs, fs) == 0i32
+    }
+}
+
+/// Validates and renders one finalized 3D draw list by the native Vulkan presenter.
+pub fn LinuxPresenter.present_3d(
+    presenter: LinuxPresenter,
+    header: plasma.rhi.drawlist.DrawList3DHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms3D,
+    instances: [plasma.rhi.drawlist.Instance3D],
+    sections: [plasma.rhi.drawlist.DrawListSectionDesc],
+    mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
+    vertices: [plasma.rhi.drawlist.Vertex3D],
+    indices: [u32],
+) -> bool needs { LinuxSys } {
+    if plasma.target.native.validate_draw_list_3d_abi(header, instances.len()) is .Some(_) {
+        return false
+    }
+    if plasma.target.native.validate_draw_list_3d_sections(
+        header,
+        sections,
+        mesh_descs.len(),
+        vertices.len(),
+        indices.len(),
+    ) is .Some(_) {
+        return false
+    }
+    LinuxSys.present_3d(
+        presenter.handle,
+        header,
+        uniforms,
+        instances,
+        mesh_descs,
+        vertices,
+        indices,
+    ) == 0i32
+}
+
+/// Presents the last rendered frame to the X11 window (no-op for offscreen contexts).
+pub fn LinuxPresenter.present(presenter: LinuxPresenter) -> bool needs { LinuxSys } {
+    LinuxSys.present(presenter.handle) == 0i32
+}

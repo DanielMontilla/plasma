@@ -1,0 +1,193 @@
+namespace plasma.target.native
+
+test "NativeEvent ABI layout and c declaration" {
+    assert std.mem.size_of<NativeEvent>() == 24u64
+    assert std.mem.align_of<NativeEvent>() == 4u64
+    let decl: str = abi.C.c_decl(Option<NativeEvent>.None)
+    assert decl.contains("NativeEvent") && decl.contains("24")
+}
+
+priv fn key_event(kind: u32, code: u32, mods: u32) -> NativeEvent needs {} {
+    NativeEvent { kind, code, x: 0.0f32, y: 0.0f32, mods, reserved: 0u32 }
+}
+
+test "translate_event maps keys, modifiers, CtrlC, and special codes into plasma.input" {
+    let no_mods: plasma.input.Modifiers = plasma.input.Modifiers.none()
+    assert translate_event(key_event(EVENT_KEY_DOWN, 'a', 0u32))
+        == .Some(.Keyboard(plasma.input.KeyboardEvent { key: .Char(std.text.Char('a')), phase: .Press, mods: no_mods }))
+    assert translate_event(key_event(EVENT_KEY_REPEAT, KEY_ARROW_LEFT, MOD_SHIFT))
+        == .Some(.Keyboard(plasma.input.KeyboardEvent {
+            key: .ArrowLeft,
+            phase: .Repeat,
+            mods: plasma.input.Modifiers { shift: true, ctrl: false, alt: false, super_key: false },
+        }))
+    assert translate_event(key_event(EVENT_KEY_UP, KEY_ENTER, 0u32))
+        == .Some(.Keyboard(plasma.input.KeyboardEvent { key: .Enter, phase: .Release, mods: no_mods }))
+    assert translate_event(key_event(EVENT_KEY_DOWN, KEY_F1 + 11u32, 0u32))
+        == .Some(.Keyboard(plasma.input.KeyboardEvent { key: .Function(12u8), phase: .Press, mods: no_mods }))
+    assert translate_event(key_event(EVENT_KEY_DOWN, 'c', MOD_CTRL))
+        == .Some(.Keyboard(plasma.input.KeyboardEvent {
+            key: .CtrlC,
+            phase: .Press,
+            mods: plasma.input.Modifiers { shift: false, ctrl: true, alt: false, super_key: false },
+        }))
+    assert translate_event(key_event(EVENT_KEY_DOWN, ' ', 0u32))
+        == .Some(.Keyboard(plasma.input.KeyboardEvent { key: .Space, phase: .Press, mods: no_mods }))
+    assert translate_event(key_event(99u32, 'a', 0u32)) is .None
+    assert translate_event(key_event(EVENT_KEY_DOWN, 0x7u32, 0u32)) is .None
+}
+
+test "translate_event maps mouse, scroll, focus, resize, and close events" {
+    assert translate_event(NativeEvent { kind: EVENT_MOUSE_MOVE, code: 0u32, x: 12.6f32, y: 4.2f32, mods: MOD_SUPER, reserved: 0u32 })
+        == .Some(.Mouse(plasma.input.MouseEvent {
+            kind: .Move,
+            x: 12i32,
+            y: 4i32,
+            mods: plasma.input.Modifiers { shift: false, ctrl: false, alt: false, super_key: true },
+        }))
+    assert translate_event(NativeEvent { kind: EVENT_MOUSE_DOWN, code: MOUSE_BUTTON_LEFT, x: 1.0f32, y: 2.0f32, mods: 0u32, reserved: 0u32 })
+        == .Some(.Mouse(plasma.input.MouseEvent { kind: .Press(.Left), x: 1i32, y: 2i32, mods: plasma.input.Modifiers.none() }))
+    assert translate_event(NativeEvent { kind: EVENT_MOUSE_UP, code: MOUSE_BUTTON_RIGHT, x: 1.0f32, y: 2.0f32, mods: 0u32, reserved: 0u32 })
+        == .Some(.Mouse(plasma.input.MouseEvent { kind: .Release(.Right), x: 1i32, y: 2i32, mods: plasma.input.Modifiers.none() }))
+    assert translate_event(NativeEvent { kind: EVENT_SCROLL_DOWN, code: 0u32, x: 3.0f32, y: 4.0f32, mods: MOD_SHIFT, reserved: 0u32 })
+        == .Some(.Mouse(plasma.input.MouseEvent {
+            kind: .ScrollDown,
+            x: 3i32,
+            y: 4i32,
+            mods: plasma.input.Modifiers { shift: true, ctrl: false, alt: false, super_key: false },
+        }))
+    assert translate_event(NativeEvent { kind: EVENT_FOCUS_GAINED, code: 0u32, x: 0.0f32, y: 0.0f32, mods: 0u32, reserved: 0u32 })
+        == .Some(.Focus(.Gained))
+    assert translate_event(NativeEvent { kind: EVENT_FOCUS_LOST, code: 0u32, x: 0.0f32, y: 0.0f32, mods: 0u32, reserved: 0u32 })
+        == .Some(.Focus(.Lost))
+    assert translate_event(NativeEvent { kind: EVENT_RESIZE, code: 0u32, x: 640.0f32, y: 480.0f32, mods: 0u32, reserved: 0u32 })
+        == .Some(.Resize { width: 640u32, height: 480u32 })
+    assert translate_event(NativeEvent { kind: EVENT_CLOSE, code: 0u32, x: 0.0f32, y: 0.0f32, mods: 0u32, reserved: 0u32 })
+        == .Some(.Close)
+    assert translate_modifiers(MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_SUPER) == plasma.input.Modifiers { shift: true, ctrl: true, alt: true, super_key: true }
+}
+
+priv fn valid_header() -> plasma.rhi.drawlist.DrawListHeader needs {} {
+    plasma.rhi.drawlist.DrawListHeader {
+        magic: plasma.rhi.drawlist.DRAW_LIST_MAGIC,
+        version: plasma.rhi.drawlist.DRAW_LIST_VERSION,
+        revision: 1u32,
+        flags: 0u32,
+        viewport_width: 64u32,
+        viewport_height: 64u32,
+        clear_rgba: 0x0A14_1EFFu32,
+        uniform_offset_bytes: plasma.rhi.drawlist.UNIFORM_OFFSET_BYTES,
+        uniform_bytes: plasma.rhi.drawlist.SCENE_UNIFORMS_BYTES,
+        instance_offset_bytes: plasma.rhi.drawlist.INSTANCE_OFFSET_BYTES,
+        instance_count: 2u32,
+        instance_stride_bytes: plasma.rhi.drawlist.INSTANCE_2D_BYTES,
+        culled_count: 0u32,
+        total_bytes: plasma.rhi.drawlist.INSTANCE_OFFSET_BYTES + 2u32 * plasma.rhi.drawlist.INSTANCE_2D_BYTES,
+        pad0: 0u32,
+        pad1: 0u32,
+    }
+}
+
+test "validate_draw_list_2d_abi accepts valid headers and reports each invalid field" {
+    let h: plasma.rhi.drawlist.DrawListHeader = valid_header()
+    assert validate_draw_list_2d_abi(h, 2u64) is .None
+    assert validate_draw_list_2d_abi(h, 1u64) == .Some(.BadInstanceCount)
+    let bad_magic: plasma.rhi.drawlist.DrawListHeader = h
+    bad_magic.magic = 0u32
+    assert validate_draw_list_2d_abi(bad_magic, 2u64) == .Some(.BadMagic)
+    let bad_version: plasma.rhi.drawlist.DrawListHeader = h
+    bad_version.version = 99u32
+    assert validate_draw_list_2d_abi(bad_version, 2u64) == .Some(.BadVersion)
+    let bad_stride: plasma.rhi.drawlist.DrawListHeader = h
+    bad_stride.instance_stride_bytes = 32u32
+    assert validate_draw_list_2d_abi(bad_stride, 2u64) == .Some(.BadStride)
+    let bad_offsets: plasma.rhi.drawlist.DrawListHeader = h
+    bad_offsets.instance_offset_bytes = 256u32
+    assert validate_draw_list_2d_abi(bad_offsets, 2u64) == .Some(.BadOffsets)
+    let bad_total: plasma.rhi.drawlist.DrawListHeader = h
+    bad_total.total_bytes = 512u32
+    assert validate_draw_list_2d_abi(bad_total, 2u64) == .Some(.BadTotalBytes)
+}
+
+priv fn valid_header_3d() -> plasma.rhi.drawlist.DrawList3DHeader needs {} {
+    plasma.rhi.drawlist.DrawList3DHeader {
+        magic: plasma.rhi.drawlist.DRAW_LIST_3D_MAGIC,
+        version: plasma.rhi.drawlist.DRAW_LIST_3D_VERSION,
+        revision: 1u32,
+        flags: plasma.rhi.drawlist.RENDER_FLAGS_3D_DEFAULT,
+        viewport_width: 64u32,
+        viewport_height: 64u32,
+        clear_rgba: 0x0C0E14FFu32,
+        uniform_offset_bytes: plasma.rhi.drawlist.UNIFORM_3D_OFFSET_BYTES,
+        uniform_bytes: plasma.rhi.drawlist.SCENE_UNIFORMS_3D_BYTES,
+        instance_offset_bytes: plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES,
+        instance_count: 2u32,
+        instance_stride_bytes: plasma.rhi.drawlist.INSTANCE_3D_BYTES,
+        culled_count: 0u32,
+        total_bytes: plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES + 2u32 * plasma.rhi.drawlist.INSTANCE_3D_BYTES,
+        section_table_offset_bytes: 0u32,
+        section_count: 0u32,
+    }
+}
+
+test "validate_draw_list_3d_abi accepts valid headers and reports invalid fields" {
+    let h: plasma.rhi.drawlist.DrawList3DHeader = valid_header_3d()
+    assert validate_draw_list_3d_abi(h, 2u64) is .None
+    assert validate_draw_list_3d_abi(h, 1u64) == .Some(.BadInstanceCount)
+    let bad_magic: plasma.rhi.drawlist.DrawList3DHeader = h
+    bad_magic.magic = 0u32
+    assert validate_draw_list_3d_abi(bad_magic, 2u64) == .Some(.BadMagic)
+    let bad_version: plasma.rhi.drawlist.DrawList3DHeader = h
+    bad_version.version = 9u32
+    assert validate_draw_list_3d_abi(bad_version, 2u64) == .Some(.BadVersion)
+    let bad_stride: plasma.rhi.drawlist.DrawList3DHeader = h
+    bad_stride.instance_stride_bytes = 64u32
+    assert validate_draw_list_3d_abi(bad_stride, 2u64) == .Some(.BadStride)
+    let bad_offsets: plasma.rhi.drawlist.DrawList3DHeader = h
+    bad_offsets.instance_offset_bytes = 256u32
+    assert validate_draw_list_3d_abi(bad_offsets, 2u64) == .Some(.BadOffsets)
+    let bad_total: plasma.rhi.drawlist.DrawList3DHeader = h
+    bad_total.total_bytes = 512u32
+    assert validate_draw_list_3d_abi(bad_total, 2u64) == .Some(.BadTotalBytes)
+    let bad_section_table: plasma.rhi.drawlist.DrawList3DHeader = h
+    bad_section_table.section_count = 1u32
+    bad_section_table.section_table_offset_bytes = 0u32
+    assert validate_draw_list_3d_abi(bad_section_table, 2u64) == .Some(.BadSectionTable)
+}
+
+test "validate_draw_list_3d_sections matches typed mesh sections and rejects mismatches" {
+    let h: plasma.rhi.drawlist.DrawList3DHeader = valid_header_3d()
+    let empty: [plasma.rhi.drawlist.DrawListSectionDesc] = []
+    assert validate_draw_list_3d_sections(h, empty, 0u64, 0u64, 0u64) is .None
+    assert validate_draw_list_3d_sections(h, empty, 1u64, 0u64, 0u64) == .Some(.BadSections)
+
+    let h_sections: plasma.rhi.drawlist.DrawList3DHeader = h
+    h_sections.section_table_offset_bytes = h_sections.total_bytes
+    h_sections.section_count = 3u32
+    h_sections.total_bytes += 3u32 * plasma.rhi.drawlist.DRAW_LIST_SECTION_DESC_BYTES
+    let sections: [plasma.rhi.drawlist.DrawListSectionDesc] = [
+        plasma.rhi.drawlist.DrawListSectionDesc {
+            kind: plasma.rhi.drawlist.SECTION_KIND_MESH_DESCS_3D,
+            offset_bytes: 1024u32,
+            count: 1u32,
+            stride_bytes: plasma.rhi.drawlist.MESH_DESC_3D_BYTES,
+        },
+        plasma.rhi.drawlist.DrawListSectionDesc {
+            kind: plasma.rhi.drawlist.SECTION_KIND_VERTICES_3D,
+            offset_bytes: 1280u32,
+            count: 3u32,
+            stride_bytes: plasma.rhi.drawlist.VERTEX_3D_BYTES,
+        },
+        plasma.rhi.drawlist.DrawListSectionDesc {
+            kind: plasma.rhi.drawlist.SECTION_KIND_INDICES_3D,
+            offset_bytes: 1536u32,
+            count: 3u32,
+            stride_bytes: 4u32,
+        },
+    ]
+    assert validate_draw_list_3d_abi(h_sections, 2u64) is .None
+    assert validate_draw_list_3d_sections(h_sections, sections, 1u64, 3u64, 3u64) is .None
+    assert validate_draw_list_3d_sections(h_sections, sections, 2u64, 3u64, 3u64) == .Some(.BadSections)
+    assert validate_draw_list_3d_sections(h_sections, sections, 1u64, 4u64, 3u64) == .Some(.BadSections)
+    assert validate_draw_list_3d_sections(h, sections, 1u64, 3u64, 3u64) == .Some(.BadSections)
+}

@@ -1,0 +1,122 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux native toolchain, X11, Vulkan, and shaderc runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang lld \
+            libx11-6 \
+            libshaderc-dev \
+            libvulkan1 \
+            mesa-vulkan-drivers \
+            xvfb
+
+      - name: Install Blood 0.0.26
+        run: |
+          set -euo pipefail
+          version=0.0.26
+          archive="blood-${version}-linux-x86_64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${version}"
+          curl -fsSL "$base/$archive" -o "/tmp/$archive"
+          curl -fsSL "$base/SHA256SUMS.txt" -o /tmp/SHA256SUMS.txt
+          grep "  $archive\$" /tmp/SHA256SUMS.txt > /tmp/archive.sha256
+          (cd /tmp && sha256sum -c archive.sha256)
+          mkdir -p "$HOME/.blood/toolchains/v${version}" "$HOME/.blood/bin" /tmp/blood-extract
+          tar -xzf "/tmp/$archive" -C /tmp/blood-extract
+          if [ -f /tmp/blood-extract/blood ]; then
+            mv /tmp/blood-extract/* "$HOME/.blood/toolchains/v${version}/"
+          else
+            mv /tmp/blood-extract/*/* "$HOME/.blood/toolchains/v${version}/"
+          fi
+          rm -rf "/tmp/$archive" /tmp/blood-extract /tmp/SHA256SUMS.txt /tmp/archive.sha256
+          ln -sf "$HOME/.blood/toolchains/v${version}" "$HOME/.blood/default"
+          ln -sf "$HOME/.blood/default/blood" "$HOME/.blood/bin/blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Check, lint, and test the workspace
+        run: |
+          set -euo pipefail
+          blood pkg fetch
+          blood check
+          blood lint
+          blood test
+
+      - name: Run Vulkan target golden tests on Lavapipe with ASan
+        run: |
+          set -euo pipefail
+          LVP_JSON=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' | head -n 1)
+          test -n "$LVP_JSON" || { echo "::error::lavapipe ICD JSON not found"; exit 1; }
+          VK_ICD_FILENAMES="$LVP_JSON" blood test engine/packages/targets/linux/
+          ASAN_OPTIONS="verify_asan_link_order=0" \
+          VK_ICD_FILENAMES="$LVP_JSON" \
+          LSAN_OPTIONS="suppressions=$PWD/ci/lsan_lavapipe.supp" \
+            blood test --asan engine/packages/targets/linux/
+
+      - name: Build and smoke-run the native 2D and 3D examples under Xvfb
+        run: |
+          set -euo pipefail
+          LVP_JSON=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' | head -n 1)
+          blood build examples.native_2d.main --dev -o /tmp/native_2d
+          xvfb-run -a env VK_ICD_FILENAMES="$LVP_JSON" /tmp/native_2d 2
+          blood build examples.native_3d.main --dev -o /tmp/native_3d
+          xvfb-run -a env VK_ICD_FILENAMES="$LVP_JSON" /tmp/native_3d 2
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.26
+        run: |
+          set -euo pipefail
+          version=0.0.26
+          archive="blood-${version}-macos-arm64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${version}"
+          curl -fsSL "$base/$archive" -o "/tmp/$archive"
+          curl -fsSL "$base/SHA256SUMS.txt" -o /tmp/SHA256SUMS.txt
+          grep "  $archive\$" /tmp/SHA256SUMS.txt > /tmp/archive.sha256
+          (cd /tmp && shasum -a 256 -c archive.sha256)
+          mkdir -p "$HOME/.blood/toolchains/v${version}" "$HOME/.blood/bin" /tmp/blood-extract
+          tar -xzf "/tmp/$archive" -C /tmp/blood-extract
+          if [ -f /tmp/blood-extract/blood ]; then
+            mv /tmp/blood-extract/* "$HOME/.blood/toolchains/v${version}/"
+          else
+            mv /tmp/blood-extract/*/* "$HOME/.blood/toolchains/v${version}/"
+          fi
+          rm -rf "/tmp/$archive" /tmp/blood-extract /tmp/SHA256SUMS.txt /tmp/archive.sha256
+          ln -sf "$HOME/.blood/toolchains/v${version}" "$HOME/.blood/default"
+          ln -sf "$HOME/.blood/default/blood" "$HOME/.blood/bin/blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Check, lint, and test the workspace
+        run: |
+          set -euo pipefail
+          blood pkg fetch
+          blood check
+          blood lint
+          blood test
+
+      - name: Run Metal target golden test and shim ASan check
+        run: |
+          set -euo pipefail
+          blood test engine/packages/targets/macos/
+          ASAN_OPTIONS="verify_asan_link_order=0" blood test --asan engine/packages/targets/macos/
+
+      - name: Build the native 2D and 3D examples
+        run: |
+          set -euo pipefail
+          blood build examples.native_2d.main --dev -o /tmp/native_2d
+          blood build examples.native_3d.main --dev -o /tmp/native_3d
