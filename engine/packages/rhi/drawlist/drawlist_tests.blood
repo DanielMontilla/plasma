@@ -130,3 +130,18 @@ test "DrawListSection and TextureUploadDesc C-ABI and WGSL layouts" {
     assert w_sec.contains("DrawListSection") && w_sec.contains("16")
     assert w_tex.contains("TextureUploadDesc") && w_tex.contains("48")
 }
+
+test "ShaderMaterialBinding C-ABI and custom shader material constants" {
+    assert std.mem.size_of<ShaderMaterialBinding>() == SHADER_MATERIAL_BINDING_BYTES.to_u64()
+    assert std.mem.size_of<ShaderMaterialBinding>() == 16u64
+    assert std.mem.align_of<ShaderMaterialBinding>() == 4u64
+    assert DRAW_LIST_SECTION_SHADER_MATERIALS_2D == 2u32
+    assert SECTION_KIND_SHADER_MATERIALS_3D == 4u32
+    assert INSTANCE_2D_FLAG_SHADER_MATERIAL == 0x8000_0000u32
+    assert MATERIAL_3D_FLAG_SHADER_MATERIAL == 0x8000_0000u32
+
+    let c_bind: str = abi.C.c_decl(Option<ShaderMaterialBinding>.None)
+    let w_bind: str = abi.Wgsl.wgsl_decl(Option<ShaderMaterialBinding>.None)
+    assert c_bind.contains("ShaderMaterialBinding") && c_bind.contains("16")
+    assert w_bind.contains("ShaderMaterialBinding") && w_bind.contains("16")
+}
