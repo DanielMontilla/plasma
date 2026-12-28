@@ -20,6 +20,16 @@ pub extern service MacosSys {
     fn readback(handle: u64, mut out: [plasma.rhi.texture.Texel]) -> i32 = "plasma_macos_readback"
     fn present(handle: u64) -> i32 = "plasma_macos_present"
     fn metal_available() -> i32 = "plasma_macos_metal_available"
+    fn set_shader_3d_msl(handle: u64, vertex_source: std.ffi.CStr, fragment_source: std.ffi.CStr) -> i32 = "plasma_macos_set_shader_3d_msl"
+    fn present_3d(
+        handle: u64,
+        header: plasma.rhi.drawlist.DrawList3DHeader,
+        uniforms: plasma.rhi.drawlist.SceneUniforms3D,
+        instances: [plasma.rhi.drawlist.Instance3D],
+        mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
+        vertices: [plasma.rhi.drawlist.Vertex3D],
+        indices: [u32],
+    ) -> i32 = "plasma_macos_present_3d"
 }
 
 /// Owns one macOS Metal context (offscreen or AppKit window). Structurally linear until `close`.
@@ -139,6 +149,54 @@ pub fn MacosPresenter.readback(presenter: MacosPresenter) -> Option<Vec<plasma.r
         return .None
     }
     .Some(out)
+}
+
+/// Installs MSL 3D vertex/fragment shader sources from the #26 transpiler seam.
+/// Empty source for a stage selects the built-in Plasma 3D shader for that stage.
+pub fn MacosPresenter.set_shader_3d_msl(
+    presenter: MacosPresenter,
+    vertex_source: str,
+    fragment_source: str,
+) -> bool needs { MacosSys } {
+    provide { std.mem.Arena } {
+        let vs: std.ffi.CStr = try { std.ffi.CStr.from_str(vertex_source)? } catch { std.Malformed { .. } => c"" }
+        let fs: std.ffi.CStr = try { std.ffi.CStr.from_str(fragment_source)? } catch { std.Malformed { .. } => c"" }
+        MacosSys.set_shader_3d_msl(presenter.handle, vs, fs) == 0i32
+    }
+}
+
+/// Validates and renders one finalized 3D draw list by the native Metal presenter.
+pub fn MacosPresenter.present_3d(
+    presenter: MacosPresenter,
+    header: plasma.rhi.drawlist.DrawList3DHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms3D,
+    instances: [plasma.rhi.drawlist.Instance3D],
+    sections: [plasma.rhi.drawlist.DrawListSectionDesc],
+    mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
+    vertices: [plasma.rhi.drawlist.Vertex3D],
+    indices: [u32],
+) -> bool needs { MacosSys } {
+    if plasma.target.native.validate_draw_list_3d_abi(header, instances.len()) is .Some(_) {
+        return false
+    }
+    if plasma.target.native.validate_draw_list_3d_sections(
+        header,
+        sections,
+        mesh_descs.len(),
+        vertices.len(),
+        indices.len(),
+    ) is .Some(_) {
+        return false
+    }
+    MacosSys.present_3d(
+        presenter.handle,
+        header,
+        uniforms,
+        instances,
+        mesh_descs,
+        vertices,
+        indices,
+    ) == 0i32
 }
 
 /// Presents the last rendered frame to the AppKit window (no-op for offscreen contexts).

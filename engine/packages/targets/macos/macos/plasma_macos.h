@@ -63,6 +63,18 @@
 #define PLASMA_INSTANCE_KIND_RING 2u
 #define PLASMA_INSTANCE_KIND_SPRITE 3u
 
+/* 3D draw-list ABI constants. */
+#define PLASMA_DRAW_LIST_3D_MAGIC 0x504C3347u /* "PL3G" */
+#define PLASMA_DRAW_LIST_3D_VERSION 1u
+#define PLASMA_MESH_KIND_BOX 0u
+#define PLASMA_MESH_KIND_SPHERE 1u
+#define PLASMA_MESH_KIND_CUSTOM 2u
+#define PLASMA_RENDER_FLAG_3D_MSAA_4X 1u
+#define PLASMA_RENDER_FLAG_3D_BLUEPRINT_GRID 2u
+#define PLASMA_RENDER_FLAG_3D_DEPTH_FOG 4u
+#define PLASMA_RENDER_FLAG_3D_SPECULAR 8u
+#define PLASMA_RENDER_FLAG_3D_BACKFACE_CULL 16u
+
 /* Texture upload constants. */
 #define PLASMA_TEX_FORMAT_RGBA8_UNORM 0u
 #define PLASMA_TEX_FORMAT_RGBA8_SRGB 1u
@@ -161,6 +173,75 @@ typedef struct PlasmaTexel {
     uint8_t a;
 } PlasmaTexel;
 
+typedef struct PlasmaDrawList3DHeader {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t revision;
+    uint32_t flags;
+    uint32_t viewport_width;
+    uint32_t viewport_height;
+    uint32_t clear_rgba;
+    uint32_t uniform_offset_bytes;
+    uint32_t uniform_bytes;
+    uint32_t instance_offset_bytes;
+    uint32_t instance_count;
+    uint32_t instance_stride_bytes;
+    uint32_t culled_count;
+    uint32_t total_bytes;
+    uint32_t section_table_offset_bytes;
+    uint32_t section_count;
+} PlasmaDrawList3DHeader;
+
+typedef struct PlasmaSceneUniforms3D {
+    float view_proj[16];
+    float camera_pos_x;
+    float camera_pos_y;
+    float camera_pos_z;
+    float camera_pad;
+    float light_dir_x;
+    float light_dir_y;
+    float light_dir_z;
+    float light_pad;
+    float clear_r;
+    float clear_g;
+    float clear_b;
+    float clear_a;
+    float viewport_w;
+    float viewport_h;
+    float time_sec;
+    uint32_t instance_count;
+} PlasmaSceneUniforms3D;
+
+typedef struct PlasmaInstance3D {
+    float model[16];
+    uint32_t rgba;
+    uint32_t mesh_kind;
+    uint32_t material_flags;
+    uint32_t mesh_id;
+} PlasmaInstance3D;
+
+typedef struct PlasmaMeshDesc3D {
+    uint32_t first_vertex;
+    uint32_t vertex_count;
+    uint32_t first_index;
+    uint32_t index_count;
+} PlasmaMeshDesc3D;
+
+typedef struct PlasmaVertex3D {
+    float pos_x;
+    float pos_y;
+    float pos_z;
+    float normal_x;
+    float normal_y;
+    float normal_z;
+    float uv_x;
+    float uv_y;
+    float tangent_x;
+    float tangent_y;
+    float tangent_z;
+    float tangent_w;
+} PlasmaVertex3D;
+
 /* ABI layout checks. */
 static_assert(sizeof(PlasmaNativeEvent) == 24, "PlasmaNativeEvent must be 24 bytes");
 static_assert(sizeof(PlasmaDrawListHeader) == 64, "PlasmaDrawListHeader must be 64 bytes");
@@ -168,6 +249,11 @@ static_assert(sizeof(PlasmaSceneUniforms) == 64, "PlasmaSceneUniforms must be 64
 static_assert(sizeof(PlasmaInstance2D) == 64, "PlasmaInstance2D must be 64 bytes");
 static_assert(sizeof(PlasmaTextureUploadDesc) == 48, "PlasmaTextureUploadDesc must be 48 bytes");
 static_assert(sizeof(PlasmaTexel) == 4, "PlasmaTexel must be 4 bytes");
+static_assert(sizeof(PlasmaDrawList3DHeader) == 64, "PlasmaDrawList3DHeader must be 64 bytes");
+static_assert(sizeof(PlasmaSceneUniforms3D) == 128, "PlasmaSceneUniforms3D must be 128 bytes");
+static_assert(sizeof(PlasmaInstance3D) == 80, "PlasmaInstance3D must be 80 bytes");
+static_assert(sizeof(PlasmaMeshDesc3D) == 16, "PlasmaMeshDesc3D must be 16 bytes");
+static_assert(sizeof(PlasmaVertex3D) == 48, "PlasmaVertex3D must be 48 bytes");
 
 static_assert(offsetof(PlasmaNativeEvent, mods) == 16, "PlasmaNativeEvent.mods offset");
 static_assert(offsetof(PlasmaNativeEvent, reserved) == 20, "PlasmaNativeEvent.reserved offset");
@@ -179,6 +265,22 @@ static_assert(offsetof(PlasmaInstance2D, kind) == 52, "PlasmaInstance2D.kind off
 static_assert(offsetof(PlasmaInstance2D, atlas_id) == 56, "PlasmaInstance2D.atlas_id offset");
 static_assert(offsetof(PlasmaInstance2D, flags) == 60, "PlasmaInstance2D.flags offset");
 static_assert(offsetof(PlasmaTextureUploadDesc, flags) == 44, "PlasmaTextureUploadDesc.flags offset");
+static_assert(offsetof(PlasmaDrawList3DHeader, instance_count) == 40, "PlasmaDrawList3DHeader.instance_count offset");
+static_assert(offsetof(PlasmaDrawList3DHeader, instance_stride_bytes) == 44, "PlasmaDrawList3DHeader.instance_stride_bytes offset");
+static_assert(offsetof(PlasmaDrawList3DHeader, section_count) == 60, "PlasmaDrawList3DHeader.section_count offset");
+static_assert(offsetof(PlasmaSceneUniforms3D, camera_pos_x) == 64, "PlasmaSceneUniforms3D.camera_pos_x offset");
+static_assert(offsetof(PlasmaSceneUniforms3D, light_dir_x) == 80, "PlasmaSceneUniforms3D.light_dir_x offset");
+static_assert(offsetof(PlasmaSceneUniforms3D, clear_r) == 96, "PlasmaSceneUniforms3D.clear_r offset");
+static_assert(offsetof(PlasmaSceneUniforms3D, viewport_w) == 112, "PlasmaSceneUniforms3D.viewport_w offset");
+static_assert(offsetof(PlasmaSceneUniforms3D, instance_count) == 124, "PlasmaSceneUniforms3D.instance_count offset");
+static_assert(offsetof(PlasmaInstance3D, rgba) == 64, "PlasmaInstance3D.rgba offset");
+static_assert(offsetof(PlasmaInstance3D, mesh_kind) == 68, "PlasmaInstance3D.mesh_kind offset");
+static_assert(offsetof(PlasmaInstance3D, material_flags) == 72, "PlasmaInstance3D.material_flags offset");
+static_assert(offsetof(PlasmaInstance3D, mesh_id) == 76, "PlasmaInstance3D.mesh_id offset");
+static_assert(offsetof(PlasmaMeshDesc3D, first_index) == 8, "PlasmaMeshDesc3D.first_index offset");
+static_assert(offsetof(PlasmaVertex3D, normal_x) == 12, "PlasmaVertex3D.normal_x offset");
+static_assert(offsetof(PlasmaVertex3D, uv_x) == 24, "PlasmaVertex3D.uv_x offset");
+static_assert(offsetof(PlasmaVertex3D, tangent_x) == 32, "PlasmaVertex3D.tangent_x offset");
 
 #ifdef __cplusplus
 extern "C" {
@@ -200,6 +302,29 @@ int32_t plasma_macos_present_2d(uint64_t handle,
     const PlasmaTexel* pixels, size_t pixel_count);
 int32_t plasma_macos_readback(uint64_t handle, PlasmaTexel* out, size_t count);
 int32_t plasma_macos_present(uint64_t handle);
+int32_t plasma_macos_present_3d(uint64_t handle,
+    const PlasmaDrawList3DHeader* header,
+    const PlasmaSceneUniforms3D* uniforms,
+    const PlasmaInstance3D* instances, size_t instance_count,
+    const PlasmaMeshDesc3D* mesh_descs, size_t mesh_desc_count,
+    const PlasmaVertex3D* vertices, size_t vertex_count,
+    const uint32_t* indices, size_t index_count);
+/*
+ * Installs 3D MSL vertex/fragment sources from the shader seam. Sources are
+ * combined after "#include <metal_stdlib>" and "using namespace metal;".
+ * Null or empty source for a stage falls back to the built-in 3D stage for
+ * that stage. Built-in and custom shaders must define `plasma3d_vs` and
+ * `plasma3d_fs`. Buffer bindings: vertex(0) = flat PlasmaMacVertex3D array
+ * (48-byte stride, `vertex_id` indexed), vertex/fragment(1) = one
+ * PlasmaMacInstance3D at [0] (80-byte stride), vertex/fragment(2) =
+ * PlasmaMacScene3D (144 bytes: uint4 flags + PlasmaSceneUniforms3D).
+ * `plasma3d_fs` receives `bool front_facing [[front_facing]]`; front faces are
+ * counter-clockwise with `out.position = float4(clip.x, clip.y, clip.z, clip.w)`.
+ * On compile failure the previous 3D pipeline stays active and a nonzero value
+ * is returned.
+ */
+int32_t plasma_macos_set_shader_3d_msl(uint64_t handle,
+    const char* vertex_source, const char* fragment_source);
 int32_t plasma_macos_metal_available(void);
 
 #ifdef __cplusplus

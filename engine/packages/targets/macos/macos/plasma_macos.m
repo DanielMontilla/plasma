@@ -5,8 +5,9 @@
  * Build flags: -std=c23 -fobjc-arc -Wall -Wextra.
  *
  * The shim owns one Metal device/command queue per context. 2D draw lists are
- * rendered into an offscreen RGBA8Unorm texture, then blitted into a shared
- * MTLBuffer for readback and window presentation. Non-headless contexts also
+ * rendered into an offscreen RGBA8Unorm texture, and 3D draw lists into an
+ * offscreen RGBA8Unorm + Depth32Float target with flat triangle geometry, then
+ * blitted into a shared MTLBuffer for readback and window presentation. Non-headless contexts also
  * own an NSWindow/NSImageView (an NSView subclass) that collects AppKit input
  * events into a queue drained by plasma_macos_poll_events.
  */
@@ -268,6 +269,462 @@ static const char * const kBuiltinFragmentSource =
     "    return float4(0.0, 0.0, 0.0, 0.0);\n"
     "}\n";
 
+/*
+ * Built-in 3D MSL sources. The shim combines the vertex and fragment stages
+ * after "#include <metal_stdlib>" and "using namespace metal;". Built-in
+ * entry points are plasma3d_vs/plasma3d_fs; buffer bindings are:
+ *   buffer(0): flat PlasmaMacVertex3D array, 48-byte stride, indexed by vertex_id
+ *   buffer(1): one PlasmaMacInstance3D at [0], 80-byte stride (vertex + fragment)
+ *   buffer(2): PlasmaMacScene3D, 144 bytes = uint4 flags + 3D scene uniforms
+ * Front faces are counter-clockwise in Metal clip space; the pipeline uses
+ * MTLWindingCounterClockwise and the fragment stage discards back faces when
+ * RENDER_FLAG_3D_BACKFACE_CULL is set, matching the software rasterizer's
+ * top-left Y-down area > 0 cull test.
+ */
+static const char * const kBuiltin3DVertexSource =
+    "#ifndef PLASMA_MACOS_3D_SHARED_TYPES\n"
+    "#define PLASMA_MACOS_3D_SHARED_TYPES\n"
+    "struct PlasmaMacVertex3D {\n"
+    "    float pos_x;\n"
+    "    float pos_y;\n"
+    "    float pos_z;\n"
+    "    float normal_x;\n"
+    "    float normal_y;\n"
+    "    float normal_z;\n"
+    "    float uv_x;\n"
+    "    float uv_y;\n"
+    "    float tangent_x;\n"
+    "    float tangent_y;\n"
+    "    float tangent_z;\n"
+    "    float tangent_w;\n"
+    "};\n"
+    "struct PlasmaMacInstance3D {\n"
+    "    float4x4 model;\n"
+    "    uint rgba;\n"
+    "    uint mesh_kind;\n"
+    "    uint material_flags;\n"
+    "    uint mesh_id;\n"
+    "};\n"
+    "struct PlasmaMacScene3D {\n"
+    "    uint4 flags;\n"
+    "    float4x4 view_proj;\n"
+    "    float4 camera_pos;\n"
+    "    float4 light_dir;\n"
+    "    float4 clear_color;\n"
+    "    float viewport_w;\n"
+    "    float viewport_h;\n"
+    "    float time_sec;\n"
+    "    uint instance_count;\n"
+    "};\n"
+    "struct PlasmaMacVertex3DOut {\n"
+    "    float4 position [[position]];\n"
+    "    float3 world_pos;\n"
+    "    float3 world_normal;\n"
+    "};\n"
+    "inline float3 plasma3d_norm3(float3 v) {\n"
+    "    float len = length(v);\n"
+    "    if (!isfinite(len) || len <= 1.0e-6) {\n"
+    "        return float3(0.0);\n"
+    "    }\n"
+    "    return v * (1.0 / len);\n"
+    "}\n"
+    "#endif\n"
+    "vertex PlasmaMacVertex3DOut plasma3d_vs(uint vertex_id [[vertex_id]],\n"
+    "                                       device const PlasmaMacVertex3D *verts [[buffer(0)]],\n"
+    "                                       device const PlasmaMacInstance3D *instances [[buffer(1)]],\n"
+    "                                       constant PlasmaMacScene3D &params [[buffer(2)]]) {\n"
+    "    const PlasmaMacVertex3D v = verts[vertex_id];\n"
+    "    const PlasmaMacInstance3D inst = instances[0];\n"
+    "    float3 local_pos = float3(v.pos_x, v.pos_y, v.pos_z);\n"
+    "    float3 local_normal = float3(v.normal_x, v.normal_y, v.normal_z);\n"
+    "    float4 world = inst.model * float4(local_pos, 1.0);\n"
+    "    float3x3 m3 = float3x3(inst.model[0].xyz, inst.model[1].xyz, inst.model[2].xyz);\n"
+    "    float3 world_normal = plasma3d_norm3(m3 * local_normal);\n"
+    "    float4 clip = params.view_proj * world;\n"
+    "    PlasmaMacVertex3DOut out;\n"
+    "    out.position = float4(clip.x, clip.y, clip.z, clip.w);\n"
+    "    out.world_pos = world.xyz;\n"
+    "    out.world_normal = world_normal;\n"
+    "    return out;\n"
+    "}\n";
+
+static const char * const kBuiltin3DFragmentSource =
+    "#ifndef PLASMA_MACOS_3D_SHARED_TYPES\n"
+    "#define PLASMA_MACOS_3D_SHARED_TYPES\n"
+    "struct PlasmaMacVertex3D {\n"
+    "    float pos_x;\n"
+    "    float pos_y;\n"
+    "    float pos_z;\n"
+    "    float normal_x;\n"
+    "    float normal_y;\n"
+    "    float normal_z;\n"
+    "    float uv_x;\n"
+    "    float uv_y;\n"
+    "    float tangent_x;\n"
+    "    float tangent_y;\n"
+    "    float tangent_z;\n"
+    "    float tangent_w;\n"
+    "};\n"
+    "struct PlasmaMacInstance3D {\n"
+    "    float4x4 model;\n"
+    "    uint rgba;\n"
+    "    uint mesh_kind;\n"
+    "    uint material_flags;\n"
+    "    uint mesh_id;\n"
+    "};\n"
+    "struct PlasmaMacScene3D {\n"
+    "    uint4 flags;\n"
+    "    float4x4 view_proj;\n"
+    "    float4 camera_pos;\n"
+    "    float4 light_dir;\n"
+    "    float4 clear_color;\n"
+    "    float viewport_w;\n"
+    "    float viewport_h;\n"
+    "    float time_sec;\n"
+    "    uint instance_count;\n"
+    "};\n"
+    "struct PlasmaMacVertex3DOut {\n"
+    "    float4 position [[position]];\n"
+    "    float3 world_pos;\n"
+    "    float3 world_normal;\n"
+    "};\n"
+    "inline float3 plasma3d_norm3(float3 v) {\n"
+    "    float len = length(v);\n"
+    "    if (!isfinite(len) || len <= 1.0e-6) {\n"
+    "        return float3(0.0);\n"
+    "    }\n"
+    "    return v * (1.0 / len);\n"
+    "}\n"
+    "#endif\n"
+    "fragment float4 plasma3d_fs(PlasmaMacVertex3DOut in [[stage_in]],\n"
+    "                            device const PlasmaMacInstance3D *instances [[buffer(1)]],\n"
+    "                            constant PlasmaMacScene3D &params [[buffer(2)]],\n"
+    "                            bool front_facing [[front_facing]]) {\n"
+    "    if ((params.flags.x & 16u) != 0u && !front_facing) {\n"
+    "        discard_fragment();\n"
+    "    }\n"
+    "    const PlasmaMacInstance3D inst = instances[0];\n"
+    "    float3 world_pos = in.world_pos;\n"
+    "    float3 n = plasma3d_norm3(in.world_normal);\n"
+    "    float3 raw_light = float3(params.light_dir.x, params.light_dir.y, params.light_dir.z);\n"
+    "    float3 norm_light = plasma3d_norm3(raw_light);\n"
+    "    float3 l = dot(norm_light, norm_light) > 0.5\n"
+    "        ? norm_light\n"
+    "        : plasma3d_norm3(float3(0.4, 0.85, 0.5));\n"
+    "    float3 camera_pos = float3(params.camera_pos.x, params.camera_pos.y, params.camera_pos.z);\n"
+    "    float3 view_vec = camera_pos - world_pos;\n"
+    "    float dist = length(view_vec);\n"
+    "    float3 v = view_vec / max(dist, 1.0e-5);\n"
+    "    float3 h = plasma3d_norm3(l + v);\n"
+    "    float base_r = float((inst.rgba >> 24) & 255u) / 255.0;\n"
+    "    float base_g = float((inst.rgba >> 16) & 255u) / 255.0;\n"
+    "    float base_b = float((inst.rgba >> 8) & 255u) / 255.0;\n"
+    "    float base_a = float(inst.rgba & 255u) / 255.0;\n"
+    "    float hemi = 0.5 * n.y + 0.5;\n"
+    "    float amb_r = 0.22 + (0.42 - 0.22) * hemi;\n"
+    "    float amb_g = 0.25 + (0.46 - 0.25) * hemi;\n"
+    "    float amb_b = 0.31 + (0.54 - 0.31) * hemi;\n"
+    "    float ndl = max(dot(n, l), 0.0);\n"
+    "    float diff_r = 0.78 * ndl;\n"
+    "    float diff_g = 0.77 * ndl;\n"
+    "    float diff_b = 0.75 * ndl;\n"
+    "    float hl_r = 0.0;\n"
+    "    float hl_g = 0.0;\n"
+    "    float hl_b = 0.0;\n"
+    "    if ((params.flags.x & 8u) != 0u) {\n"
+    "        float ndh = max(dot(n, h), 0.0);\n"
+    "        float spec = pow(ndh, 42.0) * 0.32;\n"
+    "        float ndv = max(dot(n, v), 0.0);\n"
+    "        float rim_base = 1.0 - ndv;\n"
+    "        float rim = rim_base * rim_base * rim_base * 0.16;\n"
+    "        hl_r = spec + 0.55 * rim;\n"
+    "        hl_g = spec + 0.78 * rim;\n"
+    "        hl_b = spec + 0.95 * rim;\n"
+    "    }\n"
+    "    float lit_r = base_r * (amb_r + diff_r) + hl_r;\n"
+    "    float lit_g = base_g * (amb_g + diff_g) + hl_g;\n"
+    "    float lit_b = base_b * (amb_b + diff_b) + hl_b;\n"
+    "    if ((params.flags.x & 4u) != 0u) {\n"
+    "        float fog = clamp((dist - 12.0) / 48.0, 0.0, 0.85);\n"
+    "        lit_r = lit_r + (params.clear_color.r - lit_r) * fog;\n"
+    "        lit_g = lit_g + (params.clear_color.g - lit_g) * fog;\n"
+    "        lit_b = lit_b + (params.clear_color.b - lit_b) * fog;\n"
+    "    }\n"
+    "    float exposure = (isfinite(params.light_dir.w) && params.light_dir.w > 0.0)\n"
+    "        ? params.light_dir.w\n"
+    "        : 1.0;\n"
+    "    float out_r = clamp(lit_r * exposure * 255.0 + 0.5, 0.0, 255.0) / 255.0;\n"
+    "    float out_g = clamp(lit_g * exposure * 255.0 + 0.5, 0.0, 255.0) / 255.0;\n"
+    "    float out_b = clamp(lit_b * exposure * 255.0 + 0.5, 0.0, 255.0) / 255.0;\n"
+    "    return float4(out_r, out_g, out_b, base_a);\n"
+    "}\n";
+
+typedef struct PlasmaMacScene3D {
+    uint32_t flags[4];
+    PlasmaSceneUniforms3D uniforms;
+} PlasmaMacScene3D;
+
+static_assert(sizeof(PlasmaMacScene3D) == 144, "PlasmaMacScene3D must be 144 bytes");
+static_assert(offsetof(PlasmaMacScene3D, uniforms) == 16, "PlasmaMacScene3D.uniforms offset");
+
+typedef struct PlasmaMacDrawRange {
+    size_t vertex_start;
+    size_t vertex_count;
+} PlasmaMacDrawRange;
+
+typedef struct PlasmaMacVertexBuilder {
+    PlasmaVertex3D * items;
+    size_t count;
+    size_t cap;
+} PlasmaMacVertexBuilder;
+
+static bool plasma_mac_builder_reserve(PlasmaMacVertexBuilder * builder,
+                                       size_t additional) {
+    if (additional > SIZE_MAX - builder->count) {
+        return false;
+    }
+    size_t needed = builder->count + additional;
+    if (needed <= builder->cap) {
+        return true;
+    }
+    size_t newCap = builder->cap ? builder->cap : 64u;
+    while (newCap < needed) {
+        if (newCap > SIZE_MAX / 2u) {
+            newCap = needed;
+            break;
+        }
+        newCap *= 2u;
+    }
+    if (newCap > SIZE_MAX / sizeof(PlasmaVertex3D)) {
+        return false;
+    }
+    PlasmaVertex3D * grown = (PlasmaVertex3D *)realloc(
+        builder->items, newCap * sizeof(PlasmaVertex3D));
+    if (!grown) {
+        return false;
+    }
+    builder->items = grown;
+    builder->cap = newCap;
+    return true;
+}
+
+static bool plasma_mac_builder_push_vertex(PlasmaMacVertexBuilder * builder,
+                                           const PlasmaVertex3D * vertex) {
+    if (!plasma_mac_builder_reserve(builder, 1u)) {
+        return false;
+    }
+    builder->items[builder->count++] = *vertex;
+    return true;
+}
+
+static bool plasma_mac_builder_push(PlasmaMacVertexBuilder * builder,
+                                    float px, float py, float pz,
+                                    float nx, float ny, float nz) {
+    if (!plasma_mac_builder_reserve(builder, 1u)) {
+        return false;
+    }
+    PlasmaVertex3D v;
+    memset(&v, 0, sizeof(v));
+    v.pos_x = px;
+    v.pos_y = py;
+    v.pos_z = pz;
+    v.normal_x = nx;
+    v.normal_y = ny;
+    v.normal_z = nz;
+    builder->items[builder->count++] = v;
+    return true;
+}
+
+static bool plasma_mac_push_face(PlasmaMacVertexBuilder * builder,
+                                 float nx, float ny, float nz,
+                                 float ax, float ay, float az,
+                                 float bx, float by, float bz,
+                                 float cx, float cy, float cz,
+                                 float dx, float dy, float dz) {
+    return plasma_mac_builder_push(builder, ax, ay, az, nx, ny, nz)
+        && plasma_mac_builder_push(builder, bx, by, bz, nx, ny, nz)
+        && plasma_mac_builder_push(builder, cx, cy, cz, nx, ny, nz)
+        && plasma_mac_builder_push(builder, ax, ay, az, nx, ny, nz)
+        && plasma_mac_builder_push(builder, cx, cy, cz, nx, ny, nz)
+        && plasma_mac_builder_push(builder, dx, dy, dz, nx, ny, nz);
+}
+
+static bool plasma_mac_append_box(PlasmaMacVertexBuilder * builder) {
+    const float h = 0.5f;
+    return plasma_mac_push_face(builder, 0.0f, 0.0f, 1.0f,
+                                -h, -h, h, h, -h, h, h, h, h, -h, h, h)
+        && plasma_mac_push_face(builder, 0.0f, 0.0f, -1.0f,
+                                h, -h, -h, -h, -h, -h, -h, h, -h, h, h, -h)
+        && plasma_mac_push_face(builder, 1.0f, 0.0f, 0.0f,
+                                h, -h, h, h, -h, -h, h, h, -h, h, h, h)
+        && plasma_mac_push_face(builder, -1.0f, 0.0f, 0.0f,
+                                -h, -h, -h, -h, -h, h, -h, h, h, -h, h, -h)
+        && plasma_mac_push_face(builder, 0.0f, 1.0f, 0.0f,
+                                -h, h, h, h, h, h, h, h, -h, -h, h, -h)
+        && plasma_mac_push_face(builder, 0.0f, -1.0f, 0.0f,
+                                -h, -h, -h, h, -h, -h, h, -h, h, -h, -h, h);
+}
+
+typedef struct PlasmaMacUnitVertex {
+    float px, py, pz;
+    float nx, ny, nz;
+} PlasmaMacUnitVertex;
+
+static PlasmaMacUnitVertex plasma_mac_sphere_vertex(float phi, float theta) {
+    float sin_phi = sinf(phi);
+    float cos_phi = cosf(phi);
+    float sin_theta = sinf(theta);
+    float cos_theta = cosf(theta);
+    float nx = sin_phi * cos_theta;
+    float ny = cos_phi;
+    float nz = sin_phi * sin_theta;
+    PlasmaMacUnitVertex v;
+    v.px = nx * 0.5f;
+    v.py = ny * 0.5f;
+    v.pz = nz * 0.5f;
+    v.nx = nx;
+    v.ny = ny;
+    v.nz = nz;
+    return v;
+}
+
+static bool plasma_mac_push_unit(PlasmaMacVertexBuilder * builder,
+                                 const PlasmaMacUnitVertex * v) {
+    return plasma_mac_builder_push(builder, v->px, v->py, v->pz,
+                                   v->nx, v->ny, v->nz);
+}
+
+static bool plasma_mac_append_sphere(PlasmaMacVertexBuilder * builder) {
+    const float pi = 3.14159265358979323846f;
+    const float tau = 6.28318530717958647692f;
+    for (uint32_t st = 0u; st < 12u; st++) {
+        float phi0 = ((float)st / 12.0f) * pi;
+        float phi1 = ((float)(st + 1u) / 12.0f) * pi;
+        for (uint32_t sl = 0u; sl < 16u; sl++) {
+            float theta0 = ((float)sl / 16.0f) * tau;
+            float theta1 = ((float)(sl + 1u) / 16.0f) * tau;
+            PlasmaMacUnitVertex p00 = plasma_mac_sphere_vertex(phi0, theta0);
+            PlasmaMacUnitVertex p10 = plasma_mac_sphere_vertex(phi1, theta0);
+            PlasmaMacUnitVertex p01 = plasma_mac_sphere_vertex(phi0, theta1);
+            PlasmaMacUnitVertex p11 = plasma_mac_sphere_vertex(phi1, theta1);
+            if (!plasma_mac_push_unit(builder, &p00)
+                || !plasma_mac_push_unit(builder, &p01)
+                || !plasma_mac_push_unit(builder, &p10)
+                || !plasma_mac_push_unit(builder, &p01)
+                || !plasma_mac_push_unit(builder, &p11)
+                || !plasma_mac_push_unit(builder, &p10)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool plasma_mac_build_geometry(
+    const PlasmaInstance3D * instances, size_t instance_count,
+    const PlasmaMeshDesc3D * mesh_descs, size_t mesh_desc_count,
+    const PlasmaVertex3D * vertices, size_t vertex_count,
+    const uint32_t * indices, size_t index_count,
+    PlasmaVertex3D ** out_vertices, size_t * out_vertex_count,
+    PlasmaMacDrawRange ** out_ranges) {
+    PlasmaMacDrawRange * ranges = NULL;
+    if (instance_count > 0u) {
+        if (instance_count > SIZE_MAX / sizeof(PlasmaMacDrawRange)) {
+            return false;
+        }
+        ranges = (PlasmaMacDrawRange *)calloc(instance_count, sizeof(PlasmaMacDrawRange));
+        if (!ranges) {
+            return false;
+        }
+    }
+    PlasmaMacVertexBuilder builder;
+    memset(&builder, 0, sizeof(builder));
+    bool have_box = false;
+    bool have_sphere = false;
+    size_t box_start = 0u;
+    size_t box_count = 0u;
+    size_t sphere_start = 0u;
+    size_t sphere_count = 0u;
+
+    for (size_t i = 0u; i < instance_count; i++) {
+        const PlasmaInstance3D * inst = &instances[i];
+        if ((inst->rgba & 0xFFu) == 0u) {
+            continue;
+        }
+        if (inst->mesh_kind == PLASMA_MESH_KIND_BOX) {
+            if (!have_box) {
+                box_start = builder.count;
+                if (!plasma_mac_append_box(&builder)) {
+                    free(builder.items);
+                    free(ranges);
+                    return false;
+                }
+                box_count = builder.count - box_start;
+                have_box = true;
+            }
+            ranges[i].vertex_start = box_start;
+            ranges[i].vertex_count = box_count;
+        } else if (inst->mesh_kind == PLASMA_MESH_KIND_SPHERE) {
+            if (!have_sphere) {
+                sphere_start = builder.count;
+                if (!plasma_mac_append_sphere(&builder)) {
+                    free(builder.items);
+                    free(ranges);
+                    return false;
+                }
+                sphere_count = builder.count - sphere_start;
+                have_sphere = true;
+            }
+            ranges[i].vertex_start = sphere_start;
+            ranges[i].vertex_count = sphere_count;
+        } else if (inst->mesh_kind == PLASMA_MESH_KIND_CUSTOM) {
+            if (mesh_desc_count == 0u || (size_t)inst->mesh_id >= mesh_desc_count) {
+                continue;
+            }
+            const PlasmaMeshDesc3D * desc = &mesh_descs[inst->mesh_id];
+            uint64_t first_v = (uint64_t)desc->first_vertex;
+            uint64_t v_count = (uint64_t)desc->vertex_count;
+            uint64_t first_i = (uint64_t)desc->first_index;
+            uint64_t i_count = (uint64_t)desc->index_count;
+            if (first_v + v_count > (uint64_t)vertex_count
+                || first_i + i_count > (uint64_t)index_count
+                || i_count < 3u) {
+                continue;
+            }
+            size_t start = builder.count;
+            uint64_t tri_count = i_count / 3u;
+            for (uint64_t ti = 0u; ti < tri_count; ti++) {
+                uint64_t base = first_i + ti * 3u;
+                uint32_t idx0 = indices[base];
+                uint32_t idx1 = indices[base + 1u];
+                uint32_t idx2 = indices[base + 2u];
+                if ((uint64_t)idx0 >= v_count
+                    || (uint64_t)idx1 >= v_count
+                    || (uint64_t)idx2 >= v_count) {
+                    continue;
+                }
+                const PlasmaVertex3D * rv0 = &vertices[(size_t)first_v + idx0];
+                const PlasmaVertex3D * rv1 = &vertices[(size_t)first_v + idx1];
+                const PlasmaVertex3D * rv2 = &vertices[(size_t)first_v + idx2];
+                if (!plasma_mac_builder_push_vertex(&builder, rv0)
+                    || !plasma_mac_builder_push_vertex(&builder, rv1)
+                    || !plasma_mac_builder_push_vertex(&builder, rv2)) {
+                    free(builder.items);
+                    free(ranges);
+                    return false;
+                }
+            }
+            ranges[i].vertex_start = start;
+            ranges[i].vertex_count = builder.count - start;
+        }
+    }
+
+    *out_vertices = builder.items;
+    *out_vertex_count = builder.count;
+    *out_ranges = ranges;
+    return true;
+}
+
 static MTLSamplerAddressMode plasma_address_mode(uint32_t wrap) {
     switch (wrap) {
         case PLASMA_TEX_WRAP_REPEAT:
@@ -286,13 +743,21 @@ static MTLSamplerAddressMode plasma_address_mode(uint32_t wrap) {
     uint32_t _windowHeight;
     uint32_t _renderWidth;
     uint32_t _renderHeight;
+    uint32_t _targetWidth;
+    uint32_t _targetHeight;
     NSUInteger _readbackRowBytes;
+    NSUInteger _supersampleRowBytes;
     BOOL _hasFrame;
+    BOOL _hasSupersample;
     id<MTLDevice> _device;
     id<MTLCommandQueue> _queue;
     id<MTLRenderPipelineState> _pipeline;
+    id<MTLRenderPipelineState> _pipeline3d;
+    id<MTLDepthStencilState> _depthStencilState;
     id<MTLTexture> _colorTexture;
+    id<MTLTexture> _depthTexture;
     id<MTLBuffer> _readbackBuffer;
+    id<MTLBuffer> _supersampleBuffer;
     id<MTLTexture> _whiteTexture;
     id<MTLSamplerState> _whiteSampler;
     NSMutableArray * _textures;
@@ -322,6 +787,7 @@ static MTLSamplerAddressMode plasma_address_mode(uint32_t wrap) {
                  mods:(uint32_t)mods;
 - (void)handleWindowResizeWidth:(uint32_t)width height:(uint32_t)height;
 - (int32_t)setShaderMSLVertex:(const char *)vertexSource fragment:(const char *)fragmentSource;
+- (int32_t)setShader3DMSLVertex:(const char *)vertexSource fragment:(const char *)fragmentSource;
 - (int32_t)present2DWithHeader:(const PlasmaDrawListHeader *)header
                       uniforms:(const PlasmaSceneUniforms *)uniforms
                      instances:(const PlasmaInstance2D *)instances
@@ -330,6 +796,16 @@ static MTLSamplerAddressMode plasma_address_mode(uint32_t wrap) {
                    uploadCount:(size_t)uploadCount
                         pixels:(const PlasmaTexel *)pixels
                     pixelCount:(size_t)pixelCount;
+- (int32_t)present3DWithHeader:(const PlasmaDrawList3DHeader *)header
+                      uniforms:(const PlasmaSceneUniforms3D *)uniforms
+                     instances:(const PlasmaInstance3D *)instances
+                 instanceCount:(size_t)instanceCount
+                     meshDescs:(const PlasmaMeshDesc3D *)meshDescs
+                 meshDescCount:(size_t)meshDescCount
+                      vertices:(const PlasmaVertex3D *)vertices
+                   vertexCount:(size_t)vertexCount
+                       indices:(const uint32_t *)indices
+                    indexCount:(size_t)indexCount;
 - (int32_t)readbackInto:(PlasmaTexel *)out count:(size_t)count;
 - (int32_t)presentFrame;
 
@@ -339,6 +815,10 @@ static MTLSamplerAddressMode plasma_address_mode(uint32_t wrap) {
 - (BOOL)initializeMetal;
 - (BOOL)createWindowWithTitle:(NSString *)title;
 - (BOOL)ensureTargetWidth:(uint32_t)width height:(uint32_t)height;
+- (BOOL)ensureTargetWidth:(uint32_t)targetWidth
+                   height:(uint32_t)targetHeight
+              outputWidth:(uint32_t)outputWidth
+             outputHeight:(uint32_t)outputHeight;
 - (BOOL)uploadSource:(const uint8_t *)source
       sourceRowBytes:(NSUInteger)sourceRowBytes
                width:(uint32_t)width
@@ -349,6 +829,8 @@ static MTLSamplerAddressMode plasma_address_mode(uint32_t wrap) {
                                       wrapV:(uint32_t)wrapV;
 - (BOOL)compileVertexSource:(const char *)vertexSource
              fragmentSource:(const char *)fragmentSource;
+- (BOOL)compile3DVertexSource:(const char *)vertexSource
+               fragmentSource:(const char *)fragmentSource;
 @end
 
 /* NSImageView is an NSView subclass: it displays the last CGImage upright and
@@ -513,7 +995,12 @@ static uint32_t plasma_canonical_button(NSInteger buttonNumber) {
     _windowHeight = height;
     _renderWidth = width;
     _renderHeight = height;
+    _targetWidth = width;
+    _targetHeight = height;
     _hasFrame = NO;
+    _hasSupersample = NO;
+    _readbackRowBytes = 0u;
+    _supersampleRowBytes = 0u;
     _events = NULL;
     _eventHead = 0u;
     _eventCount = 0u;
@@ -541,6 +1028,13 @@ static uint32_t plasma_canonical_button(NSInteger buttonNumber) {
     }
     _queue = [_device newCommandQueue];
     if (!_queue) {
+        return NO;
+    }
+    MTLDepthStencilDescriptor * depthDescriptor = [[MTLDepthStencilDescriptor alloc] init];
+    depthDescriptor.depthCompareFunction = MTLCompareFunctionLess;
+    depthDescriptor.depthWriteEnabled = YES;
+    _depthStencilState = [_device newDepthStencilStateWithDescriptor:depthDescriptor];
+    if (!_depthStencilState) {
         return NO;
     }
     _textures = [NSMutableArray arrayWithCapacity:PLASMA_MACOS_MAX_TEXTURE_SLOTS];
@@ -584,6 +1078,9 @@ static uint32_t plasma_canonical_button(NSInteger buttonNumber) {
         return NO;
     }
     if (![self compileVertexSource:NULL fragmentSource:NULL]) {
+        return NO;
+    }
+    if (![self compile3DVertexSource:NULL fragmentSource:NULL]) {
         return NO;
     }
     if (![self ensureTargetWidth:_renderWidth height:_renderHeight]) {
@@ -656,30 +1153,50 @@ static uint32_t plasma_canonical_button(NSInteger buttonNumber) {
     }
     _view = nil;
     _pipeline = nil;
+    _pipeline3d = nil;
+    _depthStencilState = nil;
     _textures = nil;
     _samplers = nil;
     _whiteTexture = nil;
     _whiteSampler = nil;
     _colorTexture = nil;
+    _depthTexture = nil;
     _readbackBuffer = nil;
+    _supersampleBuffer = nil;
     _queue = nil;
     _device = nil;
     _hasFrame = NO;
+    _hasSupersample = NO;
 }
 
 - (BOOL)ensureTargetWidth:(uint32_t)width height:(uint32_t)height {
-    if (width == 0u || height == 0u) {
+    return [self ensureTargetWidth:width
+                            height:height
+                       outputWidth:width
+                      outputHeight:height];
+}
+
+- (BOOL)ensureTargetWidth:(uint32_t)targetWidth
+                   height:(uint32_t)targetHeight
+              outputWidth:(uint32_t)outputWidth
+             outputHeight:(uint32_t)outputHeight {
+    if (targetWidth == 0u || targetHeight == 0u
+        || outputWidth == 0u || outputHeight == 0u) {
         return NO;
     }
-    if (_colorTexture && _readbackBuffer
-        && _renderWidth == width && _renderHeight == height) {
+    BOOL needsSupersample = (targetWidth != outputWidth || targetHeight != outputHeight);
+    if (_colorTexture && _depthTexture && _readbackBuffer
+        && (!needsSupersample || _supersampleBuffer)
+        && _targetWidth == targetWidth && _targetHeight == targetHeight
+        && _renderWidth == outputWidth && _renderHeight == outputHeight
+        && _hasSupersample == needsSupersample) {
         return YES;
     }
     MTLTextureDescriptor * descriptor = [[MTLTextureDescriptor alloc] init];
     descriptor.textureType = MTLTextureType2D;
     descriptor.pixelFormat = MTLPixelFormatRGBA8Unorm;
-    descriptor.width = (NSUInteger)width;
-    descriptor.height = (NSUInteger)height;
+    descriptor.width = (NSUInteger)targetWidth;
+    descriptor.height = (NSUInteger)targetHeight;
     descriptor.depth = 1u;
     descriptor.mipmapLevelCount = 1u;
     descriptor.sampleCount = 1u;
@@ -689,8 +1206,22 @@ static uint32_t plasma_canonical_button(NSInteger buttonNumber) {
     if (!color) {
         return NO;
     }
-    NSUInteger rowBytes = (((NSUInteger)width * 4u) + 255u) / 256u * 256u;
-    NSUInteger length = rowBytes * (NSUInteger)height;
+    MTLTextureDescriptor * depthDescriptor = [[MTLTextureDescriptor alloc] init];
+    depthDescriptor.textureType = MTLTextureType2D;
+    depthDescriptor.pixelFormat = MTLPixelFormatDepth32Float;
+    depthDescriptor.width = (NSUInteger)targetWidth;
+    depthDescriptor.height = (NSUInteger)targetHeight;
+    depthDescriptor.depth = 1u;
+    depthDescriptor.mipmapLevelCount = 1u;
+    depthDescriptor.sampleCount = 1u;
+    depthDescriptor.storageMode = MTLStorageModePrivate;
+    depthDescriptor.usage = MTLTextureUsageRenderTarget;
+    id<MTLTexture> depth = [_device newTextureWithDescriptor:depthDescriptor];
+    if (!depth) {
+        return NO;
+    }
+    NSUInteger rowBytes = (((NSUInteger)outputWidth * 4u) + 255u) / 256u * 256u;
+    NSUInteger length = rowBytes * (NSUInteger)outputHeight;
     if (length == 0u) {
         return NO;
     }
@@ -699,11 +1230,33 @@ static uint32_t plasma_canonical_button(NSInteger buttonNumber) {
     if (!buffer) {
         return NO;
     }
+    NSUInteger supersampleRowBytes = 0u;
+    id<MTLBuffer> supersampleBuffer = nil;
+    if (needsSupersample) {
+        supersampleRowBytes =
+            (((NSUInteger)targetWidth * 4u) + 255u) / 256u * 256u;
+        NSUInteger supersampleLength =
+            supersampleRowBytes * (NSUInteger)targetHeight;
+        if (supersampleLength == 0u) {
+            return NO;
+        }
+        supersampleBuffer = [_device newBufferWithLength:supersampleLength
+                                                options:MTLResourceStorageModeShared];
+        if (!supersampleBuffer) {
+            return NO;
+        }
+    }
     _colorTexture = color;
+    _depthTexture = depth;
     _readbackBuffer = buffer;
+    _supersampleBuffer = supersampleBuffer;
     _readbackRowBytes = rowBytes;
-    _renderWidth = width;
-    _renderHeight = height;
+    _supersampleRowBytes = supersampleRowBytes;
+    _targetWidth = targetWidth;
+    _targetHeight = targetHeight;
+    _renderWidth = outputWidth;
+    _renderHeight = outputHeight;
+    _hasSupersample = needsSupersample;
     _hasFrame = NO;
     return YES;
 }
@@ -856,6 +1409,80 @@ static uint32_t plasma_canonical_button(NSInteger buttonNumber) {
     return YES;
 }
 
+- (BOOL)compile3DVertexSource:(const char *)vertexSource
+               fragmentSource:(const char *)fragmentSource {
+    if (!_device) {
+        return NO;
+    }
+    NSString * vertex = nil;
+    if (vertexSource != NULL && vertexSource[0] != '\0') {
+        vertex = [NSString stringWithUTF8String:vertexSource];
+        if (!vertex) {
+            return NO;
+        }
+    } else {
+        vertex = [NSString stringWithUTF8String:kBuiltin3DVertexSource];
+    }
+    NSString * fragment = nil;
+    if (fragmentSource != NULL && fragmentSource[0] != '\0') {
+        fragment = [NSString stringWithUTF8String:fragmentSource];
+        if (!fragment) {
+            return NO;
+        }
+    } else {
+        fragment = [NSString stringWithUTF8String:kBuiltin3DFragmentSource];
+    }
+    if (!vertex || !fragment) {
+        return NO;
+    }
+    NSMutableString * combined =
+        [NSMutableString stringWithString:@"#include <metal_stdlib>\nusing namespace metal;\n"];
+    [combined appendString:vertex];
+    [combined appendString:@"\n"];
+    [combined appendString:fragment];
+
+    NSError * error = nil;
+    MTLCompileOptions * compileOptions = [[MTLCompileOptions alloc] init];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    compileOptions.fastMathEnabled = NO;
+#pragma clang diagnostic pop
+    id<MTLLibrary> library = [_device newLibraryWithSource:combined
+                                                   options:compileOptions
+                                                     error:&error];
+    if (!library) {
+        return NO;
+    }
+    id<MTLFunction> vertexFunction = [library newFunctionWithName:@"plasma3d_vs"];
+    id<MTLFunction> fragmentFunction = [library newFunctionWithName:@"plasma3d_fs"];
+    if (!vertexFunction || !fragmentFunction) {
+        return NO;
+    }
+    MTLRenderPipelineDescriptor * descriptor = [[MTLRenderPipelineDescriptor alloc] init];
+    descriptor.vertexFunction = vertexFunction;
+    descriptor.fragmentFunction = fragmentFunction;
+    descriptor.rasterSampleCount = 1u;
+    descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    MTLRenderPipelineColorAttachmentDescriptor * attachment = descriptor.colorAttachments[0];
+    attachment.pixelFormat = MTLPixelFormatRGBA8Unorm;
+    attachment.blendingEnabled = YES;
+    attachment.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+    attachment.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    attachment.rgbBlendOperation = MTLBlendOperationAdd;
+    attachment.sourceAlphaBlendFactor = MTLBlendFactorOne;
+    attachment.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    attachment.alphaBlendOperation = MTLBlendOperationAdd;
+    attachment.writeMask = MTLColorWriteMaskAll;
+    error = nil;
+    id<MTLRenderPipelineState> pipeline =
+        [_device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if (!pipeline) {
+        return NO;
+    }
+    _pipeline3d = pipeline;
+    return YES;
+}
+
 - (uint32_t)renderWidth {
     return _renderWidth;
 }
@@ -971,6 +1598,14 @@ static uint32_t plasma_canonical_button(NSInteger buttonNumber) {
         return -1;
     }
     return [self compileVertexSource:vertexSource fragmentSource:fragmentSource] ? 0 : -1;
+}
+
+- (int32_t)setShader3DMSLVertex:(const char *)vertexSource
+                       fragment:(const char *)fragmentSource {
+    if (!_device) {
+        return -1;
+    }
+    return [self compile3DVertexSource:vertexSource fragmentSource:fragmentSource] ? 0 : -1;
 }
 
 - (int32_t)present2DWithHeader:(const PlasmaDrawListHeader *)header
@@ -1186,6 +1821,253 @@ static uint32_t plasma_canonical_button(NSInteger buttonNumber) {
     if (commandBuffer.status != MTLCommandBufferStatusCompleted) {
         _hasFrame = NO;
         return -1;
+    }
+    _hasFrame = YES;
+    return 0;
+}
+
+- (int32_t)present3DWithHeader:(const PlasmaDrawList3DHeader *)header
+                      uniforms:(const PlasmaSceneUniforms3D *)uniforms
+                     instances:(const PlasmaInstance3D *)instances
+                 instanceCount:(size_t)instanceCount
+                     meshDescs:(const PlasmaMeshDesc3D *)meshDescs
+                 meshDescCount:(size_t)meshDescCount
+                      vertices:(const PlasmaVertex3D *)vertices
+                   vertexCount:(size_t)vertexCount
+                       indices:(const uint32_t *)indices
+                    indexCount:(size_t)indexCount {
+    if (!header || !uniforms) {
+        return -1;
+    }
+    if (header->magic != PLASMA_DRAW_LIST_3D_MAGIC
+        || header->version != PLASMA_DRAW_LIST_3D_VERSION) {
+        return -1;
+    }
+    if (header->instance_stride_bytes != (uint32_t)sizeof(PlasmaInstance3D)
+        || header->uniform_bytes != (uint32_t)sizeof(PlasmaSceneUniforms3D)) {
+        return -1;
+    }
+    if ((uint64_t)header->instance_count != (uint64_t)instanceCount) {
+        return -1;
+    }
+    if (instanceCount > 0u && !instances) {
+        return -1;
+    }
+    if (meshDescCount > 0u && !meshDescs) {
+        return -1;
+    }
+    if (vertexCount > 0u && !vertices) {
+        return -1;
+    }
+    if (indexCount > 0u && !indices) {
+        return -1;
+    }
+    if (!_device || !_queue || !_pipeline3d || !_depthStencilState) {
+        return -1;
+    }
+
+    uint32_t logicalWidth = _windowWidth;
+    uint32_t logicalHeight = _windowHeight;
+    if (header->viewport_width > 0u && header->viewport_height > 0u) {
+        logicalWidth = header->viewport_width;
+        logicalHeight = header->viewport_height;
+    }
+    if (logicalWidth == 0u || logicalHeight == 0u) {
+        return -1;
+    }
+    uint32_t supersample = ((header->flags & PLASMA_RENDER_FLAG_3D_MSAA_4X) != 0u)
+        ? 2u
+        : 1u;
+    if (logicalWidth > UINT32_MAX / supersample
+        || logicalHeight > UINT32_MAX / supersample) {
+        return -1;
+    }
+    uint32_t targetWidth = logicalWidth * supersample;
+    uint32_t targetHeight = logicalHeight * supersample;
+    if (![self ensureTargetWidth:targetWidth
+                          height:targetHeight
+                     outputWidth:logicalWidth
+                    outputHeight:logicalHeight]) {
+        return -1;
+    }
+
+    PlasmaVertex3D * flatVertices = NULL;
+    size_t flatVertexCount = 0u;
+    PlasmaMacDrawRange * ranges = NULL;
+    if (!plasma_mac_build_geometry(instances, instanceCount,
+                                   meshDescs, meshDescCount,
+                                   vertices, vertexCount,
+                                   indices, indexCount,
+                                   &flatVertices, &flatVertexCount,
+                                   &ranges)) {
+        return -1;
+    }
+
+    id<MTLBuffer> instanceBuffer = nil;
+    if (instanceCount > 0u) {
+        if (instanceCount > SIZE_MAX / sizeof(PlasmaInstance3D)) {
+            free(flatVertices);
+            free(ranges);
+            return -1;
+        }
+        NSUInteger bytes = (NSUInteger)instanceCount * sizeof(PlasmaInstance3D);
+        instanceBuffer = [_device newBufferWithLength:bytes
+                                              options:MTLResourceStorageModeShared];
+        if (!instanceBuffer || !instanceBuffer.contents) {
+            free(flatVertices);
+            free(ranges);
+            return -1;
+        }
+        memcpy(instanceBuffer.contents, instances, (size_t)bytes);
+    }
+
+    id<MTLBuffer> vertexBuffer = nil;
+    if (flatVertexCount > 0u) {
+        if (flatVertexCount > SIZE_MAX / sizeof(PlasmaVertex3D)) {
+            free(flatVertices);
+            free(ranges);
+            return -1;
+        }
+        NSUInteger bytes = (NSUInteger)flatVertexCount * sizeof(PlasmaVertex3D);
+        vertexBuffer = [_device newBufferWithLength:bytes
+                                            options:MTLResourceStorageModeShared];
+        if (!vertexBuffer || !vertexBuffer.contents) {
+            free(flatVertices);
+            free(ranges);
+            return -1;
+        }
+        memcpy(vertexBuffer.contents, flatVertices, (size_t)bytes);
+    }
+    free(flatVertices);
+    flatVertices = NULL;
+
+    PlasmaMacScene3D params;
+    memset(&params, 0, sizeof(params));
+    params.flags[0] = header->flags;
+    params.uniforms = *uniforms;
+    params.uniforms.clear_r = (float)((header->clear_rgba >> 24) & 0xFFu) / 255.0f;
+    params.uniforms.clear_g = (float)((header->clear_rgba >> 16) & 0xFFu) / 255.0f;
+    params.uniforms.clear_b = (float)((header->clear_rgba >> 8) & 0xFFu) / 255.0f;
+    params.uniforms.clear_a = (float)(header->clear_rgba & 0xFFu) / 255.0f;
+
+    id<MTLCommandBuffer> commandBuffer = [_queue commandBuffer];
+    if (!commandBuffer) {
+        free(ranges);
+        return -1;
+    }
+    MTLRenderPassDescriptor * pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    MTLRenderPassColorAttachmentDescriptor * attachment = pass.colorAttachments[0];
+    attachment.texture = _colorTexture;
+    attachment.loadAction = MTLLoadActionClear;
+    attachment.storeAction = MTLStoreActionStore;
+    double clearR = (double)((header->clear_rgba >> 24) & 0xFFu) / 255.0;
+    double clearG = (double)((header->clear_rgba >> 16) & 0xFFu) / 255.0;
+    double clearB = (double)((header->clear_rgba >> 8) & 0xFFu) / 255.0;
+    double clearA = (double)(header->clear_rgba & 0xFFu) / 255.0;
+    attachment.clearColor = MTLClearColorMake(clearR, clearG, clearB, clearA);
+    MTLRenderPassDepthAttachmentDescriptor * depthAttachment = pass.depthAttachment;
+    depthAttachment.texture = _depthTexture;
+    depthAttachment.loadAction = MTLLoadActionClear;
+    depthAttachment.storeAction = MTLStoreActionDontCare;
+    depthAttachment.clearDepth = 1.0;
+
+    id<MTLRenderCommandEncoder> encoder =
+        [commandBuffer renderCommandEncoderWithDescriptor:pass];
+    if (!encoder) {
+        free(ranges);
+        return -1;
+    }
+    [encoder setRenderPipelineState:_pipeline3d];
+    [encoder setDepthStencilState:_depthStencilState];
+    [encoder setFrontFacingWinding:MTLWindingCounterClockwise];
+    [encoder setCullMode:MTLCullModeNone];
+    MTLViewport viewport;
+    viewport.originX = 0.0;
+    viewport.originY = 0.0;
+    viewport.width = (double)targetWidth;
+    viewport.height = (double)targetHeight;
+    viewport.znear = 0.0;
+    viewport.zfar = 1.0;
+    [encoder setViewport:viewport];
+    [encoder setVertexBytes:&params length:sizeof(params) atIndex:2];
+    [encoder setFragmentBytes:&params length:sizeof(params) atIndex:2];
+    for (size_t i = 0u; i < instanceCount; i++) {
+        if (ranges[i].vertex_count == 0u) {
+            continue;
+        }
+        NSUInteger vertexOffset =
+            (NSUInteger)ranges[i].vertex_start * sizeof(PlasmaVertex3D);
+        NSUInteger instanceOffset = (NSUInteger)i * sizeof(PlasmaInstance3D);
+        [encoder setVertexBuffer:vertexBuffer offset:vertexOffset atIndex:0];
+        [encoder setVertexBuffer:instanceBuffer offset:instanceOffset atIndex:1];
+        [encoder setFragmentBuffer:instanceBuffer offset:instanceOffset atIndex:1];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle
+                    vertexStart:0u
+                    vertexCount:(NSUInteger)ranges[i].vertex_count
+                  instanceCount:1u];
+    }
+    [encoder endEncoding];
+    free(ranges);
+
+    BOOL supersampleTarget = (targetWidth != logicalWidth
+                              || targetHeight != logicalHeight);
+    id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
+    if (!blit) {
+        return -1;
+    }
+    if (supersampleTarget) {
+        [blit copyFromTexture:_colorTexture
+                  sourceSlice:0u
+                  sourceLevel:0u
+                 sourceOrigin:MTLOriginMake(0u, 0u, 0u)
+                   sourceSize:MTLSizeMake(targetWidth, targetHeight, 1u)
+                     toBuffer:_supersampleBuffer
+            destinationOffset:0u
+       destinationBytesPerRow:_supersampleRowBytes
+     destinationBytesPerImage:_supersampleRowBytes * (NSUInteger)targetHeight];
+    } else {
+        [blit copyFromTexture:_colorTexture
+                  sourceSlice:0u
+                  sourceLevel:0u
+                 sourceOrigin:MTLOriginMake(0u, 0u, 0u)
+                   sourceSize:MTLSizeMake(targetWidth, targetHeight, 1u)
+                     toBuffer:_readbackBuffer
+            destinationOffset:0u
+       destinationBytesPerRow:_readbackRowBytes
+     destinationBytesPerImage:_readbackRowBytes * (NSUInteger)targetHeight];
+    }
+    [blit endEncoding];
+    [commandBuffer commit];
+    [commandBuffer waitUntilCompleted];
+    if (commandBuffer.status != MTLCommandBufferStatusCompleted) {
+        _hasFrame = NO;
+        return -1;
+    }
+    if (supersampleTarget) {
+        const uint8_t * source = (const uint8_t *)_supersampleBuffer.contents;
+        uint8_t * destination = (uint8_t *)_readbackBuffer.contents;
+        if (!source || !destination) {
+            _hasFrame = NO;
+            return -1;
+        }
+        size_t sourceRowBytes = (size_t)_supersampleRowBytes;
+        size_t destinationRowBytes = (size_t)_readbackRowBytes;
+        for (uint32_t y = 0u; y < logicalHeight; y++) {
+            const uint8_t * row0 = source + (size_t)(y * 2u) * sourceRowBytes;
+            const uint8_t * row1 = row0 + sourceRowBytes;
+            uint8_t * outRow = destination + (size_t)y * destinationRowBytes;
+            for (uint32_t x = 0u; x < logicalWidth; x++) {
+                const uint8_t * p00 = row0 + (size_t)x * 8u;
+                const uint8_t * p01 = row1 + (size_t)x * 8u;
+                for (uint32_t c = 0u; c < 4u; c++) {
+                    uint32_t sum = (uint32_t)p00[c]
+                        + (uint32_t)p00[c + 4u]
+                        + (uint32_t)p01[c]
+                        + (uint32_t)p01[c + 4u];
+                    outRow[(size_t)x * 4u + c] = (uint8_t)((sum + 2u) / 4u);
+                }
+            }
+        }
     }
     _hasFrame = YES;
     return 0;
@@ -1531,6 +2413,19 @@ int32_t plasma_macos_set_shader_msl(uint64_t handle,
     return result;
 }
 
+int32_t plasma_macos_set_shader_3d_msl(uint64_t handle,
+                                       const char * vertex_source,
+                                       const char * fragment_source) {
+    int32_t result = -1;
+    @autoreleasepool {
+        PlasmaMacContext * context = plasma_context_from_handle(handle);
+        if (context) {
+            result = [context setShader3DMSLVertex:vertex_source fragment:fragment_source];
+        }
+    }
+    return result;
+}
+
 int32_t plasma_macos_present_2d(uint64_t handle,
                                 const PlasmaDrawListHeader * header,
                                 const PlasmaSceneUniforms * uniforms,
@@ -1552,6 +2447,36 @@ int32_t plasma_macos_present_2d(uint64_t handle,
                                       uploadCount:upload_count
                                            pixels:pixels
                                        pixelCount:pixel_count];
+        }
+    }
+    return result;
+}
+
+int32_t plasma_macos_present_3d(uint64_t handle,
+                                const PlasmaDrawList3DHeader * header,
+                                const PlasmaSceneUniforms3D * uniforms,
+                                const PlasmaInstance3D * instances,
+                                size_t instance_count,
+                                const PlasmaMeshDesc3D * mesh_descs,
+                                size_t mesh_desc_count,
+                                const PlasmaVertex3D * vertices,
+                                size_t vertex_count,
+                                const uint32_t * indices,
+                                size_t index_count) {
+    int32_t result = -1;
+    @autoreleasepool {
+        PlasmaMacContext * context = plasma_context_from_handle(handle);
+        if (context) {
+            result = [context present3DWithHeader:header
+                                         uniforms:uniforms
+                                        instances:instances
+                                    instanceCount:instance_count
+                                        meshDescs:mesh_descs
+                                    meshDescCount:mesh_desc_count
+                                         vertices:vertices
+                                      vertexCount:vertex_count
+                                          indices:indices
+                                       indexCount:index_count];
         }
     }
     return result;
