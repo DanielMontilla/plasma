@@ -20,6 +20,7 @@ pub struct Quad {
     pub stroke_width: f32
     pub layer: i32
     pub shape: QuadShape
+    pub shader: Option<plasma.render_shaders.ShaderId>
 }
 
 /// Constructs a solid rectangle `Quad`.
@@ -32,6 +33,7 @@ pub fn Quad.rect(width: f32, height: f32, rgba: u32) -> Quad needs {} {
         stroke_width: 0.0f32,
         layer: 0,
         shape: .Rect,
+        shader: .None,
     }
 }
 
@@ -45,6 +47,7 @@ pub fn Quad.rounded_rect(width: f32, height: f32, corner_radius: f32, rgba: u32)
         stroke_width: 0.0f32,
         layer: 0,
         shape: .Rect,
+        shader: .None,
     }
 }
 
@@ -59,6 +62,7 @@ pub fn Quad.circle(radius: f32, rgba: u32) -> Quad needs {} {
         stroke_width: 0.0f32,
         layer: 0,
         shape: .Circle,
+        shader: .None,
     }
 }
 
@@ -73,6 +77,7 @@ pub fn Quad.ring(radius: f32, stroke_width: f32, rgba: u32) -> Quad needs {} {
         stroke_width,
         layer: 0,
         shape: .Ring,
+        shader: .None,
     }
 }
 
@@ -86,6 +91,35 @@ pub fn Quad.with_layer(q: Quad, layer: i32) -> Quad needs {} {
         stroke_width: q.stroke_width,
         layer,
         shape: q.shape,
+        shader: q.shader,
+    }
+}
+
+/// Returns a copy of `q` bound to custom `shader`.
+pub fn Quad.with_shader(q: Quad, shader: plasma.render_shaders.ShaderId) -> Quad needs {} {
+    Quad {
+        width: q.width,
+        height: q.height,
+        rgba: q.rgba,
+        corner_radius: q.corner_radius,
+        stroke_width: q.stroke_width,
+        layer: q.layer,
+        shape: q.shape,
+        shader: .Some(shader),
+    }
+}
+
+/// Returns a copy of `q` with its custom shader slot cleared.
+pub fn Quad.without_shader(q: Quad) -> Quad needs {} {
+    Quad {
+        width: q.width,
+        height: q.height,
+        rgba: q.rgba,
+        corner_radius: q.corner_radius,
+        stroke_width: q.stroke_width,
+        layer: q.layer,
+        shape: q.shape,
+        shader: .None,
     }
 }
 
@@ -101,6 +135,7 @@ pub struct Sprite {
     pub tint_rgba: u32
     pub texture: plasma.rhi.texture.TextureId
     pub layer: i32
+    pub shader: Option<plasma.render_shaders.ShaderId>
 }
 
 /// Constructs a `Sprite` with explicit normalized UV rectangle and tint color using the procedural atlas.
@@ -123,6 +158,7 @@ pub fn Sprite.new(
         tint_rgba,
         texture: plasma.rhi.texture.TextureId.procedural(),
         layer: 0,
+        shader: .None,
     }
 }
 
@@ -143,6 +179,7 @@ pub fn Sprite.textured(
         tint_rgba,
         texture,
         layer: 0,
+        shader: .None,
     }
 }
 
@@ -167,6 +204,7 @@ pub fn Sprite.textured_region(
         tint_rgba,
         texture,
         layer: 0,
+        shader: .None,
     }
 }
 
@@ -203,6 +241,7 @@ pub fn Sprite.with_texture(s: Sprite, texture: plasma.rhi.texture.TextureId) -> 
         tint_rgba: s.tint_rgba,
         texture,
         layer: s.layer,
+        shader: s.shader,
     }
 }
 
@@ -218,6 +257,39 @@ pub fn Sprite.with_layer(s: Sprite, layer: i32) -> Sprite needs {} {
         tint_rgba: s.tint_rgba,
         texture: s.texture,
         layer,
+        shader: s.shader,
+    }
+}
+
+/// Returns a copy of `s` bound to custom `shader`.
+pub fn Sprite.with_shader(s: Sprite, shader: plasma.render_shaders.ShaderId) -> Sprite needs {} {
+    Sprite {
+        width: s.width,
+        height: s.height,
+        uv_x: s.uv_x,
+        uv_y: s.uv_y,
+        uv_w: s.uv_w,
+        uv_h: s.uv_h,
+        tint_rgba: s.tint_rgba,
+        texture: s.texture,
+        layer: s.layer,
+        shader: .Some(shader),
+    }
+}
+
+/// Returns a copy of `s` with its custom shader slot cleared.
+pub fn Sprite.without_shader(s: Sprite) -> Sprite needs {} {
+    Sprite {
+        width: s.width,
+        height: s.height,
+        uv_x: s.uv_x,
+        uv_y: s.uv_y,
+        uv_w: s.uv_w,
+        uv_h: s.uv_h,
+        tint_rgba: s.tint_rgba,
+        texture: s.texture,
+        layer: s.layer,
+        shader: .None,
     }
 }
 
@@ -305,6 +377,10 @@ priv struct TaggedInstance {
     layer: i32
     order: u32
     inst: plasma.rhi.drawlist.Instance2D
+    shader_bound: bool
+    shader_slot: u32
+    shader_generation: u32
+    shader_flags: u32
 }
 
 /// Retained pure 2D draw-list builder producing stably z-sorted `Instance2D` records and GPU-aligned headers.
@@ -318,6 +394,7 @@ pub struct DrawList2D {
     priv texture_uploads: Vec<plasma.rhi.drawlist.TextureUploadDesc>
     priv texture_pixels: Vec<plasma.rhi.texture.Texel>
     priv texture_pixel_starts: Vec<u64>
+    priv shader_bindings: Vec<plasma.rhi.drawlist.ShaderMaterialBinding>
 }
 
 priv fn default_header() -> plasma.rhi.drawlist.DrawListHeader needs {} {
@@ -379,6 +456,7 @@ pub fn DrawList2D.with_capacity(cap: u64) -> DrawList2D needs {} {
         texture_uploads: [],
         texture_pixels: [],
         texture_pixel_starts: [],
+        shader_bindings: [],
     }
 }
 
@@ -391,6 +469,7 @@ pub fn DrawList2D.begin_frame(mut list: DrawList2D, camera: Camera2D, time_sec: 
     list.texture_uploads.clear()
     list.texture_pixels.clear()
     list.texture_pixel_starts.clear()
+    list.shader_bindings.clear()
 
     let (cam_sin, cam_cos): (f32, f32) = std.f32.sin_cos(camera.rotation)
     let (clear_r, clear_g, clear_b, clear_a): (f32, f32, f32, f32) = plasma.rhi.unpack_rgba_f32(camera.clear_rgba)
@@ -422,7 +501,37 @@ pub fn DrawList2D.begin_frame(mut list: DrawList2D, camera: Camera2D, time_sec: 
 /// Enqueues `inst` at draw `layer`, preserving submission order for tie-breaking.
 pub fn DrawList2D.push_instance(mut list: DrawList2D, layer: i32, inst: plasma.rhi.drawlist.Instance2D) needs {} {
     let order: u32 = list.pending.len().to_u32()
-    list.pending.push(TaggedInstance { layer, order, inst })
+    list.pending.push(TaggedInstance {
+        layer,
+        order,
+        inst,
+        shader_bound: false,
+        shader_slot: 0u32,
+        shader_generation: 0u32,
+        shader_flags: 0u32,
+    })
+}
+
+/// Enqueues `inst` at draw `layer` with a custom shader material binding.
+pub fn DrawList2D.push_shader_instance(
+    mut list: DrawList2D,
+    layer: i32,
+    inst: plasma.rhi.drawlist.Instance2D,
+    shader: plasma.render_shaders.ShaderId,
+    flags: u32,
+) needs {} {
+    let order: u32 = list.pending.len().to_u32()
+    let flagged: plasma.rhi.drawlist.Instance2D = inst
+    flagged.flags = inst.flags | plasma.rhi.drawlist.INSTANCE_2D_FLAG_SHADER_MATERIAL
+    list.pending.push(TaggedInstance {
+        layer,
+        order,
+        inst: flagged,
+        shader_bound: true,
+        shader_slot: shader.to_slot_code(),
+        shader_generation: shader.generation,
+        shader_flags: flags,
+    })
 }
 
 /// Increments the culled-entity counter for the current frame.
@@ -502,9 +611,18 @@ pub fn DrawList2D.finish_frame(mut list: DrawList2D) needs {} {
     }
 
     list.instances.clear()
+    list.shader_bindings.clear()
     let pending_len: u64 = list.pending.len()
     for i in 0..pending_len {
         list.instances.push(list.pending[i].inst)
+        if list.pending[i].shader_bound {
+            list.shader_bindings.push(plasma.rhi.drawlist.ShaderMaterialBinding {
+                instance_index: i.to_u32(),
+                shader_slot: list.pending[i].shader_slot,
+                shader_generation: list.pending[i].shader_generation,
+                flags: list.pending[i].shader_flags,
+            })
+        }
     }
 
     let count: u32 = list.instances.len().to_u32()
@@ -512,37 +630,62 @@ pub fn DrawList2D.finish_frame(mut list: DrawList2D) needs {} {
     list.sections.clear()
 
     let upload_len: u64 = list.texture_uploads.len()
-    if upload_len == 0u64 {
+    let shader_len: u64 = list.shader_bindings.len()
+    let has_textures: bool = upload_len > 0u64
+    let has_shaders: bool = shader_len > 0u64
+    if !has_textures && !has_shaders {
         list.header.pad0 = 0u32
         list.header.pad1 = 0u32
         list.header.total_bytes = plasma.rhi.align_up_u32(instances_end, plasma.rhi.WEBGPU_ROW_ALIGN) ?? instances_end
     } else {
+        let section_count: u32 = if has_textures && has_shaders { 2u32 } else { 1u32 }
         let upload_count: u32 = upload_len.to_u32()
+        let shader_count: u32 = shader_len.to_u32()
         let section_table_offset: u32 = plasma.rhi.align_up_u32(instances_end, plasma.rhi.WEBGPU_ROW_ALIGN) ?? instances_end
-        let after_section_table: u32 = section_table_offset + plasma.rhi.drawlist.DRAW_LIST_SECTION_BYTES
+        let after_section_table: u32 = section_table_offset + section_count * plasma.rhi.drawlist.DRAW_LIST_SECTION_BYTES
         let desc_offset: u32 = plasma.rhi.align_up_u32(after_section_table, plasma.rhi.WEBGPU_ROW_ALIGN) ?? after_section_table
-        let cursor: u32 = desc_offset + upload_count * plasma.rhi.drawlist.TEXTURE_UPLOAD_DESC_BYTES
-
-        for i in 0..upload_len {
-            let desc: plasma.rhi.drawlist.TextureUploadDesc = list.texture_uploads[i]
-            if desc.data_bytes > 0u32 {
-                list.texture_uploads[i].data_offset_bytes = cursor
-                cursor += desc.data_bytes
-            } else {
-                list.texture_uploads[i].data_offset_bytes = 0u32
-            }
+        let cursor: u32 = if has_textures {
+            desc_offset + upload_count * plasma.rhi.drawlist.TEXTURE_UPLOAD_DESC_BYTES
+        } else {
+            desc_offset
         }
-
-        let section_bytes: u32 = cursor - desc_offset
-        list.sections.push(plasma.rhi.drawlist.DrawListSection {
-            kind: plasma.rhi.drawlist.DRAW_LIST_SECTION_TEXTURE_UPLOADS,
-            offset_bytes: desc_offset,
-            byte_length: section_bytes,
-            count: upload_count,
-        })
+        if has_textures {
+            for i in 0..upload_len {
+                let desc: plasma.rhi.drawlist.TextureUploadDesc = list.texture_uploads[i]
+                if desc.data_bytes > 0u32 {
+                    list.texture_uploads[i].data_offset_bytes = cursor
+                    cursor += desc.data_bytes
+                } else {
+                    list.texture_uploads[i].data_offset_bytes = 0u32
+                }
+            }
+            let section_bytes: u32 = cursor - desc_offset
+            list.sections.push(plasma.rhi.drawlist.DrawListSection {
+                kind: plasma.rhi.drawlist.DRAW_LIST_SECTION_TEXTURE_UPLOADS,
+                offset_bytes: desc_offset,
+                byte_length: section_bytes,
+                count: upload_count,
+            })
+        }
+        let mut_end: u32 = cursor
+        if has_shaders {
+            let shader_offset: u32 = if has_textures {
+                plasma.rhi.align_up_u32(cursor, plasma.rhi.WEBGPU_ROW_ALIGN) ?? cursor
+            } else {
+                desc_offset
+            }
+            let shader_bytes: u32 = shader_count * plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES
+            list.sections.push(plasma.rhi.drawlist.DrawListSection {
+                kind: plasma.rhi.drawlist.DRAW_LIST_SECTION_SHADER_MATERIALS_2D,
+                offset_bytes: shader_offset,
+                byte_length: shader_bytes,
+                count: shader_count,
+            })
+            mut_end = shader_offset + shader_bytes
+        }
         list.header.pad0 = section_table_offset
-        list.header.pad1 = 1u32
-        list.header.total_bytes = plasma.rhi.align_up_u32(cursor, plasma.rhi.WEBGPU_ROW_ALIGN) ?? cursor
+        list.header.pad1 = section_count
+        list.header.total_bytes = plasma.rhi.align_up_u32(mut_end, plasma.rhi.WEBGPU_ROW_ALIGN) ?? mut_end
     }
 
     list.header.magic = plasma.rhi.drawlist.DRAW_LIST_MAGIC
@@ -572,6 +715,11 @@ pub fn DrawList2D.uniforms(list: DrawList2D) -> plasma.rhi.drawlist.SceneUniform
 /// Borrows the sorted contiguous `Instance2D` slice for the finalized frame.
 pub fn DrawList2D.instances_view(list: DrawList2D) -> [plasma.rhi.drawlist.Instance2D] needs {} {
     list.instances.view_of()
+}
+
+/// Borrows the finalized custom-shader material bindings for the frame.
+pub fn DrawList2D.shader_bindings_view(list: DrawList2D) -> [plasma.rhi.drawlist.ShaderMaterialBinding] needs {} {
+    list.shader_bindings.view_of()
 }
 
 /// Borrows the finalized optional `DrawListSection` descriptors for the frame.
@@ -624,27 +772,29 @@ pub fn sys_collect_quads(
                     .Circle => plasma.rhi.drawlist.INSTANCE_KIND_CIRCLE,
                     .Ring => plasma.rhi.drawlist.INSTANCE_KIND_RING,
                 }
-                list.push_instance(
-                    q.layer,
-                    plasma.rhi.drawlist.Instance2D {
-                        pos_x: t.x,
-                        pos_y: t.y,
-                        half_w,
-                        half_h,
-                        cos_rot,
-                        sin_rot,
-                        corner_radius: q.corner_radius,
-                        stroke_width: q.stroke_width,
-                        uv_x: 0.0f32,
-                        uv_y: 0.0f32,
-                        uv_w: 1.0f32,
-                        uv_h: 1.0f32,
-                        rgba: q.rgba,
-                        kind,
-                        atlas_id: 0u32,
-                        flags: 0u32,
-                    },
-                )
+                let inst: plasma.rhi.drawlist.Instance2D = plasma.rhi.drawlist.Instance2D {
+                    pos_x: t.x,
+                    pos_y: t.y,
+                    half_w,
+                    half_h,
+                    cos_rot,
+                    sin_rot,
+                    corner_radius: q.corner_radius,
+                    stroke_width: q.stroke_width,
+                    uv_x: 0.0f32,
+                    uv_y: 0.0f32,
+                    uv_w: 1.0f32,
+                    uv_h: 1.0f32,
+                    rgba: q.rgba,
+                    kind,
+                    atlas_id: 0u32,
+                    flags: 0u32,
+                }
+                if q.shader is .Some(shader_id) {
+                    list.push_shader_instance(q.layer, inst, shader_id, 0u32)
+                } else {
+                    list.push_instance(q.layer, inst)
+                }
             }
         }
     }
@@ -666,27 +816,29 @@ pub fn sys_collect_sprites(
                 list.record_culled()
             } else {
                 let (sin_rot, cos_rot): (f32, f32) = std.f32.sin_cos(t.rotation)
-                list.push_instance(
-                    s.layer,
-                    plasma.rhi.drawlist.Instance2D {
-                        pos_x: t.x,
-                        pos_y: t.y,
-                        half_w,
-                        half_h,
-                        cos_rot,
-                        sin_rot,
-                        corner_radius: 0.0f32,
-                        stroke_width: 0.0f32,
-                        uv_x: s.uv_x,
-                        uv_y: s.uv_y,
-                        uv_w: s.uv_w,
-                        uv_h: s.uv_h,
-                        rgba: s.tint_rgba,
-                        kind: plasma.rhi.drawlist.INSTANCE_KIND_SPRITE,
-                        atlas_id: s.texture.to_atlas_id(),
-                        flags: 0u32,
-                    },
-                )
+                let inst: plasma.rhi.drawlist.Instance2D = plasma.rhi.drawlist.Instance2D {
+                    pos_x: t.x,
+                    pos_y: t.y,
+                    half_w,
+                    half_h,
+                    cos_rot,
+                    sin_rot,
+                    corner_radius: 0.0f32,
+                    stroke_width: 0.0f32,
+                    uv_x: s.uv_x,
+                    uv_y: s.uv_y,
+                    uv_w: s.uv_w,
+                    uv_h: s.uv_h,
+                    rgba: s.tint_rgba,
+                    kind: plasma.rhi.drawlist.INSTANCE_KIND_SPRITE,
+                    atlas_id: s.texture.to_atlas_id(),
+                    flags: 0u32,
+                }
+                if s.shader is .Some(shader_id) {
+                    list.push_shader_instance(s.layer, inst, shader_id, 0u32)
+                } else {
+                    list.push_instance(s.layer, inst)
+                }
             }
         }
     }
