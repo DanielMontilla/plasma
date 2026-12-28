@@ -62,9 +62,9 @@ pub fn init() -> (plasma.app.App, GameState) needs {} {
                 app.transforms_3d.insert(
                     ent,
                     plasma.math.Transform3D.from_trs(
-                        plasma.math.Vec3.new(0.0f32, -0.23f32, 0.0f32),
+                        plasma.math.Vec3.new(0.0f32, -0.165f32, 0.0f32),
                         plasma.math.Vec3.new(0.05f32, 0.35f32, 0.0f32),
-                        plasma.math.Vec3.new(1.25f32, 1.25f32, 1.25f32),
+                        plasma.math.Vec3.new(0.7f32, 0.7f32, 0.7f32),
                     ),
                 )
                 app.meshes_3d.insert(
@@ -208,13 +208,13 @@ pub fn init() -> (plasma.app.App, GameState) needs {} {
 pub fn update(mut app: plasma.app.App, mut state: GameState, dt: f32) needs {} {
     state.angle += dt * 0.9f32
     let (bob_sin, _bob_cos): (f32, f32) = std.f32.sin_cos(state.angle * 1.6f32)
-    let bob: f32 = bob_sin * 0.055f32
+    let bob: f32 = bob_sin * 0.01f32
     app.transforms_3d.insert(
         state.hero_entity,
         plasma.math.Transform3D.from_trs(
-            plasma.math.Vec3.new(0.0f32, -0.23f32 + bob, 0.0f32),
+            plasma.math.Vec3.new(0.0f32, -0.165f32 + bob, 0.0f32),
             plasma.math.Vec3.new(0.05f32, state.angle * 0.85f32, 0.0f32),
-            plasma.math.Vec3.new(1.25f32, 1.25f32, 1.25f32),
+            plasma.math.Vec3.new(0.7f32, 0.7f32, 0.7f32),
         ),
     )
     app.transforms_3d.insert(
