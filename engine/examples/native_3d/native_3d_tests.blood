@@ -1,0 +1,46 @@
+namespace examples.native_3d
+
+priv fn render_scene_software(
+    list: plasma.render_3d.DrawList3D,
+    registry: plasma.render_3d.MeshRegistry,
+) -> plasma.rhi.software.Framebuffer needs {} {
+    let fb: plasma.rhi.software.Framebuffer = plasma.rhi.software.Framebuffer.new(
+        list.header().viewport_width,
+        list.header().viewport_height,
+    )
+    plasma.rhi.software.rasterize_3d_with_meshes(
+        mut fb,
+        list.header(),
+        list.uniforms(),
+        list.instances_view(),
+        registry.descs_view(),
+        registry.vertices_view(),
+        registry.indices_view(),
+    )
+    fb
+}
+
+test "NativeScene3D systems build a deterministic 3D draw list with mesh sections" {
+    let scene: NativeScene3D = NativeScene3D.new(160u32, 90u32)
+    assert scene.transforms.len() > 0u32
+    assert scene.orbiters.len() == 7u32
+    assert scene.registry.len() == 1u64
+    sys_step_scene3d(mut scene, 1.0f32 / 60.0f32)
+    sys_build_scene3d_draw_list(mut scene, 0.25f32)
+    let header: plasma.rhi.drawlist.DrawList3DHeader = scene.draw_list.header()
+    assert header.magic == plasma.rhi.drawlist.DRAW_LIST_3D_MAGIC
+    assert header.viewport_width == 160u32 && header.viewport_height == 90u32
+    assert header.instance_count > 0u32
+    assert header.section_count == 3u32
+    assert scene.draw_list.instances_view().len() == header.instance_count.to_u64()
+
+    let first_fb: plasma.rhi.software.Framebuffer = render_scene_software(scene.draw_list, scene.registry)
+    let first_checksum: u64 = first_fb.checksum()
+    assert plasma.rhi.software.count_non_bg_pixels(first_fb, plasma.rhi.software.Rgba8.new(12u8, 16u8, 26u8, 255u8)) > 100u64
+
+    let scene2: NativeScene3D = NativeScene3D.new(160u32, 90u32)
+    sys_step_scene3d(mut scene2, 1.0f32 / 60.0f32)
+    sys_build_scene3d_draw_list(mut scene2, 0.25f32)
+    let second_fb: plasma.rhi.software.Framebuffer = render_scene_software(scene2.draw_list, scene2.registry)
+    assert second_fb.checksum() == first_checksum
+}

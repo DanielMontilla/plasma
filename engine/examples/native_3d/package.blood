@@ -1,0 +1,21 @@
+/// `examples.native_3d`: native 3D ECS scene presenting a DrawList3D through Vulkan on Linux or Metal on macOS.
+Package {
+    name: "examples.native_3d"
+    entry: "examples.native_3d.main"
+    caps: [.Env, .Stdio]
+    deps: [
+        Dep { name: "plasma.entity" }
+        Dep { name: "plasma.storage" }
+        Dep { name: "plasma.math" }
+        Dep { name: "plasma.input" }
+        Dep { name: "plasma.rhi" }
+        Dep { name: "plasma.rhi.drawlist" }
+        Dep { name: "plasma.render_3d" }
+        Dep { name: "plasma.target.native" }
+        Dep { name: "plasma.target.linux", allow_ffi: true }
+        Dep { name: "plasma.target.macos", allow_ffi: true }
+    ]
+    test_deps: [
+        Dep { name: "plasma.rhi.software" }
+    ]
+}
