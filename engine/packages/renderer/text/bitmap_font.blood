@@ -1,0 +1,217 @@
+namespace plasma.render_text
+
+// --- Embedded 8x8 ASCII Bitmap Font (Zero Assets, `needs {}`) ---
+
+/// Width in pixels of each embedded 8x8 bitmap glyph.
+pub const BITMAP_GLYPH_W: u32 = 8u32
+/// Height in pixels of each embedded 8x8 bitmap glyph.
+pub const BITMAP_GLYPH_H: u32 = 8u32
+/// Default line step in pixels for the embedded 8x8 bitmap font.
+pub const BITMAP_LINE_HEIGHT: f32 = 10.0f32
+
+/// Returns an 8x8 monochrome bitmap packed into a `u64` (top row in MSB byte, left column in MSB bit).
+/// Covers printable ASCII `32..=126`; other codepoints return a hollow fallback box.
+pub fn bitmap_glyph_bits(codepoint: u32) -> u64 needs {} {
+    match codepoint {
+        32u32 => 0x0000_0000_0000_0000u64, // ' '
+        33u32 => 0x1818_1818_1800_1800u64, // '!'
+        34u32 => 0x6666_2400_0000_0000u64, // '"'
+        35u32 => 0x6C6C_FE6C_FE6C_6C00u64, // '#'
+        36u32 => 0x183E_603C_067C_1800u64, // '$'
+        37u32 => 0x6264_0810_2646_0000u64, // '%'
+        38u32 => 0x386C_3876_DCCC_7600u64, // '&'
+        39u32 => 0x1818_3000_0000_0000u64, // '\''
+        40u32 => 0x0C18_3030_3018_0C00u64, // '('
+        41u32 => 0x3018_0C0C_0C18_3000u64, // ')'
+        42u32 => 0x0066_3CFF_3C66_0000u64, // '*'
+        43u32 => 0x0018_187E_1818_0000u64, // '+'
+        44u32 => 0x0000_0000_0018_1830u64, // ','
+        45u32 => 0x0000_007E_0000_0000u64, // '-'
+        46u32 => 0x0000_0000_0018_1800u64, // '.'
+        47u32 => 0x0204_0810_2040_8000u64, // '/'
+        48u32 => 0x3C66_6E76_6666_3C00u64, // '0'
+        49u32 => 0x1838_1818_1818_7E00u64, // '1'
+        50u32 => 0x3C66_061C_3060_7E00u64, // '2'
+        51u32 => 0x3C66_061C_0666_3C00u64, // '3'
+        52u32 => 0x0C1C_3C6C_7E0C_0C00u64, // '4'
+        53u32 => 0x7E60_7C06_0666_3C00u64, // '5'
+        54u32 => 0x3C60_7C66_6666_3C00u64, // '6'
+        55u32 => 0x7E06_0C18_3030_3000u64, // '7'
+        56u32 => 0x3C66_663C_6666_3C00u64, // '8'
+        57u32 => 0x3C66_663E_060C_3800u64, // '9'
+        58u32 => 0x0018_1800_0018_1800u64, // ':'
+        59u32 => 0x0018_1800_0018_1830u64, // ';'
+        60u32 => 0x0C18_3060_3018_0C00u64, // '<'
+        61u32 => 0x0000_7E00_7E00_0000u64, // '='
+        62u32 => 0x3018_0C06_0C18_3000u64, // '>'
+        63u32 => 0x3C66_061C_1800_1800u64, // '?'
+        64u32 => 0x3C66_6E6A_6E60_3C00u64, // '@'
+        65u32 => 0x183C_6666_7E66_6600u64, // 'A'
+        66u32 => 0x7C66_667C_6666_7C00u64, // 'B'
+        67u32 => 0x3C66_6060_6066_3C00u64, // 'C'
+        68u32 => 0x786C_6666_666C_7800u64, // 'D'
+        69u32 => 0x7E60_6078_6060_7E00u64, // 'E'
+        70u32 => 0x7E60_6078_6060_6000u64, // 'F'
+        71u32 => 0x3C66_606E_6666_3E00u64, // 'G'
+        72u32 => 0x6666_667E_6666_6600u64, // 'H'
+        73u32 => 0x3C18_1818_1818_3C00u64, // 'I'
+        74u32 => 0x1E0C_0C0C_0CCC_7800u64, // 'J'
+        75u32 => 0x666C_7870_786C_6600u64, // 'K'
+        76u32 => 0x6060_6060_6060_7E00u64, // 'L'
+        77u32 => 0xC6EE_FEFE_D6C6_C600u64, // 'M'
+        78u32 => 0x6676_7E7E_6E66_6600u64, // 'N'
+        79u32 => 0x3C66_6666_6666_3C00u64, // 'O'
+        80u32 => 0x7C66_667C_6060_6000u64, // 'P'
+        81u32 => 0x3C66_6666_6A6C_3600u64, // 'Q'
+        82u32 => 0x7C66_667C_6C66_6600u64, // 'R'
+        83u32 => 0x3C66_603C_0666_3C00u64, // 'S'
+        84u32 => 0x7E18_1818_1818_1800u64, // 'T'
+        85u32 => 0x6666_6666_6666_3C00u64, // 'U'
+        86u32 => 0x6666_6666_663C_1800u64, // 'V'
+        87u32 => 0xC6C6_C6D6_FEFE_C600u64, // 'W'
+        88u32 => 0x6666_3C18_3C66_6600u64, // 'X'
+        89u32 => 0x6666_663C_1818_1800u64, // 'Y'
+        90u32 => 0x7E06_0C18_3060_7E00u64, // 'Z'
+        91u32 => 0x3C30_3030_3030_3C00u64, // '['
+        92u32 => 0x8040_2010_0804_0200u64, // '\\'
+        93u32 => 0x3C0C_0C0C_0C0C_3C00u64, // ']'
+        94u32 => 0x183C_6600_0000_0000u64, // '^'
+        95u32 => 0x0000_0000_0000_7E00u64, // '_'
+        96u32 => 0x3018_0C00_0000_0000u64, // '`'
+        97u32 => 0x0000_3C06_3E66_3E00u64, // 'a'
+        98u32 => 0x6060_7C66_6666_7C00u64, // 'b'
+        99u32 => 0x0000_3C66_6066_3C00u64, // 'c'
+        100u32 => 0x0606_3E66_6666_3E00u64, // 'd'
+        101u32 => 0x0000_3C66_7E60_3C00u64, // 'e'
+        102u32 => 0x1C30_7C30_3030_3000u64, // 'f'
+        103u32 => 0x0000_3E66_663E_063Cu64, // 'g'
+        104u32 => 0x6060_7C66_6666_6600u64, // 'h'
+        105u32 => 0x1800_3818_1818_3C00u64, // 'i'
+        106u32 => 0x0C00_1C0C_0C0C_6C38u64, // 'j'
+        107u32 => 0x6060_666C_786C_6600u64, // 'k'
+        108u32 => 0x3818_1818_1818_3C00u64, // 'l'
+        109u32 => 0x0000_CCFE_FED6_C600u64, // 'm'
+        110u32 => 0x0000_7C66_6666_6600u64, // 'n'
+        111u32 => 0x0000_3C66_6666_3C00u64, // 'o'
+        112u32 => 0x0000_7C66_667C_6060u64, // 'p'
+        113u32 => 0x0000_3E66_663E_0606u64, // 'q'
+        114u32 => 0x0000_7C66_6060_6000u64, // 'r'
+        115u32 => 0x0000_3E60_3C06_7C00u64, // 's'
+        116u32 => 0x3030_7C30_3036_1C00u64, // 't'
+        117u32 => 0x0000_6666_6666_3E00u64, // 'u'
+        118u32 => 0x0000_6666_663C_1800u64, // 'v'
+        119u32 => 0x0000_C6C6_D6FE_6C00u64, // 'w'
+        120u32 => 0x0000_663C_183C_6600u64, // 'x'
+        121u32 => 0x0000_6666_663E_063Cu64, // 'y'
+        122u32 => 0x0000_7E0C_1830_7E00u64, // 'z'
+        123u32 => 0x1C30_3060_3030_1C00u64, // '{'
+        124u32 => 0x1818_1800_1818_1800u64, // '|'
+        125u32 => 0x380C_0C06_0C0C_3800u64, // '}'
+        126u32 => 0x0036_6C00_0000_0000u64, // '~'
+        _ => 0x7E42_4242_4242_7E00u64,      // fallback box
+    }
+}
+
+/// Measures single- or multi-line text rendered with the embedded 8x8 bitmap font at `scale`.
+pub fn measure_bitmap_text(text: str, scale: f32) -> plasma.math.Vec2 needs {} {
+    let s: f32 = if scale > 0.0f32 { scale } else { 1.0f32 }
+    let max_cols: u32 = 0u32
+    let cur_cols: u32 = 0u32
+    let lines: u32 = 1u32
+    for cp in text.chars() {
+        if cp == 10u32 {
+            if cur_cols > max_cols {
+                max_cols = cur_cols
+            }
+            cur_cols = 0u32
+            lines += 1u32
+        } else if cp != 13u32 {
+            cur_cols += 1u32
+        }
+    }
+    if cur_cols > max_cols {
+        max_cols = cur_cols
+    }
+    plasma.math.Vec2 {
+        x: (max_cols * BITMAP_GLYPH_W).to_f32() * s,
+        y: lines.to_f32() * BITMAP_LINE_HEIGHT * s,
+    }
+}
+
+/// Builds a self-contained `FontAtlas` for the embedded 8x8 ASCII bitmap font (`32..=126` + fallback glyph 0).
+pub fn build_bitmap_font_atlas(atlas_id: u32) -> FontAtlas needs {} {
+    // 16 columns x 6 rows = 96 cells (slot 0 = fallback box, slots 1..95 = ASCII 32..126).
+    // Each cell is 10x10 with 1px transparent padding to prevent UV edge bleeding.
+    let cols: u32 = 16u32
+    let rows: u32 = 6u32
+    let cell_w: u32 = 10u32
+    let cell_h: u32 = 10u32
+    let atlas_w: u32 = cols * cell_w
+    let atlas_h: u32 = rows * cell_h
+    let total_px: u64 = atlas_w.to_u64() * atlas_h.to_u64()
+    let pixels: Vec<u32> = Vec.filled(total_px, 0u32)
+    let white: u32 = plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8)
+
+    let glyphs: Map<u16, GlyphMetrics> = Map.new()
+    let cmap: Map<u32, u16> = Map.new()
+    let inv_w: f32 = 1.0f32 / atlas_w.to_f32()
+    let inv_h: f32 = 1.0f32 / atlas_h.to_f32()
+
+    for slot in 0u32..96u32 {
+        let cp: u32 = if slot == 0u32 { 0u32 } else { 31u32 + slot }
+        let bits: u64 = bitmap_glyph_bits(cp)
+        let col: u32 = slot % cols
+        let row: u32 = slot / cols
+        let ox: u32 = col * cell_w + 1u32
+        let oy: u32 = row * cell_h + 1u32
+
+        for gy in 0u32..BITMAP_GLYPH_H {
+            let row_byte: u64 = (bits >> ((7u32 - gy) * 8u32).to_u64()) & 0xFFu64
+            let dst_row: u64 = (oy + gy).to_u64() * atlas_w.to_u64()
+            for gx in 0u32..BITMAP_GLYPH_W {
+                let mask: u64 = 1u64 << (7u32 - gx).to_u64()
+                if (row_byte & mask) != 0u64 {
+                    pixels[dst_row + (ox + gx).to_u64()] = white
+                }
+            }
+        }
+
+        let gid: u16 = slot.to_u16()
+        let metrics: GlyphMetrics = GlyphMetrics {
+            glyph_id: gid,
+            uv_x: ox.to_f32() * inv_w,
+            uv_y: oy.to_f32() * inv_h,
+            uv_w: BITMAP_GLYPH_W.to_f32() * inv_w,
+            uv_h: BITMAP_GLYPH_H.to_f32() * inv_h,
+            width: BITMAP_GLYPH_W.to_f32(),
+            height: BITMAP_GLYPH_H.to_f32(),
+            bearing_x: 0.0f32,
+            bearing_y: 7.0f32,
+            advance_x: BITMAP_GLYPH_W.to_f32(),
+        }
+        glyphs.insert(gid, metrics)
+        if slot > 0u32 {
+            cmap.insert(cp, gid)
+        }
+    }
+
+    FontAtlas {
+        atlas_id,
+        is_bitmap: true,
+        size_px: 8.0f32,
+        units_per_em: 8u16,
+        ascent: 7.0f32,
+        descent: -1.0f32,
+        line_gap: 2.0f32,
+        line_height: BITMAP_LINE_HEIGHT,
+        image: GlyphAtlasImage {
+            width: atlas_w,
+            height: atlas_h,
+            rgba_pixels: pixels,
+        },
+        cmap,
+        glyphs,
+        kern_pairs: Map.new(),
+        ligatures: [],
+    }
+}

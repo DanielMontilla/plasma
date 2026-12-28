@@ -1,0 +1,476 @@
+namespace plasma.render_text
+
+// --- Text Layout: Alignment, Wrapping, GPOS Kerning, GSUB Ligatures, Basic Bidi (`needs {}`) ---
+
+/// Horizontal alignment applied to each laid-out line.
+@derive(Copy, Eq, Hash, Show)
+pub enum TextAlign {
+    Left
+    Center
+    Right
+}
+
+/// Paragraph base direction for bidirectional reordering.
+@derive(Copy, Eq, Hash, Show)
+pub enum TextDirection {
+    Auto
+    Ltr
+    Rtl
+}
+
+/// Configuration for `layout_text` and `measure_text`.
+@derive(Copy, Eq, Show)
+pub struct TextLayoutOptions {
+    pub max_width: f32
+    pub line_height_scale: f32
+    pub letter_spacing: f32
+    pub align: TextAlign
+    pub direction: TextDirection
+    pub enable_kerning: bool
+    pub enable_ligatures: bool
+}
+
+/// Returns default left-aligned, auto-direction layout options with kerning and ligatures enabled.
+pub fn TextLayoutOptions.defaults(max_width: f32) -> TextLayoutOptions needs {} {
+    TextLayoutOptions {
+        max_width,
+        line_height_scale: 1.0f32,
+        letter_spacing: 0.0f32,
+        align: .Left,
+        direction: .Auto,
+        enable_kerning: true,
+        enable_ligatures: true,
+    }
+}
+
+/// Single positioned glyph quad in layout-local Y-down pixel coordinates.
+@derive(Copy, Eq, Show)
+pub struct PositionedGlyph {
+    pub glyph_id: u16
+    pub line_index: u32
+    pub x: f32
+    pub y: f32
+    pub width: f32
+    pub height: f32
+    pub uv_x: f32
+    pub uv_y: f32
+    pub uv_w: f32
+    pub uv_h: f32
+}
+
+/// Output of `layout_text`: positioned glyph quads and overall bounding dimensions.
+pub struct TextLayout {
+    pub glyphs: Vec<PositionedGlyph>
+    pub width: f32
+    pub height: f32
+    pub line_count: u32
+    pub line_widths: Vec<f32>
+}
+
+// --- Basic Bidirectional (Bidi) Reordering ---
+
+/// Returns `true` for strong right-to-left Unicode codepoints (Hebrew, Arabic, Syriac, Thaana, Presentation Forms).
+pub fn bidi_is_rtl(cp: u32) -> bool needs {} {
+    (cp >= 0x0590u32 && cp <= 0x05FFu32)
+        || (cp >= 0x0600u32 && cp <= 0x06FFu32)
+        || (cp >= 0x0700u32 && cp <= 0x07BFu32)
+        || (cp >= 0x08A0u32 && cp <= 0x08FFu32)
+        || (cp >= 0xFB1Du32 && cp <= 0xFDFFu32)
+        || (cp >= 0xFE70u32 && cp <= 0xFEFFu32)
+}
+
+priv fn bidi_is_strong_ltr(cp: u32) -> bool needs {} {
+    (cp >= 0x0041u32 && cp <= 0x005Au32)
+        || (cp >= 0x0061u32 && cp <= 0x007Au32)
+        || (cp >= 0x00C0u32 && cp <= 0x02AFu32)
+        || (cp >= 0x0370u32 && cp <= 0x052Fu32)
+}
+
+/// Mirrors paired ASCII brackets for characters rendered inside an RTL run.
+pub fn bidi_mirror_bracket(cp: u32) -> u32 needs {} {
+    match cp {
+        40u32 => 41u32,   // '(' -> ')'
+        41u32 => 40u32,   // ')' -> '('
+        91u32 => 93u32,   // '[' -> ']'
+        93u32 => 91u32,   // ']' -> '['
+        123u32 => 125u32, // '{' -> '}'
+        125u32 => 123u32, // '}' -> '{'
+        60u32 => 62u32,   // '<' -> '>'
+        62u32 => 60u32,   // '>' -> '<'
+        _ => cp,
+    }
+}
+
+@derive(Copy)
+priv struct BidiRun {
+    start: u64
+    end: u64
+    is_rtl: bool
+}
+
+/// Reorders a single logical line of Unicode codepoints into visual left-to-right display order.
+pub fn reorder_bidi_line(cps: [u32], dir: TextDirection) -> Vec<u32> needs {} {
+    let n: u64 = cps.len()
+    if n == 0u64 {
+        return []
+    }
+
+    let base_rtl: bool = match dir {
+        .Rtl => true,
+        .Ltr => false,
+        .Auto => {
+            let detected: bool = false
+            for i in 0u64..n {
+                if bidi_is_rtl(cps[i]) {
+                    detected = true
+                    break
+                } else if bidi_is_strong_ltr(cps[i]) {
+                    detected = false
+                    break
+                }
+            }
+            detected
+        }
+    }
+
+    // Resolve each codepoint's directional level (true = RTL, false = LTR).
+    let levels: Vec<bool> = Vec.with_capacity(n)
+    for i in 0u64..n {
+        if bidi_is_rtl(cps[i]) {
+            levels.push(true)
+        } else if bidi_is_strong_ltr(cps[i]) {
+            levels.push(false)
+        } else if cps[i] >= 0x0030u32 && cps[i] <= 0x0039u32 {
+            // European digits stay LTR even inside RTL paragraphs.
+            levels.push(false)
+        } else {
+            levels.push(base_rtl)
+        }
+    }
+
+    // Group contiguous characters with the same resolved direction into runs.
+    let runs: Vec<BidiRun> = []
+    let run_start: u64 = 0u64
+    for i in 1u64..n {
+        if levels[i] != levels[run_start] {
+            runs.push(BidiRun { start: run_start, end: i, is_rtl: levels[run_start] })
+            run_start = i
+        }
+    }
+    runs.push(BidiRun { start: run_start, end: n, is_rtl: levels[run_start] })
+
+    let out: Vec<u32> = Vec.with_capacity(n)
+    let run_count: u64 = runs.len()
+    for r in 0u64..run_count {
+        let idx: u64 = if base_rtl { run_count - 1u64 - r } else { r }
+        let run: BidiRun = runs[idx]
+        let len: u64 = run.end - run.start
+        if run.is_rtl {
+            for k in 0u64..len {
+                let cp: u32 = cps[run.end - 1u64 - k]
+                out.push(bidi_mirror_bracket(cp))
+            }
+        } else {
+            for k in 0u64..len {
+                out.push(cps[run.start + k])
+            }
+        }
+    }
+    out
+}
+
+// --- GSUB Ligature Substitution ---
+
+/// Applies greedy longest-match OpenType GSUB ligature rules to a sequence of glyph IDs.
+pub fn apply_ligature_rules(glyph_ids: [u16], rules: [LigatureRule]) -> Vec<u16> needs {} {
+    if rules.is_empty() || glyph_ids.len() < 2u64 {
+        let copy: Vec<u16> = Vec.with_capacity(glyph_ids.len())
+        for i in 0u64..glyph_ids.len() {
+            copy.push(glyph_ids[i])
+        }
+        return copy
+    }
+
+    let out: Vec<u16> = Vec.with_capacity(glyph_ids.len())
+    let i: u64 = 0u64
+    let n: u64 = glyph_ids.len()
+    while i < n {
+        let best_len: u64 = 0u64
+        let best_lig: u16 = 0u16
+        for r in 0u64..rules.len() {
+            let comp_len: u64 = rules[r].components.len()
+            if comp_len > best_len && i + comp_len <= n {
+                let matched: bool = for k in 0u64..comp_len {
+                    if glyph_ids[i + k] != rules[r].components[k] {
+                        break false
+                    }
+                } else {
+                    true
+                }
+                if matched {
+                    best_len = comp_len
+                    best_lig = rules[r].ligature_glyph
+                }
+            }
+        }
+        if best_len > 0u64 {
+            out.push(best_lig)
+            i += best_len
+        } else {
+            out.push(glyph_ids[i])
+            i += 1u64
+        }
+    }
+    out
+}
+
+// --- Line Shaping, Wrapping & Alignment ---
+
+priv fn shape_line_glyphs(
+    atlas: FontAtlas,
+    cps: [u32],
+    options: TextLayoutOptions,
+) -> Vec<u16> needs {} {
+    let visual_cps: Vec<u32> = reorder_bidi_line(cps, options.direction)
+    let gids: Vec<u16> = Vec.with_capacity(visual_cps.len())
+    for i in 0u64..visual_cps.len() {
+        gids.push(atlas.glyph_id(visual_cps[i]))
+    }
+    if options.enable_ligatures && !atlas.ligatures.is_empty() {
+        apply_ligature_rules(gids.view_of(), atlas.ligatures.view_of())
+    } else {
+        gids
+    }
+}
+
+priv fn measure_glyph_run(
+    atlas: FontAtlas,
+    gids: [u16],
+    options: TextLayoutOptions,
+) -> f32 needs {} {
+    let x: f32 = 0.0f32
+    let n: u64 = gids.len()
+    for i in 0u64..n {
+        if i > 0u64 && options.enable_kerning {
+            x += atlas.kerning(gids[i - 1u64], gids[i])
+        }
+        if atlas.glyph_metrics(gids[i]) is .Some(m) {
+            x += m.advance_x
+        }
+        if i + 1u64 < n {
+            x += options.letter_spacing
+        }
+    }
+    x
+}
+
+priv fn measure_cp_slice(
+    atlas: FontAtlas,
+    cps: [u32],
+    options: TextLayoutOptions,
+) -> f32 needs {} {
+    let gids: Vec<u16> = shape_line_glyphs(atlas, cps, options)
+    measure_glyph_run(atlas, gids.view_of(), options)
+}
+
+priv fn wrap_paragraph_lines(
+    atlas: FontAtlas,
+    para: [u32],
+    options: TextLayoutOptions,
+    mut lines: Vec<Vec<u32>>,
+) needs {} {
+    if para.is_empty() {
+        lines.push([])
+        return
+    }
+    if options.max_width <= 0.0f32 {
+        let line: Vec<u32> = Vec.with_capacity(para.len())
+        for i in 0u64..para.len() {
+            line.push(para[i])
+        }
+        lines.push(line)
+        return
+    }
+
+    // Split paragraph into word tokens (spaces attach as separators).
+    let words: Vec<Vec<u32>> = []
+    let cur_word: Vec<u32> = []
+    for i in 0u64..para.len() {
+        let cp: u32 = para[i]
+        if cp == 32u32 || cp == 9u32 {
+            if !cur_word.is_empty() {
+                words.push(cur_word)
+                cur_word = []
+            }
+        } else {
+            cur_word.push(cp)
+        }
+    }
+    if !cur_word.is_empty() {
+        words.push(cur_word)
+    }
+    if words.is_empty() {
+        lines.push([])
+        return
+    }
+
+    let cur_line: Vec<u32> = []
+    for wi in 0u64..words.len() {
+        let word_len: u64 = words[wi].len()
+        let candidate: Vec<u32> = Vec.with_capacity(cur_line.len() + word_len + 1u64)
+        for i in 0u64..cur_line.len() {
+            candidate.push(cur_line[i])
+        }
+        if !cur_line.is_empty() {
+            candidate.push(32u32)
+        }
+        for i in 0u64..word_len {
+            candidate.push(words[wi][i])
+        }
+
+        let cand_w: f32 = measure_cp_slice(atlas, candidate.view_of(), options)
+        if cand_w <= options.max_width {
+            cur_line = candidate
+        } else if !cur_line.is_empty() {
+            lines.push(cur_line)
+            cur_line = []
+            // Re-check single word against max_width; character-wrap if wider than max_width.
+            let word_w: f32 = measure_cp_slice(atlas, words[wi].view_of(), options)
+            if word_w <= options.max_width {
+                for i in 0u64..word_len {
+                    cur_line.push(words[wi][i])
+                }
+            } else {
+                for i in 0u64..word_len {
+                    let next_try: Vec<u32> = Vec.with_capacity(cur_line.len() + 1u64)
+                    for k in 0u64..cur_line.len() {
+                        next_try.push(cur_line[k])
+                    }
+                    next_try.push(words[wi][i])
+                    if !cur_line.is_empty() && measure_cp_slice(atlas, next_try.view_of(), options) > options.max_width {
+                        lines.push(cur_line)
+                        cur_line = [words[wi][i]]
+                    } else {
+                        cur_line = next_try
+                    }
+                }
+            }
+        } else {
+            // Single word on an empty line exceeds max_width: break by character.
+            for i in 0u64..word_len {
+                let next_try: Vec<u32> = Vec.with_capacity(cur_line.len() + 1u64)
+                for k in 0u64..cur_line.len() {
+                    next_try.push(cur_line[k])
+                }
+                next_try.push(words[wi][i])
+                if !cur_line.is_empty() && measure_cp_slice(atlas, next_try.view_of(), options) > options.max_width {
+                    lines.push(cur_line)
+                    cur_line = [words[wi][i]]
+                } else {
+                    cur_line = next_try
+                }
+            }
+        }
+    }
+    if !cur_line.is_empty() {
+        lines.push(cur_line)
+    }
+}
+
+/// Lays out `text` using `atlas` and `options` into positioned glyph quads with wrapping,
+/// alignment, GSUB ligatures, GPOS/`kern` kerning, and basic bidi reordering.
+pub fn layout_text(
+    atlas: FontAtlas,
+    text: str,
+    options: TextLayoutOptions,
+) -> TextLayout needs {} {
+    let lines: Vec<Vec<u32>> = []
+    let para: Vec<u32> = []
+    for cp in text.chars() {
+        if cp == 10u32 {
+            wrap_paragraph_lines(atlas, para.view_of(), options, mut lines)
+            para.clear()
+        } else if cp != 13u32 {
+            let code: u32 = cp
+            para.push(code)
+        }
+    }
+    wrap_paragraph_lines(atlas, para.view_of(), options, mut lines)
+
+    let shaped_lines: Vec<Vec<u16>> = Vec.with_capacity(lines.len())
+    let line_widths: Vec<f32> = Vec.with_capacity(lines.len())
+    let max_line_w: f32 = 0.0f32
+
+    for li in 0u64..lines.len() {
+        let gids: Vec<u16> = shape_line_glyphs(atlas, lines[li].view_of(), options)
+        let lw: f32 = measure_glyph_run(atlas, gids.view_of(), options)
+        if lw > max_line_w {
+            max_line_w = lw
+        }
+        shaped_lines.push(gids)
+        line_widths.push(lw)
+    }
+
+    let box_w: f32 = if options.max_width > 0.0f32 { options.max_width } else { max_line_w }
+    let lh_scale: f32 = if options.line_height_scale > 0.0f32 { options.line_height_scale } else { 1.0f32 }
+    let line_step: f32 = atlas.line_height * lh_scale
+    let glyphs: Vec<PositionedGlyph> = []
+
+    for li in 0u64..shaped_lines.len() {
+        let lw: f32 = line_widths[li]
+        let start_x: f32 = match options.align {
+            .Left => 0.0f32,
+            .Center => (box_w - lw) * 0.5f32,
+            .Right => box_w - lw,
+        }
+        let baseline_y: f32 = std.f32.round(li.to_f32() * line_step + atlas.ascent)
+        let pen_x: f32 = start_x
+        let n: u64 = shaped_lines[li].len()
+
+        for gi in 0u64..n {
+            let gid: u16 = shaped_lines[li][gi]
+            if gi > 0u64 && options.enable_kerning {
+                pen_x += atlas.kerning(shaped_lines[li][gi - 1u64], gid)
+            }
+            if atlas.glyph_metrics(gid) is .Some(m) {
+                if m.width > 0.0f32 && m.height > 0.0f32 {
+                    glyphs.push(PositionedGlyph {
+                        glyph_id: gid,
+                        line_index: li.to_u32(),
+                        x: std.f32.round(pen_x + m.bearing_x),
+                        y: std.f32.round(baseline_y - m.bearing_y),
+                        width: m.width,
+                        height: m.height,
+                        uv_x: m.uv_x,
+                        uv_y: m.uv_y,
+                        uv_w: m.uv_w,
+                        uv_h: m.uv_h,
+                    })
+                }
+                pen_x += m.advance_x
+            }
+            if gi + 1u64 < n {
+                pen_x += options.letter_spacing
+            }
+        }
+    }
+
+    let line_count: u32 = lines.len().to_u32()
+    TextLayout {
+        glyphs,
+        width: max_line_w,
+        height: line_count.to_f32() * line_step,
+        line_count,
+        line_widths,
+    }
+}
+
+/// Measures the bounding `(width, height)` in pixels of `text` laid out with `atlas` and `options`.
+pub fn measure_text(
+    atlas: FontAtlas,
+    text: str,
+    options: TextLayoutOptions,
+) -> plasma.math.Vec2 needs {} {
+    let layout: TextLayout = layout_text(atlas, text, options)
+    plasma.math.Vec2 { x: layout.width, y: layout.height }
+}

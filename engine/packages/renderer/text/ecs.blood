@@ -1,0 +1,206 @@
+namespace plasma.render_text
+
+// --- Pure `Text2D` ECS Component & Glyph Sprite Draw-List System (`needs {}`) ---
+
+/// Pure 2D text ECS component rendered at an entity's `plasma.math.Transform2D`.
+/// Emits one `INSTANCE_KIND_SPRITE` `Instance2D` per visible glyph into `DrawList2D`.
+@derive(Eq, Show)
+pub struct Text2D {
+    pub text: str
+    pub font: FontId
+    pub color_rgba: u32
+    pub scale: f32
+    pub max_width: f32
+    pub line_height_scale: f32
+    pub letter_spacing: f32
+    pub align: TextAlign
+    pub direction: TextDirection
+    pub enable_kerning: bool
+    pub enable_ligatures: bool
+    pub layer: i32
+}
+
+/// Constructs a left-aligned `Text2D` component with default layout settings.
+pub fn Text2D.new(move text: str, font: FontId, color_rgba: u32) -> Text2D needs {} {
+    Text2D {
+        text,
+        font,
+        color_rgba,
+        scale: 1.0f32,
+        max_width: 0.0f32,
+        line_height_scale: 1.0f32,
+        letter_spacing: 0.0f32,
+        align: .Left,
+        direction: .Auto,
+        enable_kerning: true,
+        enable_ligatures: true,
+        layer: 0,
+    }
+}
+
+/// Returns a copy of `t` with uniform text `scale` set.
+pub fn Text2D.with_scale(move t: Text2D, scale: f32) -> Text2D needs {} {
+    Text2D {
+        text: t.text,
+        font: t.font,
+        color_rgba: t.color_rgba,
+        scale,
+        max_width: t.max_width,
+        line_height_scale: t.line_height_scale,
+        letter_spacing: t.letter_spacing,
+        align: t.align,
+        direction: t.direction,
+        enable_kerning: t.enable_kerning,
+        enable_ligatures: t.enable_ligatures,
+        layer: t.layer,
+    }
+}
+
+/// Returns a copy of `t` with word-wrap `max_width` (in unscaled font pixels) set.
+pub fn Text2D.with_max_width(move t: Text2D, max_width: f32) -> Text2D needs {} {
+    Text2D {
+        text: t.text,
+        font: t.font,
+        color_rgba: t.color_rgba,
+        scale: t.scale,
+        max_width,
+        line_height_scale: t.line_height_scale,
+        letter_spacing: t.letter_spacing,
+        align: t.align,
+        direction: t.direction,
+        enable_kerning: t.enable_kerning,
+        enable_ligatures: t.enable_ligatures,
+        layer: t.layer,
+    }
+}
+
+/// Returns a copy of `t` with horizontal `align` set.
+pub fn Text2D.with_align(move t: Text2D, align: TextAlign) -> Text2D needs {} {
+    Text2D {
+        text: t.text,
+        font: t.font,
+        color_rgba: t.color_rgba,
+        scale: t.scale,
+        max_width: t.max_width,
+        line_height_scale: t.line_height_scale,
+        letter_spacing: t.letter_spacing,
+        align,
+        direction: t.direction,
+        enable_kerning: t.enable_kerning,
+        enable_ligatures: t.enable_ligatures,
+        layer: t.layer,
+    }
+}
+
+/// Returns a copy of `t` with paragraph `direction` set.
+pub fn Text2D.with_direction(move t: Text2D, direction: TextDirection) -> Text2D needs {} {
+    Text2D {
+        text: t.text,
+        font: t.font,
+        color_rgba: t.color_rgba,
+        scale: t.scale,
+        max_width: t.max_width,
+        line_height_scale: t.line_height_scale,
+        letter_spacing: t.letter_spacing,
+        align: t.align,
+        direction,
+        enable_kerning: t.enable_kerning,
+        enable_ligatures: t.enable_ligatures,
+        layer: t.layer,
+    }
+}
+
+/// Returns a copy of `t` with draw `layer` set.
+pub fn Text2D.with_layer(move t: Text2D, layer: i32) -> Text2D needs {} {
+    Text2D {
+        text: t.text,
+        font: t.font,
+        color_rgba: t.color_rgba,
+        scale: t.scale,
+        max_width: t.max_width,
+        line_height_scale: t.line_height_scale,
+        letter_spacing: t.letter_spacing,
+        align: t.align,
+        direction: t.direction,
+        enable_kerning: t.enable_kerning,
+        enable_ligatures: t.enable_ligatures,
+        layer,
+    }
+}
+
+/// Pure ECS system (`needs {}`): lays out `(Transform2D, Text2D)` entities and pushes
+/// visible glyph `Instance2D` sprites into `list`.
+pub fn sys_collect_text(
+    transforms: plasma.storage.SparseSet<plasma.math.Transform2D>,
+    texts: plasma.storage.SparseSet<Text2D>,
+    fonts: FontRegistry,
+    camera: plasma.render_2d.Camera2D,
+    mut list: plasma.render_2d.DrawList2D,
+) needs {} {
+    plasma.storage.query_2(transforms, texts) { _entity, tr, txt =>
+        if txt.text.is_empty() {
+            return
+        }
+        let .Some(atlas) = fonts.get_view(txt.font) else { return }
+        let s: f32 = if txt.scale > 0.0f32 { txt.scale } else { 1.0f32 }
+        let sx: f32 = tr.scale_x * s
+        let sy: f32 = tr.scale_y * s
+        if sx == 0.0f32 || sy == 0.0f32 {
+            return
+        }
+
+        let opts: TextLayoutOptions = TextLayoutOptions {
+            max_width: txt.max_width,
+            line_height_scale: txt.line_height_scale,
+            letter_spacing: txt.letter_spacing,
+            align: txt.align,
+            direction: txt.direction,
+            enable_kerning: txt.enable_kerning,
+            enable_ligatures: txt.enable_ligatures,
+        }
+        let layout: TextLayout = layout_text(atlas, txt.text, opts)
+        let (sin_rot, cos_rot): (f32, f32) = std.f32.sin_cos(tr.rotation)
+        let abs_sx: f32 = std.f32.abs(sx)
+        let abs_sy: f32 = std.f32.abs(sy)
+
+        for i in 0u64..layout.glyphs.len() {
+            let g: PositionedGlyph = layout.glyphs[i]
+            let half_w: f32 = g.width * abs_sx * 0.5f32
+            let half_h: f32 = g.height * abs_sy * 0.5f32
+            if half_w <= 0.0f32 || half_h <= 0.0f32 {
+                continue
+            }
+            let local_cx: f32 = (g.x + g.width * 0.5f32) * sx
+            let local_cy: f32 = (g.y + g.height * 0.5f32) * sy
+            let wx: f32 = tr.x + local_cx * cos_rot - local_cy * sin_rot
+            let wy: f32 = tr.y + local_cx * sin_rot + local_cy * cos_rot
+            let radius: f32 = std.f32.hypot(half_w, half_h)
+
+            if !camera.is_circle_visible(wx, wy, radius) {
+                list.record_culled()
+            } else {
+                list.push_instance(
+                    txt.layer,
+                    plasma.rhi.drawlist.Instance2D {
+                        pos_x: wx,
+                        pos_y: wy,
+                        half_w,
+                        half_h,
+                        cos_rot,
+                        sin_rot,
+                        corner_radius: 0.0f32,
+                        stroke_width: 0.0f32,
+                        uv_x: g.uv_x,
+                        uv_y: g.uv_y,
+                        uv_w: g.uv_w,
+                        uv_h: g.uv_h,
+                        rgba: txt.color_rgba,
+                        kind: plasma.rhi.drawlist.INSTANCE_KIND_SPRITE,
+                        atlas_id: atlas.atlas_id,
+                        flags: 0u32,
+                    },
+                )
+            }
+        }
+    }
+}

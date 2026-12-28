@@ -1,0 +1,652 @@
+namespace plasma.render_text
+
+// --- Helper: Convert `GlyphAtlasImage` to `plasma.rhi.software.SpriteAtlas` ---
+
+priv fn to_software_atlas(img: GlyphAtlasImage) -> plasma.rhi.software.SpriteAtlas needs {} {
+    let pixels: Vec<plasma.rhi.software.Rgba8> = Vec.with_capacity(img.rgba_pixels.len())
+    for i in 0u64..img.rgba_pixels.len() {
+        pixels.push(plasma.rhi.software.Rgba8.from_packed(img.rgba_pixels[i]))
+    }
+    plasma.rhi.software.SpriteAtlas {
+        width: img.width,
+        height: img.height,
+        pixels,
+    }
+}
+
+// --- Deterministic Programmatic SFNT / TTF / CFF Fixture Builders (Zero External Assets) ---
+
+priv fn w_u16(mut buf: Vec<u8>, v: u16) needs {} {
+    buf.push(((v >> 8u16) & 0xFFu16).to_u8())
+    buf.push((v & 0xFFu16).to_u8())
+}
+
+priv fn w_i16(mut buf: Vec<u8>, v: i16) needs {} {
+    let raw: u16 = (v.to_i32() & 0xFFFFi32).to_u16()
+    w_u16(mut buf, raw)
+}
+
+priv fn w_u32(mut buf: Vec<u8>, v: u32) needs {} {
+    buf.push(((v >> 24u32) & 0xFFu32).to_u8())
+    buf.push(((v >> 16u32) & 0xFFu32).to_u8())
+    buf.push(((v >> 8u32) & 0xFFu32).to_u8())
+    buf.push((v & 0xFFu32).to_u8())
+}
+
+priv struct RawTable {
+    tag: u32
+    data: Vec<u8>
+}
+
+priv fn assemble_sfnt(sfnt_ver: u32, tables: Vec<RawTable>) -> Vec<u8> needs {} {
+    let n: u16 = tables.len().to_u16()
+    let out: Vec<u8> = []
+    w_u32(mut out, sfnt_ver)
+    w_u16(mut out, n)
+    w_u16(mut out, 0u16)
+    w_u16(mut out, 0u16)
+    w_u16(mut out, 0u16)
+
+    let cur_off: u32 = 12u32 + n.to_u32() * 16u32
+    for i in 0u64..tables.len() {
+        let len: u32 = tables[i].data.len().to_u32()
+        w_u32(mut out, tables[i].tag)
+        w_u32(mut out, 0u32)
+        w_u32(mut out, cur_off)
+        w_u32(mut out, len)
+        let padded: u32 = (len + 3u32) & 0xFFFF_FFFCu32
+        cur_off += padded
+    }
+    for i in 0u64..tables.len() {
+        let d_len: u64 = tables[i].data.len()
+        for k in 0u64..d_len {
+            out.push(tables[i].data[k])
+        }
+        let rem: u64 = d_len % 4u64
+        if rem != 0u64 {
+            for _p in 0u64..(4u64 - rem) {
+                out.push(0u8)
+            }
+        }
+    }
+    out
+}
+
+priv fn make_head_table(units_per_em: u16, loc_fmt: i16) -> Vec<u8> needs {} {
+    let b: Vec<u8> = Vec.filled(54u64, 0u8)
+    // unitsPerEm at offset 18
+    b[18] = ((units_per_em >> 8u16) & 0xFFu16).to_u8()
+    b[19] = (units_per_em & 0xFFu16).to_u8()
+    // indexToLocFormat at offset 50
+    let lf: u16 = (loc_fmt.to_i32() & 0xFFFFi32).to_u16()
+    b[50] = ((lf >> 8u16) & 0xFFu16).to_u8()
+    b[51] = (lf & 0xFFu16).to_u8()
+    b
+}
+
+priv fn make_hhea_table(ascent: i16, descent: i16, line_gap: i16, num_h_metrics: u16) -> Vec<u8> needs {} {
+    let b: Vec<u8> = Vec.filled(36u64, 0u8)
+    let a: u16 = (ascent.to_i32() & 0xFFFFi32).to_u16()
+    let d: u16 = (descent.to_i32() & 0xFFFFi32).to_u16()
+    let g: u16 = (line_gap.to_i32() & 0xFFFFi32).to_u16()
+    b[4] = (a >> 8u16).to_u8()
+    b[5] = (a & 0xFFu16).to_u8()
+    b[6] = (d >> 8u16).to_u8()
+    b[7] = (d & 0xFFu16).to_u8()
+    b[8] = (g >> 8u16).to_u8()
+    b[9] = (g & 0xFFu16).to_u8()
+    b[34] = (num_h_metrics >> 8u16).to_u8()
+    b[35] = (num_h_metrics & 0xFFu16).to_u8()
+    b
+}
+
+priv fn make_maxp_table(num_glyphs: u16) -> Vec<u8> needs {} {
+    let b: Vec<u8> = []
+    w_u32(mut b, 0x0000_5000u32)
+    w_u16(mut b, num_glyphs)
+    b
+}
+
+priv fn make_hmtx_table(advances: [u16]) -> Vec<u8> needs {} {
+    let b: Vec<u8> = []
+    for i in 0u64..advances.len() {
+        w_u16(mut b, advances[i])
+        w_i16(mut b, 0i16)
+    }
+    b
+}
+
+// Encodes a simple rectangular TrueType glyph (4 on-curve points, clockwise/CCW).
+priv fn make_simple_rect_glyf(x0: i16, y0: i16, x1: i16, y1: i16) -> Vec<u8> needs {} {
+    let b: Vec<u8> = []
+    w_i16(mut b, 1i16) // numberOfContours = 1
+    w_i16(mut b, x0)
+    w_i16(mut b, y0)
+    w_i16(mut b, x1)
+    w_i16(mut b, y1)
+    w_u16(mut b, 3u16) // endPtsOfContours[0] = 3
+    w_u16(mut b, 0u16) // instructionLength = 0
+    // 4 on-curve flags (0x01) -> 16-bit delta x and 16-bit delta y
+    b.push(0x01u8)
+    b.push(0x01u8)
+    b.push(0x01u8)
+    b.push(0x01u8)
+    // x deltas: x0, (x1-x0), 0, (x0-x1)
+    w_i16(mut b, x0)
+    w_i16(mut b, x1 - x0)
+    w_i16(mut b, 0i16)
+    w_i16(mut b, x0 - x1)
+    // y deltas: y0, 0, (y1-y0), (y0-y1)
+    w_i16(mut b, y0)
+    w_i16(mut b, 0i16)
+    w_i16(mut b, y1 - y0)
+    w_i16(mut b, y0 - y1)
+    b
+}
+
+// Encodes a composite glyph combining two sub-glyphs with XY offsets.
+priv fn make_composite_glyf(g1: u16, dx1: i16, dy1: i16, g2: u16, dx2: i16, dy2: i16) -> Vec<u8> needs {} {
+    let b: Vec<u8> = []
+    w_i16(mut b, -1i16) // composite
+    w_i16(mut b, 0i16)
+    w_i16(mut b, 0i16)
+    w_i16(mut b, 600i16)
+    w_i16(mut b, 700i16)
+    // Component 1: ARG_1_AND_2_ARE_WORDS (0x01) | ARGS_ARE_XY_VALUES (0x02) | MORE_COMPONENTS (0x20)
+    w_u16(mut b, 0x0023u16)
+    w_u16(mut b, g1)
+    w_i16(mut b, dx1)
+    w_i16(mut b, dy1)
+    // Component 2: ARG_1_AND_2_ARE_WORDS (0x01) | ARGS_ARE_XY_VALUES (0x02)
+    w_u16(mut b, 0x0003u16)
+    w_u16(mut b, g2)
+    w_i16(mut b, dx2)
+    w_i16(mut b, dy2)
+    b
+}
+
+// Builds a format-4 `cmap` mapping a sorted list of `(codepoint, glyph_id)` pairs.
+priv fn make_cmap_format4(pairs: [(u16, u16)]) -> Vec<u8> needs {} {
+    let seg_count: u16 = (pairs.len() + 1u64).to_u16()
+    let sub: Vec<u8> = []
+    w_u16(mut sub, 4u16) // format
+    let sub_len: u16 = 16u16 + seg_count * 8u16
+    w_u16(mut sub, sub_len)
+    w_u16(mut sub, 0u16) // language
+    w_u16(mut sub, seg_count * 2u16)
+    w_u16(mut sub, 2u16) // searchRange
+    w_u16(mut sub, 0u16) // entrySelector
+    w_u16(mut sub, 0u16) // rangeShift
+    // endCode
+    for i in 0u64..pairs.len() {
+        let (cp, _gid) = pairs[i]
+        w_u16(mut sub, cp)
+    }
+    w_u16(mut sub, 0xFFFFu16)
+    w_u16(mut sub, 0u16) // reservedPad
+    // startCode
+    for i in 0u64..pairs.len() {
+        let (cp, _gid) = pairs[i]
+        w_u16(mut sub, cp)
+    }
+    w_u16(mut sub, 0xFFFFu16)
+    // idDelta
+    for i in 0u64..pairs.len() {
+        let (cp, gid) = pairs[i]
+        let delta: i16 = (gid.to_i32() - cp.to_i32()).to_i16()
+        w_i16(mut sub, delta)
+    }
+    w_i16(mut sub, 1i16)
+    // idRangeOffset (all 0)
+    for _i in 0u64..seg_count.to_u64() {
+        w_u16(mut sub, 0u16)
+    }
+
+    let cmap: Vec<u8> = []
+    w_u16(mut cmap, 0u16) // version
+    w_u16(mut cmap, 1u16) // numTables
+    w_u16(mut cmap, 3u16) // platformID (Windows)
+    w_u16(mut cmap, 1u16) // encodingID (Unicode BMP)
+    w_u32(mut cmap, 12u32) // subtable offset
+    for i in 0u64..sub.len() {
+        cmap.push(sub[i])
+    }
+    cmap
+}
+
+// Builds a minimal GPOS table with one LookupType 2 Format 1 pair adjustment: (left, right) -> x_adv.
+priv fn make_gpos_pair_table(left: u16, right: u16, x_adv: i16) -> Vec<u8> needs {} {
+    let b: Vec<u8> = []
+    // GPOS Header (10 bytes): major=1, minor=0, scriptList=0, featureList=0, lookupList=10
+    w_u16(mut b, 1u16)
+    w_u16(mut b, 0u16)
+    w_u16(mut b, 0u16)
+    w_u16(mut b, 0u16)
+    w_u16(mut b, 10u16)
+    // LookupList at offset 10 (4 bytes): count=1, lookup[0]=4 (offset 14)
+    w_u16(mut b, 1u16)
+    w_u16(mut b, 4u16)
+    // Lookup at offset 14 (8 bytes): type=2, flag=0, subTableCount=1, subTable[0]=8 (offset 22)
+    w_u16(mut b, 2u16)
+    w_u16(mut b, 0u16)
+    w_u16(mut b, 1u16)
+    w_u16(mut b, 8u16)
+    // PairPos Format 1 at offset 22 (12 bytes):
+    // format=1, coverage=12 (offset 34), valFmt1=0x0004 (XAdvance), valFmt2=0, pairSetCount=1, pairSet[0]=18 (offset 40)
+    w_u16(mut b, 1u16)
+    w_u16(mut b, 12u16)
+    w_u16(mut b, 0x0004u16)
+    w_u16(mut b, 0u16)
+    w_u16(mut b, 1u16)
+    w_u16(mut b, 18u16)
+    // Coverage Format 1 at offset 34 (6 bytes): format=1, glyphCount=1, glyph[0]=left
+    w_u16(mut b, 1u16)
+    w_u16(mut b, 1u16)
+    w_u16(mut b, left)
+    // PairSet at offset 40 (6 bytes): pairValueCount=1, secondGlyph=right, value1.xAdvance=x_adv
+    w_u16(mut b, 1u16)
+    w_u16(mut b, right)
+    w_i16(mut b, x_adv)
+    b
+}
+
+// Builds a minimal GSUB table with one LookupType 4 ligature: (first, second) -> lig_glyph.
+priv fn make_gsub_ligature_table(first: u16, second: u16, lig_glyph: u16) -> Vec<u8> needs {} {
+    let b: Vec<u8> = []
+    // GSUB Header (10 bytes): lookupList=10
+    w_u16(mut b, 1u16)
+    w_u16(mut b, 0u16)
+    w_u16(mut b, 0u16)
+    w_u16(mut b, 0u16)
+    w_u16(mut b, 10u16)
+    // LookupList at offset 10 (4 bytes): count=1, lookup[0]=4 (offset 14)
+    w_u16(mut b, 1u16)
+    w_u16(mut b, 4u16)
+    // Lookup at offset 14 (8 bytes): type=4, flag=0, subTableCount=1, subTable[0]=8 (offset 22)
+    w_u16(mut b, 4u16)
+    w_u16(mut b, 0u16)
+    w_u16(mut b, 1u16)
+    w_u16(mut b, 8u16)
+    // LigatureSubst Format 1 at offset 22 (8 bytes):
+    // format=1, coverage=8 (offset 30), ligSetCount=1, ligSet[0]=14 (offset 36)
+    w_u16(mut b, 1u16)
+    w_u16(mut b, 8u16)
+    w_u16(mut b, 1u16)
+    w_u16(mut b, 14u16)
+    // Coverage Format 1 at offset 30 (6 bytes)
+    w_u16(mut b, 1u16)
+    w_u16(mut b, 1u16)
+    w_u16(mut b, first)
+    // LigatureSet at offset 36 (4 bytes): ligCount=1, lig[0]=4 (offset 40)
+    w_u16(mut b, 1u16)
+    w_u16(mut b, 4u16)
+    // Ligature at offset 40 (6 bytes): ligGlyph, compCount=2, comp[1]=second
+    w_u16(mut b, lig_glyph)
+    w_u16(mut b, 2u16)
+    w_u16(mut b, second)
+    b
+}
+
+// Builds a complete, valid TrueType font fixture with:
+// gid 0: .notdef, gid 1: ' ' (32), gid 2: 'A' (65), gid 3: 'V' (86),
+// gid 4: 'f' (102), gid 5: 'i' (105), gid 6: composite 'H' (72), gid 7: ligature 'fi'.
+// Includes GPOS kerning ('A','V') = -200 and GSUB ligature ('f','i') -> gid 7.
+priv fn build_test_ttf_fixture() -> Vec<u8> needs {} {
+    let g0: Vec<u8> = make_simple_rect_glyf(100i16, 0i16, 500i16, 700i16)
+    let g1: Vec<u8> = [] // space
+    let g2: Vec<u8> = make_simple_rect_glyf(60i16, 0i16, 540i16, 720i16) // 'A'
+    let g3: Vec<u8> = make_simple_rect_glyf(80i16, 40i16, 520i16, 720i16) // 'V'
+    let g4: Vec<u8> = make_simple_rect_glyf(100i16, 0i16, 360i16, 740i16) // 'f'
+    let g5: Vec<u8> = make_simple_rect_glyf(120i16, 0i16, 260i16, 540i16) // 'i'
+    let g6: Vec<u8> = make_composite_glyf(4u16, 0i16, 0i16, 5u16, 260i16, 0i16) // composite 'H'
+    let g7: Vec<u8> = make_simple_rect_glyf(80i16, 0i16, 560i16, 760i16) // 'fi' ligature
+
+    let all_g: Vec<Vec<u8>> = [g0, g1, g2, g3, g4, g5, g6, g7]
+    let glyf: Vec<u8> = []
+    let loca: Vec<u8> = []
+    for i in 0u64..all_g.len() {
+        w_u32(mut loca, glyf.len().to_u32())
+        for k in 0u64..all_g[i].len() {
+            glyf.push(all_g[i][k])
+        }
+        while (glyf.len() % 4u64) != 0u64 {
+            glyf.push(0u8)
+        }
+    }
+    w_u32(mut loca, glyf.len().to_u32())
+
+    let advs: Vec<u16> = [600u16, 320u16, 620u16, 620u16, 420u16, 340u16, 640u16, 620u16]
+    let cmap_pairs: Vec<(u16, u16)> = [
+        (32u16, 1u16),
+        (65u16, 2u16),
+        (72u16, 6u16),
+        (86u16, 3u16),
+        (102u16, 4u16),
+        (105u16, 5u16),
+    ]
+
+    let tables: Vec<RawTable> = [
+        RawTable { tag: TAG_HEAD, data: make_head_table(1000u16, 1i16) },
+        RawTable { tag: TAG_HHEA, data: make_hhea_table(800i16, -200i16, 100i16, 8u16) },
+        RawTable { tag: TAG_MAXP, data: make_maxp_table(8u16) },
+        RawTable { tag: TAG_HMTX, data: make_hmtx_table(advs.view_of()) },
+        RawTable { tag: TAG_CMAP, data: make_cmap_format4(cmap_pairs.view_of()) },
+        RawTable { tag: TAG_LOCA, data: loca },
+        RawTable { tag: TAG_GLYF, data: glyf },
+        RawTable { tag: TAG_GPOS, data: make_gpos_pair_table(2u16, 3u16, -200i16) },
+        RawTable { tag: TAG_GSUB, data: make_gsub_ligature_table(4u16, 5u16, 7u16) },
+    ]
+    assemble_sfnt(0x0001_0000u32, tables)
+}
+
+priv fn cff_push_int(mut b: Vec<u8>, v: i32) needs {} {
+    if v >= -107i32 && v <= 107i32 {
+        b.push((v + 139i32).to_u8())
+    } else {
+        b.push(28u8)
+        w_i16(mut b, v.to_i16())
+    }
+}
+
+priv fn cff_make_index(entries: Vec<Vec<u8>>) -> Vec<u8> needs {} {
+    let b: Vec<u8> = []
+    let count: u16 = entries.len().to_u16()
+    w_u16(mut b, count)
+    if count == 0u16 {
+        return b
+    }
+    b.push(2u8) // offSize = 2
+    let cur: u16 = 1u16
+    w_u16(mut b, cur)
+    for i in 0u64..entries.len() {
+        cur += entries[i].len().to_u16()
+        w_u16(mut b, cur)
+    }
+    for i in 0u64..entries.len() {
+        for k in 0u64..entries[i].len() {
+            b.push(entries[i][k])
+        }
+    }
+    b
+}
+
+// Builds a minimal valid OpenType CFF (`.otf`) fixture with Type 2 CharStrings (line + cubic curve).
+priv fn build_test_cff_fixture() -> Vec<u8> needs {} {
+    // CharString 0 (.notdef): 50 0 rmoveto, 400 hlineto, 600 vlineto, -400 hlineto, endchar
+    let cs0: Vec<u8> = []
+    cff_push_int(mut cs0, 50i32)
+    cff_push_int(mut cs0, 0i32)
+    cs0.push(21u8) // rmoveto
+    cff_push_int(mut cs0, 400i32)
+    cs0.push(6u8) // hlineto
+    cff_push_int(mut cs0, 600i32)
+    cs0.push(7u8) // vlineto
+    cff_push_int(mut cs0, -400i32)
+    cs0.push(6u8) // hlineto
+    cs0.push(14u8) // endchar
+
+    // CharString 1 ('O' = 79): curved rounded shape using rrcurveto
+    let cs1: Vec<u8> = []
+    cff_push_int(mut cs1, 100i32)
+    cff_push_int(mut cs1, 0i32)
+    cs1.push(21u8) // rmoveto
+    // bottom->right cubic
+    cff_push_int(mut cs1, 200i32)
+    cff_push_int(mut cs1, 0i32)
+    cff_push_int(mut cs1, 200i32)
+    cff_push_int(mut cs1, 150i32)
+    cff_push_int(mut cs1, 0i32)
+    cff_push_int(mut cs1, 200i32)
+    cs1.push(8u8) // rrcurveto
+    // right->top->left->bottom
+    cff_push_int(mut cs1, -400i32)
+    cff_push_int(mut cs1, 300i32)
+    cs1.push(5u8) // rlineto
+    cff_push_int(mut cs1, 0i32)
+    cff_push_int(mut cs1, -650i32)
+    cs1.push(5u8) // rlineto
+    cs1.push(14u8) // endchar
+
+    let cs_index: Vec<u8> = cff_make_index([cs0, cs1])
+    let name_entry: Vec<u8> = [80u8, 108u8, 97u8, 115u8] // "Plas"
+    let name_index: Vec<u8> = cff_make_index([name_entry])
+    let string_index: Vec<u8> = cff_make_index([])
+    let gsubr_index: Vec<u8> = cff_make_index([])
+
+    // Top DICT contains: <charstrings_off> 17 (4 bytes: 28 hi lo 17).
+    // Compute exact offset of cs_index from start of CFF table:
+    // header(4) + name_index + top_dict_index(2 + 1 + 4 + 4 = 11) + string_index(2) + gsubr_index(2)
+    let top_dict_index_len: u64 = 2u64 + 1u64 + 4u64 + 4u64
+    let cs_off: i32 = (4u64 + name_index.len() + top_dict_index_len + string_index.len() + gsubr_index.len()).to_i32()
+    let top_dict: Vec<u8> = []
+    top_dict.push(28u8)
+    w_i16(mut top_dict, cs_off.to_i16())
+    top_dict.push(17u8) // CharStrings operator
+    let top_dict_index: Vec<u8> = cff_make_index([top_dict])
+
+    let cff: Vec<u8> = [1u8, 0u8, 4u8, 2u8] // major=1, minor=0, hdrSize=4, offSize=2
+    for i in 0u64..name_index.len() { cff.push(name_index[i]) }
+    for i in 0u64..top_dict_index.len() { cff.push(top_dict_index[i]) }
+    for i in 0u64..string_index.len() { cff.push(string_index[i]) }
+    for i in 0u64..gsubr_index.len() { cff.push(gsubr_index[i]) }
+    for i in 0u64..cs_index.len() { cff.push(cs_index[i]) }
+
+    let advs: Vec<u16> = [500u16, 600u16]
+    let cmap_pairs: Vec<(u16, u16)> = [(79u16, 1u16)]
+    let tables: Vec<RawTable> = [
+        RawTable { tag: TAG_HEAD, data: make_head_table(1000u16, 0i16) },
+        RawTable { tag: TAG_HHEA, data: make_hhea_table(800i16, -200i16, 0i16, 2u16) },
+        RawTable { tag: TAG_MAXP, data: make_maxp_table(2u16) },
+        RawTable { tag: TAG_HMTX, data: make_hmtx_table(advs.view_of()) },
+        RawTable { tag: TAG_CMAP, data: make_cmap_format4(cmap_pairs.view_of()) },
+        RawTable { tag: TAG_CFF, data: cff },
+    ]
+    assemble_sfnt(TAG_OTTO, tables)
+}
+
+// --- Unit & Golden Tests ---
+
+test "bitmap font builds zero-asset atlas and measures text" {
+    let atlas: FontAtlas = build_bitmap_font_atlas(1u32)
+    assert(atlas.is_bitmap)
+    assert(atlas.image.width == 160u32 && atlas.image.height == 60u32)
+    assert(atlas.has_glyph(65u32)) // 'A'
+    assert(atlas.has_glyph(126u32)) // '~'
+    assert(bitmap_glyph_bits(65u32) != 0u64)
+
+    let sz: plasma.math.Vec2 = measure_bitmap_text("PLASMA\n2D", 2.0f32)
+    assert(sz.x == 96.0f32)
+    assert(sz.y == 40.0f32)
+}
+
+test "ttf fixture parses simple, composite, GPOS kerning, and GSUB ligatures" {
+    let ttf: Vec<u8> = build_test_ttf_fixture()
+    let cps: Vec<u32> = [32u32, 65u32, 72u32, 86u32, 102u32, 105u32]
+    let atlas: FontAtlas = build_font_atlas(ttf.view_of(), 32.0f32, cps.view_of(), 2u32)?
+    assert(!atlas.is_bitmap)
+    assert(atlas.image.width >= 64u32 && atlas.image.height >= 16u32)
+
+    // Verify composite glyph 'H' (gid 6) rasterized non-empty dimensions.
+    let gid_h: u16 = atlas.glyph_id(72u32)
+    assert(gid_h == 6u16)
+    let .Some(mh) = atlas.glyph_metrics(gid_h) else { assert(false); return }
+    assert(mh.width > 10.0f32 && mh.height > 10.0f32)
+
+    // Verify GPOS kerning ('A', 'V') reduces layout width vs unkerned.
+    let opts_kern: TextLayoutOptions = TextLayoutOptions.defaults(0.0f32)
+    let opts_no_kern: TextLayoutOptions = TextLayoutOptions {
+        max_width: 0.0f32,
+        line_height_scale: 1.0f32,
+        letter_spacing: 0.0f32,
+        align: .Left,
+        direction: .Ltr,
+        enable_kerning: false,
+        enable_ligatures: false,
+    }
+    let w_kern: f32 = measure_text(atlas, "AV", opts_kern).x
+    let w_no_kern: f32 = measure_text(atlas, "AV", opts_no_kern).x
+    assert(w_kern < w_no_kern - 5.0f32)
+
+    // Verify GSUB ligature ('f' + 'i' -> gid 7) collapses 2 characters into 1 positioned glyph.
+    let lay_lig: TextLayout = layout_text(atlas, "fi", opts_kern)
+    let lay_no_lig: TextLayout = layout_text(atlas, "fi", opts_no_kern)
+    assert(lay_lig.glyphs.len() == 1u64)
+    assert(lay_lig.glyphs[0].glyph_id == 7u16)
+    assert(lay_no_lig.glyphs.len() == 2u64)
+}
+
+test "cff fixture parses Type 2 charstring with cubic curves into atlas" {
+    let otf: Vec<u8> = build_test_cff_fixture()
+    let cps: Vec<u32> = [79u32] // 'O'
+    let atlas: FontAtlas = build_font_atlas(otf.view_of(), 40.0f32, cps.view_of(), 3u32)?
+    assert(!atlas.is_bitmap)
+    let gid_o: u16 = atlas.glyph_id(79u32)
+    assert(gid_o == 1u16)
+    let .Some(mo) = atlas.glyph_metrics(gid_o) else { assert(false); return }
+    assert(mo.width > 12.0f32 && mo.height > 16.0f32)
+
+    // Ensure non-zero alpha pixels were rasterized into the atlas image.
+    let lit: u64 = 0u64
+    for i in 0u64..atlas.image.rgba_pixels.len() {
+        if atlas.image.rgba_pixels[i] != 0u32 {
+            lit += 1u64
+        }
+    }
+    assert(lit > 80u64)
+}
+
+test "text layout covers wrapping, alignment, and basic bidi reordering" {
+    let atlas: FontAtlas = build_bitmap_font_atlas(1u32)
+
+    // Wrapping: 4 chars * 8px = 32px; max_width 48px wraps "HELLO WORLD" onto 2 lines.
+    let wrap_opts: TextLayoutOptions = TextLayoutOptions.defaults(48.0f32)
+    let wrapped: TextLayout = layout_text(atlas, "HELLO WORLD", wrap_opts)
+    assert(wrapped.line_count == 2u32)
+    assert(wrapped.glyphs.len() == 10u64)
+
+    // Alignment: Center & Right shift X within 100px box.
+    let left_l: TextLayout = layout_text(atlas, "HI", TextLayoutOptions {
+        max_width: 100.0f32,
+        line_height_scale: 1.0f32,
+        letter_spacing: 0.0f32,
+        align: .Left,
+        direction: .Ltr,
+        enable_kerning: false,
+        enable_ligatures: false,
+    })
+    let center_l: TextLayout = layout_text(atlas, "HI", TextLayoutOptions {
+        max_width: 100.0f32,
+        line_height_scale: 1.0f32,
+        letter_spacing: 0.0f32,
+        align: .Center,
+        direction: .Ltr,
+        enable_kerning: false,
+        enable_ligatures: false,
+    })
+    let right_l: TextLayout = layout_text(atlas, "HI", TextLayoutOptions {
+        max_width: 100.0f32,
+        line_height_scale: 1.0f32,
+        letter_spacing: 0.0f32,
+        align: .Right,
+        direction: .Ltr,
+        enable_kerning: false,
+        enable_ligatures: false,
+    })
+    assert(left_l.glyphs[0].x == 0.0f32)
+    assert(center_l.glyphs[0].x == 42.0f32)
+    assert(right_l.glyphs[0].x == 84.0f32)
+
+    // Basic Bidi: Hebrew Alef(0x05D0), Bet(0x05D1), '(', Gimel(0x05D2), ')' -> visual reverses & mirrors brackets.
+    let rtl_in: Vec<u32> = [0x05D0u32, 0x05D1u32, 40u32, 0x05D2u32, 41u32]
+    let rtl_vis: Vec<u32> = reorder_bidi_line(rtl_in.view_of(), .Auto)
+    assert(rtl_vis.len() == 5u64)
+    assert(rtl_vis[0] == 40u32)       // mirrored ')' -> '('
+    assert(rtl_vis[1] == 0x05D2u32)   // Gimel
+    assert(rtl_vis[2] == 41u32)       // mirrored '(' -> ')'
+    assert(rtl_vis[3] == 0x05D1u32)   // Bet
+    assert(rtl_vis[4] == 0x05D0u32)   // Alef
+}
+
+test "golden frame: ECS Text2D renders bitmap and TrueType atlases in one DrawList2D" {
+    let bmp_atlas: FontAtlas = build_bitmap_font_atlas(1u32)
+    let sw_bmp: plasma.rhi.software.SpriteAtlas = to_software_atlas(bmp_atlas.image)
+
+    let ttf_bytes: Vec<u8> = build_test_ttf_fixture()
+    let cps: Vec<u32> = [32u32, 65u32, 72u32, 86u32, 102u32, 105u32]
+    let ttf_atlas: FontAtlas = build_font_atlas(ttf_bytes.view_of(), 28.0f32, cps.view_of(), 2u32)?
+    let sw_ttf: plasma.rhi.software.SpriteAtlas = to_software_atlas(ttf_atlas.image)
+
+    let fonts: FontRegistry = FontRegistry.new()
+    let bmp_id: FontId = fonts.register(move bmp_atlas)
+    let ttf_id: FontId = fonts.register(move ttf_atlas)
+
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.new()
+    let texts: plasma.storage.SparseSet<Text2D> = plasma.storage.SparseSet.new()
+
+    let e1: plasma.entity.EntityId = alloc.spawn()?
+    let _ = transforms.insert(e1, plasma.math.Transform2D { x: -110.0f32, y: -45.0f32, rotation: 0.0f32, scale_x: 1.0f32, scale_y: 1.0f32 })
+    let _ = texts.insert(
+        e1,
+        Text2D.new("PLASMA BITMAP", bmp_id, plasma.rhi.pack_rgba(94u8, 234u8, 212u8, 255u8))
+            .with_scale(2.0f32)
+            .with_max_width(110.0f32)
+            .with_align(.Center),
+    )
+
+    let e2: plasma.entity.EntityId = alloc.spawn()?
+    let _ = transforms.insert(e2, plasma.math.Transform2D { x: -70.0f32, y: 10.0f32, rotation: 0.0f32, scale_x: 1.0f32, scale_y: 1.0f32 })
+    let _ = texts.insert(
+        e2,
+        Text2D.new("AV fi H", ttf_id, plasma.rhi.pack_rgba(250u8, 204u8, 21u8, 255u8))
+            .with_layer(1),
+    )
+
+    let cam: plasma.render_2d.Camera2D = plasma.render_2d.Camera2D.new(256u32, 128u32)
+    let list: plasma.render_2d.DrawList2D = plasma.render_2d.DrawList2D.new()
+    list.begin_frame(cam, 0.0f32)
+    sys_collect_text(transforms, texts, fonts, cam, mut list)
+    list.finish_frame()
+
+    assert(list.instances_view().len() > 10u64)
+
+    let bindings: Vec<plasma.rhi.software.AtlasBinding> = [
+        plasma.rhi.software.AtlasBinding.nearest(1u32, move sw_bmp),
+        plasma.rhi.software.AtlasBinding.linear(2u32, move sw_ttf),
+    ]
+    let fb: plasma.rhi.software.Framebuffer = plasma.rhi.software.Framebuffer.new(256u32, 128u32)
+    plasma.rhi.software.rasterize_2d_with_atlases(
+        mut fb,
+        list.header(),
+        list.uniforms(),
+        list.instances_view(),
+        bindings.view_of(),
+    )
+
+    let bg: plasma.rhi.software.Rgba8 = plasma.rhi.software.Rgba8.from_packed(cam.clear_rgba)
+    let non_bg: u64 = plasma.rhi.software.count_non_bg_pixels(fb, bg)
+    assert(non_bg > 600u64)
+
+    // Determinism check: rasterizing a second identical frame yields the exact same FNV-1a checksum.
+    let fb2: plasma.rhi.software.Framebuffer = plasma.rhi.software.Framebuffer.new(256u32, 128u32)
+    plasma.rhi.software.rasterize_2d_with_atlases(
+        mut fb2,
+        list.header(),
+        list.uniforms(),
+        list.instances_view(),
+        bindings.view_of(),
+    )
+    let golden: plasma.rhi.software.GoldenResult = plasma.rhi.software.verify_golden(
+        fb2,
+        plasma.rhi.software.GoldenExpectation {
+            width: 256u32,
+            height: 128u32,
+            checksum: fb.checksum(),
+        },
+    )
+    assert(golden.matched)
+    assert(golden.non_bg_pixels == non_bg)
+
+    let png: Vec<u8> = plasma.rhi.software.encode_golden_png(fb)?
+    assert(png.len() > 100u64)
+}

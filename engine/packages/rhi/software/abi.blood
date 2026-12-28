@@ -219,6 +219,22 @@ pub fn rasterize_2d_with_atlas(
     rasterize_2d_frame(mut fb, frame, unpacked.view_of(), atlas)
 }
 
+/// Rasterizes a 2D draw list into `fb`, resolving each sprite's `atlas_id` against `atlases`.
+pub fn rasterize_2d_with_atlases(
+    mut fb: Framebuffer,
+    header: plasma.rhi.drawlist.DrawListHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms,
+    instances: [plasma.rhi.drawlist.Instance2D],
+    atlases: [AtlasBinding],
+) needs {} {
+    let frame: Frame2DInput = frame_2d_input(header, uniforms)
+    let unpacked: Vec<Instance2DInput> = Vec.with_capacity(instances.len())
+    for i in 0..instances.len() {
+        unpacked.push(instance_2d_input(instances[i]))
+    }
+    rasterize_2d_frame_with_atlases(mut fb, frame, unpacked.view_of(), .None, atlases)
+}
+
 /// Rasterizes a 3D draw list into `fb` with ZO depth buffering, clipping, lighting, and optional 4x MSAA.
 pub fn rasterize_3d(
     mut fb: Framebuffer,

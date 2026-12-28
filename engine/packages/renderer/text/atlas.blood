@@ -1,0 +1,643 @@
+namespace plasma.render_text
+
+// --- Glyph Outline Rasterizer, Shelf-Packed FontAtlas & FontRegistry (`needs {}`) ---
+
+/// Statically typed RGBA8 atlas image (packed `u32` via `plasma.rhi.pack_rgba`) ready for
+/// GPU texture registry upload or software rasterizer binding.
+pub struct GlyphAtlasImage {
+    pub width: u32
+    pub height: u32
+    pub rgba_pixels: Vec<u32>
+}
+
+/// Per-glyph UV rectangle and typographic metrics in scaled pixel units.
+@derive(Copy, Eq, Show)
+pub struct GlyphMetrics {
+    pub glyph_id: u16
+    pub uv_x: f32
+    pub uv_y: f32
+    pub uv_w: f32
+    pub uv_h: f32
+    pub width: f32
+    pub height: f32
+    pub bearing_x: f32
+    pub bearing_y: f32
+    pub advance_x: f32
+}
+
+/// Self-contained glyph atlas combining packed pixel data, metrics, kerning, and GSUB ligatures.
+pub struct FontAtlas {
+    pub atlas_id: u32
+    pub is_bitmap: bool
+    pub size_px: f32
+    pub units_per_em: u16
+    pub ascent: f32
+    pub descent: f32
+    pub line_gap: f32
+    pub line_height: f32
+    pub image: GlyphAtlasImage
+    pub cmap: Map<u32, u16>
+    pub glyphs: Map<u16, GlyphMetrics>
+    pub kern_pairs: Map<u32, f32>
+    pub ligatures: Vec<LigatureRule>
+}
+
+/// Packs a `(left, right)` glyph ID pair into a `u32` map key.
+pub fn kern_pair_key(left: u16, right: u16) -> u32 needs {} {
+    (left.to_u32() << 16u32) | right.to_u32()
+}
+
+/// Returns a copy of `atlas` rebound to `atlas_id` (e.g. after uploading `atlas.image` to a texture registry).
+pub fn FontAtlas.with_atlas_id(move atlas: FontAtlas, atlas_id: u32) -> FontAtlas needs {} {
+    FontAtlas {
+        atlas_id,
+        is_bitmap: atlas.is_bitmap,
+        size_px: atlas.size_px,
+        units_per_em: atlas.units_per_em,
+        ascent: atlas.ascent,
+        descent: atlas.descent,
+        line_gap: atlas.line_gap,
+        line_height: atlas.line_height,
+        image: atlas.image,
+        cmap: atlas.cmap,
+        glyphs: atlas.glyphs,
+        kern_pairs: atlas.kern_pairs,
+        ligatures: atlas.ligatures,
+    }
+}
+
+/// Looks up the glyph ID for Unicode `codepoint`, returning `0` (`.notdef`) if unmapped.
+pub fn FontAtlas.glyph_id(atlas: FontAtlas, codepoint: u32) -> u16 needs {} {
+    atlas.cmap.lookup(codepoint) ?? 0u16
+}
+
+/// Returns `true` when `atlas` contains a mapped glyph for `codepoint`.
+pub fn FontAtlas.has_glyph(atlas: FontAtlas, codepoint: u32) -> bool needs {} {
+    atlas.cmap.contains(codepoint)
+}
+
+/// Returns `GlyphMetrics` for `glyph_id`, falling back to glyph `0` if absent.
+pub fn FontAtlas.glyph_metrics(atlas: FontAtlas, glyph_id: u16) -> Option<GlyphMetrics> needs {} {
+    match atlas.glyphs.lookup(glyph_id) {
+        .Some(m) => .Some(m),
+        .None => atlas.glyphs.lookup(0u16),
+    }
+}
+
+/// Returns the horizontal kerning adjustment in pixels for `(left, right)`, or `0.0`.
+pub fn FontAtlas.kerning(atlas: FontAtlas, left: u16, right: u16) -> f32 needs {} {
+    atlas.kern_pairs.lookup(kern_pair_key(left, right)) ?? 0.0f32
+}
+
+// --- Generational FontRegistry ---
+
+/// Generational handle referencing a `FontAtlas` stored in a `FontRegistry`.
+@derive(Copy, Eq, Hash, Show)
+pub struct FontId {
+    pub index: u32
+    pub generation: u32
+}
+
+priv struct FontSlot {
+    generation: u32
+    atlas: Option<FontAtlas>
+}
+
+/// Pure generational registry owning loaded `FontAtlas` resources for ECS `Text2D` components.
+pub struct FontRegistry {
+    priv slots: Vec<FontSlot>
+    priv live_count: u32
+}
+
+/// Creates an empty `FontRegistry`.
+pub fn FontRegistry.new() -> FontRegistry needs {} {
+    FontRegistry { slots: [], live_count: 0u32 }
+}
+
+/// Returns the number of live font atlases in `reg`.
+pub fn FontRegistry.len(reg: FontRegistry) -> u32 needs {} {
+    reg.live_count
+}
+
+/// Registers `atlas` in `reg` and returns its generational `FontId`.
+pub fn FontRegistry.register(mut reg: FontRegistry, move atlas: FontAtlas) -> FontId needs {} {
+    for i in 0u64..reg.slots.len() {
+        if reg.slots[i].atlas.is_none() {
+            let gen: u32 = reg.slots[i].generation
+            reg.slots[i].atlas = .Some(atlas)
+            reg.live_count += 1u32
+            return FontId { index: i.to_u32(), generation: gen }
+        }
+    }
+    let idx: u32 = reg.slots.len().to_u32()
+    reg.slots.push(FontSlot { generation: 1u32, atlas: .Some(atlas) })
+    reg.live_count += 1u32
+    FontId { index: idx, generation: 1u32 }
+}
+
+/// Borrows the `FontAtlas` referenced by `id`, or `.None` if stale or removed.
+pub fn FontRegistry.get_view(reg: FontRegistry, id: FontId) -> Option<view FontAtlas> needs {} {
+    let idx: u64 = id.index.to_u64()
+    if idx >= reg.slots.len() {
+        return .None
+    }
+    if reg.slots[idx].generation != id.generation {
+        return .None
+    }
+    match reg.slots[idx].atlas {
+        .Some(a) => .Some(a),
+        .None => .None,
+    }
+}
+
+/// Removes the font referenced by `id`, bumping the slot generation. Returns `true` if removed.
+pub fn FontRegistry.remove(mut reg: FontRegistry, id: FontId) -> bool needs {} {
+    let idx: u64 = id.index.to_u64()
+    if idx >= reg.slots.len() {
+        return false
+    }
+    if reg.slots[idx].generation != id.generation || reg.slots[idx].atlas.is_none() {
+        return false
+    }
+    reg.slots[idx].atlas = .None
+    reg.slots[idx].generation += 1u32
+    reg.live_count -= 1u32
+    true
+}
+
+// --- Bezier Flattening & Supersampled Non-Zero Winding Scanline Rasterizer ---
+
+@derive(Copy, Eq, Show)
+priv struct FlatEdge {
+    x0: f32
+    y0: f32
+    x1: f32
+    y1: f32
+}
+
+priv fn push_edge(mut edges: Vec<FlatEdge>, x0: f32, y0: f32, x1: f32, y1: f32) needs {} {
+    if std.f32.abs(y1 - y0) > 1.0e-5f32 {
+        edges.push(FlatEdge { x0, y0, x1, y1 })
+    }
+}
+
+priv fn flatten_quad(
+    mut edges: Vec<FlatEdge>,
+    x0: f32,
+    y0: f32,
+    cx: f32,
+    cy: f32,
+    x1: f32,
+    y1: f32,
+    depth: u32,
+) needs {} {
+    let mx: f32 = 0.5f32 * (x0 + x1)
+    let my: f32 = 0.5f32 * (y0 + y1)
+    let dx: f32 = cx - mx
+    let dy: f32 = cy - my
+    if depth >= 7u32 || (dx * dx + dy * dy) <= 0.04f32 {
+        push_edge(mut edges, x0, y0, x1, y1)
+        return
+    }
+    let ax: f32 = 0.5f32 * (x0 + cx)
+    let ay: f32 = 0.5f32 * (y0 + cy)
+    let bx: f32 = 0.5f32 * (cx + x1)
+    let by: f32 = 0.5f32 * (cy + y1)
+    let px: f32 = 0.5f32 * (ax + bx)
+    let py: f32 = 0.5f32 * (ay + by)
+    flatten_quad(mut edges, x0, y0, ax, ay, px, py, depth + 1u32)
+    flatten_quad(mut edges, px, py, bx, by, x1, y1, depth + 1u32)
+}
+
+priv fn flatten_cubic(
+    mut edges: Vec<FlatEdge>,
+    x0: f32,
+    y0: f32,
+    cx0: f32,
+    cy0: f32,
+    cx1: f32,
+    cy1: f32,
+    x1: f32,
+    y1: f32,
+    depth: u32,
+) needs {} {
+    let d1x: f32 = 3.0f32 * cx0 - 2.0f32 * x0 - x1
+    let d1y: f32 = 3.0f32 * cy0 - 2.0f32 * y0 - y1
+    let d2x: f32 = 3.0f32 * cx1 - x0 - 2.0f32 * x1
+    let d2y: f32 = 3.0f32 * cy1 - y0 - 2.0f32 * y1
+    let err: f32 = std.f32.max(d1x * d1x + d1y * d1y, d2x * d2x + d2y * d2y)
+    if depth >= 7u32 || err <= 0.15f32 {
+        push_edge(mut edges, x0, y0, x1, y1)
+        return
+    }
+    let x01: f32 = 0.5f32 * (x0 + cx0)
+    let y01: f32 = 0.5f32 * (y0 + cy0)
+    let x12: f32 = 0.5f32 * (cx0 + cx1)
+    let y12: f32 = 0.5f32 * (cy0 + cy1)
+    let x23: f32 = 0.5f32 * (cx1 + x1)
+    let y23: f32 = 0.5f32 * (cy1 + y1)
+    let x012: f32 = 0.5f32 * (x01 + x12)
+    let y012: f32 = 0.5f32 * (y01 + y12)
+    let x123: f32 = 0.5f32 * (x12 + x23)
+    let y123: f32 = 0.5f32 * (y12 + y23)
+    let x0123: f32 = 0.5f32 * (x012 + x123)
+    let y0123: f32 = 0.5f32 * (y012 + y123)
+    flatten_cubic(mut edges, x0, y0, x01, y01, x012, y012, x0123, y0123, depth + 1u32)
+    flatten_cubic(mut edges, x0123, y0123, x123, y123, x23, y23, x1, y1, depth + 1u32)
+}
+
+priv struct RasterizedGlyph {
+    glyph_id: u16
+    width: u32
+    height: u32
+    bearing_x: f32
+    bearing_y: f32
+    advance_x: f32
+    alpha: Vec<u8>
+}
+
+@derive(Copy, Eq, Show)
+priv struct ScanCrossing {
+    x: f32
+    dir: i32
+}
+
+priv fn rasterize_glyph_outline(
+    outline: GlyphOutline,
+    scale: f32,
+    glyph_id: u16,
+    advance_x: f32,
+) -> RasterizedGlyph needs {} {
+    if outline.segments.is_empty() {
+        return RasterizedGlyph {
+            glyph_id,
+            width: 0u32,
+            height: 0u32,
+            bearing_x: 0.0f32,
+            bearing_y: 0.0f32,
+            advance_x,
+            alpha: [],
+        }
+    }
+
+    let ix0: i32 = std.f32.floor(outline.x_min * scale).to_i32() - 1i32
+    let iy0: i32 = std.f32.floor(-outline.y_max * scale).to_i32() - 1i32
+    let ix1: i32 = std.f32.ceil(outline.x_max * scale).to_i32() + 1i32
+    let iy1: i32 = std.f32.ceil(-outline.y_min * scale).to_i32() + 1i32
+
+    if ix1 <= ix0 || iy1 <= iy0 {
+        return RasterizedGlyph {
+            glyph_id,
+            width: 0u32,
+            height: 0u32,
+            bearing_x: 0.0f32,
+            bearing_y: 0.0f32,
+            advance_x,
+            alpha: [],
+        }
+    }
+
+    let w: u32 = (ix1 - ix0).to_u32()
+    let h: u32 = (iy1 - iy0).to_u32()
+    let off_x: f32 = ix0.to_f32()
+    let off_y: f32 = iy0.to_f32()
+
+    let edges: Vec<FlatEdge> = []
+    for i in 0u64..outline.segments.len() {
+        match outline.segments[i] {
+            .Line { x0, y0, x1, y1 } => {
+                push_edge(
+                    mut edges,
+                    x0 * scale - off_x,
+                    -y0 * scale - off_y,
+                    x1 * scale - off_x,
+                    -y1 * scale - off_y,
+                )
+            }
+            .Quad { x0, y0, cx, cy, x1, y1 } => {
+                flatten_quad(
+                    mut edges,
+                    x0 * scale - off_x,
+                    -y0 * scale - off_y,
+                    cx * scale - off_x,
+                    -cy * scale - off_y,
+                    x1 * scale - off_x,
+                    -y1 * scale - off_y,
+                    0u32,
+                )
+            }
+            .Cubic { x0, y0, cx0, cy0, cx1, cy1, x1, y1 } => {
+                flatten_cubic(
+                    mut edges,
+                    x0 * scale - off_x,
+                    -y0 * scale - off_y,
+                    cx0 * scale - off_x,
+                    -cy0 * scale - off_y,
+                    cx1 * scale - off_x,
+                    -cy1 * scale - off_y,
+                    x1 * scale - off_x,
+                    -y1 * scale - off_y,
+                    0u32,
+                )
+            }
+        }
+    }
+
+    let w_u64: u64 = w.to_u64()
+    let h_u64: u64 = h.to_u64()
+    let alpha: Vec<u8> = Vec.filled(w_u64 * h_u64, 0u8)
+    let row_cov: Vec<f32> = Vec.filled(w_u64, 0.0f32)
+    let crossings: Vec<ScanCrossing> = []
+    let sub_samples: u32 = 8u32
+    let sub_weight: f32 = 1.0f32 / sub_samples.to_f32()
+    let wf: f32 = w.to_f32()
+
+    for py in 0u32..h {
+        for px in 0u64..w_u64 {
+            row_cov[px] = 0.0f32
+        }
+        for s in 0u32..sub_samples {
+            let sy: f32 = py.to_f32() + (s.to_f32() + 0.5f32) * sub_weight
+            crossings.clear()
+            for ei in 0u64..edges.len() {
+                let e: FlatEdge = edges[ei]
+                let crosses_down: bool = e.y0 <= sy && e.y1 > sy
+                let crosses_up: bool = e.y1 <= sy && e.y0 > sy
+                if crosses_down || crosses_up {
+                    let t: f32 = (sy - e.y0) / (e.y1 - e.y0)
+                    let cx: f32 = e.x0 + t * (e.x1 - e.x0)
+                    let dir: i32 = if crosses_down { 1i32 } else { -1i32 }
+                    crossings.push(ScanCrossing { x: cx, dir })
+                }
+            }
+            if crossings.len() < 2u64 {
+                continue
+            }
+            crossings.sort_by { a, b =>
+                if a.x < b.x {
+                    .Less
+                } else if a.x > b.x {
+                    .Greater
+                } else {
+                    .Equal
+                }
+            }
+            let winding: i32 = 0i32
+            for ci in 0u64..(crossings.len() - 1u64) {
+                winding += crossings[ci].dir
+                if winding != 0i32 {
+                    let x_start: f32 = plasma.math.clamp_f32(crossings[ci].x, 0.0f32, wf)
+                    let x_end: f32 = plasma.math.clamp_f32(crossings[ci + 1u64].x, 0.0f32, wf)
+                    if x_end > x_start {
+                        let px0: u64 = std.f32.floor(x_start).to_u64()
+                        let px1: u64 = std.num.min(w_u64, std.f32.ceil(x_end).to_u64())
+                        for px in px0..px1 {
+                            let cov_l: f32 = std.f32.max(x_start, px.to_f32())
+                            let cov_r: f32 = std.f32.min(x_end, (px + 1u64).to_f32())
+                            if cov_r > cov_l {
+                                row_cov[px] += (cov_r - cov_l) * sub_weight
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let dst_row: u64 = py.to_u64() * w_u64
+        for px in 0u64..w_u64 {
+            let cov: f32 = plasma.math.clamp_f32(row_cov[px], 0.0f32, 1.0f32)
+            if cov > 0.0f32 {
+                alpha[dst_row + px] = plasma.math.clamp_f32(cov * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+            }
+        }
+    }
+
+    RasterizedGlyph {
+        glyph_id,
+        width: w,
+        height: h,
+        bearing_x: off_x,
+        bearing_y: -off_y,
+        advance_x,
+        alpha,
+    }
+}
+
+priv fn next_pow2_u32(v: u32) -> u32 needs {} {
+    let p: u32 = 64u32
+    while p < v && p < 4096u32 {
+        p = p * 2u32
+    }
+    p
+}
+
+/// Builds a shelf-packed `FontAtlas` from TrueType (`.ttf`) or OpenType CFF (`.otf`) bytes
+/// for the requested Unicode `codepoints` at `size_px` pixel height.
+pub fn build_font_atlas(
+    bytes: [u8],
+    size_px: f32,
+    codepoints: [u32],
+    atlas_id: u32,
+) -> FontAtlas fails { FontError } {
+    if !std.f32.is_finite(size_px) || size_px <= 0.0f32 {
+        fail .InvalidSize
+    }
+    let font: SfntFont = parse_sfnt(bytes)?
+    let scale: f32 = size_px / font.units_per_em.to_f32()
+
+    let cmap: Map<u32, u16> = Map.new()
+    let needed_gids: Set<u16> = Set.new()
+    let _ = needed_gids.insert(0u16)
+
+    for i in 0u64..codepoints.len() {
+        let cp: u32 = codepoints[i]
+        let gid: u16 = lookup_glyph_id(bytes, font, cp)
+        cmap.insert(cp, gid)
+        let _ = needed_gids.insert(gid)
+    }
+
+    // Parse GSUB ligatures and include ligature target glyphs whose components are all present.
+    let all_ligs: Vec<LigatureRule> = parse_gsub_ligatures(bytes, font)
+    let ligatures: Vec<LigatureRule> = []
+    for i in 0u64..all_ligs.len() {
+        let rule_ok: bool = for k in 0u64..all_ligs[i].components.len() {
+            if !needed_gids.contains(all_ligs[i].components[k]) {
+                break false
+            }
+        } else {
+            true
+        }
+        if rule_ok && all_ligs[i].ligature_glyph < font.num_glyphs {
+            let _ = needed_gids.insert(all_ligs[i].ligature_glyph)
+            ligatures.push(all_ligs[i].clone())
+        }
+    }
+
+    // Rasterize every unique glyph ID needed by the atlas.
+    let gid_list: [u16] = needed_gids.items_view()
+    let rasters: Vec<RasterizedGlyph> = Vec.with_capacity(gid_list.len())
+    let total_area: u64 = 0u64
+    let max_glyph_w: u32 = 16u32
+
+    for i in 0u64..gid_list.len() {
+        let gid: u16 = gid_list[i]
+        let (adv_u, _lsb) = read_glyph_h_metric(bytes, font, gid)
+        let adv_px: f32 = adv_u.to_f32() * scale
+        let outline: GlyphOutline = if font.is_cff {
+            decode_cff_glyph(bytes, font, gid) catch {
+                FontError.TruncatedData
+                | FontError.InvalidMagic
+                | FontError.MissingTable
+                | FontError.UnsupportedFormat
+                | FontError.InvalidGlyph
+                | FontError.InvalidCff
+                | FontError.InvalidSize
+                | FontError.InvalidFaceIndex => GlyphOutline.empty()
+            }
+        } else {
+            decode_ttf_glyph(bytes, font, gid) catch {
+                FontError.TruncatedData
+                | FontError.InvalidMagic
+                | FontError.MissingTable
+                | FontError.UnsupportedFormat
+                | FontError.InvalidGlyph
+                | FontError.InvalidCff
+                | FontError.InvalidSize
+                | FontError.InvalidFaceIndex => GlyphOutline.empty()
+            }
+        }
+        let rg: RasterizedGlyph = rasterize_glyph_outline(outline, scale, gid, adv_px)
+        total_area += (rg.width.to_u64() + 2u64) * (rg.height.to_u64() + 2u64)
+        if rg.width + 2u32 > max_glyph_w {
+            max_glyph_w = rg.width + 2u32
+        }
+        rasters.push(rg)
+    }
+
+    // Shelf-pack glyphs with 1px transparent padding.
+    let est_side: u32 = std.f32.ceil(std.f32.sqrt(total_area.to_f32() * 1.35f32)).to_u32()
+    let atlas_w: u32 = next_pow2_u32(std.num.max(est_side, max_glyph_w))
+
+    let placements_x: Vec<u32> = Vec.with_capacity(rasters.len())
+    let placements_y: Vec<u32> = Vec.with_capacity(rasters.len())
+    let cur_x: u32 = 1u32
+    let cur_y: u32 = 1u32
+    let shelf_h: u32 = 0u32
+
+    for i in 0u64..rasters.len() {
+        let gw: u32 = rasters[i].width
+        let gh: u32 = rasters[i].height
+        if gw == 0u32 || gh == 0u32 {
+            placements_x.push(0u32)
+            placements_y.push(0u32)
+            continue
+        }
+        if cur_x + gw + 1u32 > atlas_w {
+            cur_x = 1u32
+            cur_y += shelf_h + 1u32
+            shelf_h = 0u32
+        }
+        placements_x.push(cur_x)
+        placements_y.push(cur_y)
+        cur_x += gw + 1u32
+        if gh > shelf_h {
+            shelf_h = gh
+        }
+    }
+
+    let atlas_h: u32 = next_pow2_u32(std.num.max(cur_y + shelf_h + 1u32, 16u32))
+    let pixels: Vec<u32> = Vec.filled(atlas_w.to_u64() * atlas_h.to_u64(), 0u32)
+    let glyphs: Map<u16, GlyphMetrics> = Map.new()
+    let inv_w: f32 = 1.0f32 / atlas_w.to_f32()
+    let inv_h: f32 = 1.0f32 / atlas_h.to_f32()
+
+    for i in 0u64..rasters.len() {
+        let gw: u32 = rasters[i].width
+        let gh: u32 = rasters[i].height
+        let px_off: u32 = placements_x[i]
+        let py_off: u32 = placements_y[i]
+
+        if gw > 0u32 && gh > 0u32 {
+            for gy in 0u32..gh {
+                let src_row: u64 = gy.to_u64() * gw.to_u64()
+                let dst_row: u64 = (py_off + gy).to_u64() * atlas_w.to_u64()
+                for gx in 0u32..gw {
+                    let a: u8 = rasters[i].alpha[src_row + gx.to_u64()]
+                    if a > 0u8 {
+                        pixels[dst_row + (px_off + gx).to_u64()] = plasma.rhi.pack_rgba(255u8, 255u8, 255u8, a)
+                    }
+                }
+            }
+        }
+
+        let metrics: GlyphMetrics = GlyphMetrics {
+            glyph_id: rasters[i].glyph_id,
+            uv_x: px_off.to_f32() * inv_w,
+            uv_y: py_off.to_f32() * inv_h,
+            uv_w: gw.to_f32() * inv_w,
+            uv_h: gh.to_f32() * inv_h,
+            width: gw.to_f32(),
+            height: gh.to_f32(),
+            bearing_x: rasters[i].bearing_x,
+            bearing_y: rasters[i].bearing_y,
+            advance_x: rasters[i].advance_x,
+        }
+        glyphs.insert(rasters[i].glyph_id, metrics)
+    }
+
+    // Collect kerning pairs: GPOS takes precedence, legacy `kern` fills remaining pairs.
+    let kern_pairs: Map<u32, f32> = Map.new()
+    let gpos_pairs: Vec<KernPair> = parse_gpos_kerning(bytes, font, scale, needed_gids)
+    for i in 0u64..gpos_pairs.len() {
+        let kp: KernPair = gpos_pairs[i]
+        kern_pairs.insert(kern_pair_key(kp.left, kp.right), kp.advance_delta)
+    }
+    let legacy_pairs: Vec<KernPair> = parse_kern_table(bytes, font, scale)
+    for i in 0u64..legacy_pairs.len() {
+        let kp: KernPair = legacy_pairs[i]
+        if needed_gids.contains(kp.left) && needed_gids.contains(kp.right) {
+            let key: u32 = kern_pair_key(kp.left, kp.right)
+            if !kern_pairs.contains(key) {
+                kern_pairs.insert(key, kp.advance_delta)
+            }
+        }
+    }
+
+    let ascent_px: f32 = font.ascent.to_f32() * scale
+    let descent_px: f32 = font.descent.to_f32() * scale
+    let line_gap_px: f32 = font.line_gap.to_f32() * scale
+    let raw_lh: f32 = ascent_px - descent_px + line_gap_px
+    let line_height: f32 = if raw_lh > 0.0f32 { raw_lh } else { size_px * 1.2f32 }
+
+    FontAtlas {
+        atlas_id,
+        is_bitmap: false,
+        size_px,
+        units_per_em: font.units_per_em,
+        ascent: ascent_px,
+        descent: descent_px,
+        line_gap: line_gap_px,
+        line_height,
+        image: GlyphAtlasImage {
+            width: atlas_w,
+            height: atlas_h,
+            rgba_pixels: pixels,
+        },
+        cmap,
+        glyphs,
+        kern_pairs,
+        ligatures,
+    }
+}
+
+/// Builds a `FontAtlas` for printable ASCII (`32..=126`) from TrueType or CFF font bytes.
+pub fn build_font_atlas_ascii(
+    bytes: [u8],
+    size_px: f32,
+    atlas_id: u32,
+) -> FontAtlas fails { FontError } {
+    let cps: Vec<u32> = Vec.with_capacity(95u64)
+    for cp in 32u32..127u32 {
+        cps.push(cp)
+    }
+    build_font_atlas(bytes, size_px, cps.view_of(), atlas_id)?
+}

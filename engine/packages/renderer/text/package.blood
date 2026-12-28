@@ -1,0 +1,17 @@
+/// `plasma.render_text`: pure bitmap, TrueType, and CFF font atlases, text layout, and `Text2D` ECS rendering (`caps: []`).
+Package {
+    name: "plasma.render_text"
+    caps: []
+    deps: [
+        Dep { name: "plasma.entity" }
+        Dep { name: "plasma.storage" }
+        Dep { name: "plasma.math" }
+        Dep { name: "plasma.rhi" }
+        Dep { name: "plasma.rhi.drawlist" }
+        Dep { name: "plasma.render_2d" }
+    ]
+    test_deps: [
+        Dep { name: "plasma.rhi.software" }
+        Dep { name: "image", source: .Blood }
+    ]
+}

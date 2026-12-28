@@ -228,6 +228,72 @@ pub fn SpriteAtlas.sample(atlas: SpriteAtlas, u: f32, v: f32) -> Rgba8 needs {} 
     )
 }
 
+/// Texture sampling filter for 2D software sprite rasterization.
+@derive(Copy, Eq, Hash, Show)
+pub enum SampleFilter {
+    Linear
+    Nearest
+}
+
+/// Associates a `DrawList2D` `atlas_id` with a `SpriteAtlas` and its sampling filter.
+pub struct AtlasBinding {
+    pub atlas_id: u32
+    pub filter: SampleFilter
+    pub atlas: SpriteAtlas
+}
+
+/// Constructs an `AtlasBinding` with bilinear (`Linear`) filtering.
+pub fn AtlasBinding.linear(atlas_id: u32, move atlas: SpriteAtlas) -> AtlasBinding needs {} {
+    AtlasBinding { atlas_id, filter: .Linear, atlas }
+}
+
+/// Constructs an `AtlasBinding` with nearest-neighbor (`Nearest`) filtering (ideal for pixel/bitmap fonts).
+pub fn AtlasBinding.nearest(atlas_id: u32, move atlas: SpriteAtlas) -> AtlasBinding needs {} {
+    AtlasBinding { atlas_id, filter: .Nearest, atlas }
+}
+
+/// Nearest-neighbor samples `atlas` at normalized `(u, v)` with clamp-to-edge addressing.
+pub fn SpriteAtlas.sample_nearest(atlas: SpriteAtlas, u: f32, v: f32) -> Rgba8 needs {} {
+    if atlas.width == 0u32 || atlas.height == 0u32 {
+        return Rgba8.new(255u8, 255u8, 255u8, 255u8)
+    }
+    let w_u64: u64 = atlas.width.to_u64()
+    let h_u64: u64 = atlas.height.to_u64()
+    if atlas.pixels.len() < w_u64 * h_u64 {
+        return Rgba8.new(255u8, 255u8, 255u8, 255u8)
+    }
+    let cu: f32 = plasma.math.clamp_f32(u, 0.0f32, 1.0f32)
+    let cv: f32 = plasma.math.clamp_f32(v, 0.0f32, 1.0f32)
+    let max_x: i64 = atlas.width.to_i64() - 1i64
+    let max_y: i64 = atlas.height.to_i64() - 1i64
+    let xi: i64 = std.f32.floor(cu * atlas.width.to_f32()).to_i64()
+    let yi: i64 = std.f32.floor(cv * atlas.height.to_f32()).to_i64()
+    let x: u64 = std.num.clamp(xi, 0i64, max_x).to_u64()
+    let y: u64 = std.num.clamp(yi, 0i64, max_y).to_u64()
+    atlas.pixels[y * w_u64 + x]
+}
+
+priv fn sample_bound_atlas(
+    atlas: Option<SpriteAtlas>,
+    atlases: [AtlasBinding],
+    atlas_id: u32,
+    u: f32,
+    v: f32,
+) -> Rgba8 needs {} {
+    for i in 0..atlases.len() {
+        if atlases[i].atlas_id == atlas_id {
+            return match atlases[i].filter {
+                .Linear => atlases[i].atlas.sample(u, v),
+                .Nearest => atlases[i].atlas.sample_nearest(u, v),
+            }
+        }
+    }
+    match atlas {
+        .Some(at) => at.sample(u, v),
+        .None => Rgba8.new(255u8, 255u8, 255u8, 255u8),
+    }
+}
+
 // --- 2D Instanced SDF & Sprite Rasterizer ---
 
 priv fn world_to_screen_2d(frame: Frame2DInput, wx: f32, wy: f32) -> (f32, f32) needs {} {
@@ -245,6 +311,7 @@ priv fn rasterize_2d_instance(
     frame: Frame2DInput,
     inst: Instance2DInput,
     atlas: Option<SpriteAtlas>,
+    atlases: [AtlasBinding],
     scale_x: f32,
     scale_y: f32,
 ) needs {} {
@@ -384,10 +451,7 @@ priv fn rasterize_2d_instance(
                     let local_v: f32 = ly * inv_h2 + 0.5f32
                     let u: f32 = inst.uv_x + local_u * inst.uv_w
                     let v: f32 = inst.uv_y + local_v * inst.uv_h
-                    let tex: Rgba8 = match atlas {
-                        .Some(at) => at.sample(u, v),
-                        .None => Rgba8.new(255u8, 255u8, 255u8, 255u8),
-                    }
+                    let tex: Rgba8 = sample_bound_atlas(atlas, atlases, inst.atlas_id, u, v)
                     let tr: u8 = ((base_col.r.to_u64() * tex.r.to_u64() + 127u64) / 255u64).to_u8()
                     let tg: u8 = ((base_col.g.to_u64() * tex.g.to_u64() + 127u64) / 255u64).to_u8()
                     let tb: u8 = ((base_col.b.to_u64() * tex.b.to_u64() + 127u64) / 255u64).to_u8()
@@ -410,6 +474,18 @@ pub fn rasterize_2d_frame(
     instances: [Instance2DInput],
     atlas: Option<SpriteAtlas>,
 ) needs {} {
+    let empty: Vec<AtlasBinding> = []
+    rasterize_2d_frame_with_atlases(mut fb, frame, instances, atlas, empty.view_of())
+}
+
+/// Internal 2D frame rasterizer resolving per-instance `atlas_id` against `atlases` (falling back to `atlas`).
+pub fn rasterize_2d_frame_with_atlases(
+    mut fb: Framebuffer,
+    frame: Frame2DInput,
+    instances: [Instance2DInput],
+    atlas: Option<SpriteAtlas>,
+    atlases: [AtlasBinding],
+) needs {} {
     fb.clear(Rgba8.from_packed(frame.clear_rgba))
     if fb.width == 0u32 || fb.height == 0u32 {
         return
@@ -420,6 +496,6 @@ pub fn rasterize_2d_frame(
     let scale_y: f32 = fb.height.to_f32() / vh
 
     for i in 0..instances.len() {
-        rasterize_2d_instance(mut fb, frame, instances[i], atlas, scale_x, scale_y)
+        rasterize_2d_instance(mut fb, frame, instances[i], atlas, atlases, scale_x, scale_y)
     }
 }
