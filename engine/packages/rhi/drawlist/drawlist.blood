@@ -270,3 +270,64 @@ pub struct Vertex3D {
     pub tangent_z: f32
     pub tangent_w: f32
 }
+
+// --- Optional Section Table & Texture Upload ABI Constants (`needs {}`) ---
+
+/// Optional section kind identifying a `TextureUploadDesc[]` table + aligned pixel payload.
+pub const DRAW_LIST_SECTION_TEXTURE_UPLOADS: u32 = 1u32
+/// Byte size of `DrawListSection` (`4 * 4 = 16` bytes).
+pub const DRAW_LIST_SECTION_BYTES: u32 = 16u32
+/// Byte size of `TextureUploadDesc` (`12 * 4 = 48` bytes).
+pub const TEXTURE_UPLOAD_DESC_BYTES: u32 = 48u32
+/// Reserved `Instance2D.atlas_id` identifying the procedural fallback sprite atlas.
+pub const TEXTURE_ID_PROCEDURAL_ATLAS: u32 = 0u32
+
+/// Nearest-neighbor texture sampling filter (`minFilter` / `magFilter = nearest`).
+pub const TEX_FILTER_NEAREST: u32 = 0u32
+/// Bilinear texture sampling filter (`minFilter` / `magFilter = linear`).
+pub const TEX_FILTER_LINEAR: u32 = 1u32
+
+/// Clamp-to-edge texture address mode.
+pub const TEX_WRAP_CLAMP_TO_EDGE: u32 = 0u32
+/// Repeating texture address mode.
+pub const TEX_WRAP_REPEAT: u32 = 1u32
+/// Mirrored-repeat texture address mode.
+pub const TEX_WRAP_MIRRORED_REPEAT: u32 = 2u32
+
+/// Unorm 8-bit RGBA texture pixel format (`rgba8unorm`).
+pub const TEX_FORMAT_RGBA8_UNORM: u32 = 0u32
+/// sRGB 8-bit RGBA texture pixel format (`rgba8unorm-srgb`).
+pub const TEX_FORMAT_RGBA8_SRGB: u32 = 1u32
+
+/// `TextureUploadDesc.flags` bit: destroy / evict the texture at `texture_slot` instead of uploading pixels.
+pub const TEX_UPLOAD_FLAG_REMOVE: u32 = 1u32
+
+// --- `@repr(C)` Optional Section & Texture Upload Structures (`needs {}`) ---
+
+/// Stable 16-byte `@repr(C)` optional section descriptor addressed by `DrawListHeader.pad0` / `pad1`.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq, Hash, Show)
+pub struct DrawListSection {
+    pub kind: u32
+    pub offset_bytes: u32
+    pub byte_length: u32
+    pub count: u32
+}
+
+/// Stable 48-byte `@repr(C)` GPU texture upload or removal descriptor.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq, Hash, Show)
+pub struct TextureUploadDesc {
+    pub texture_slot: u32
+    pub generation: u32
+    pub width: u32
+    pub height: u32
+    pub format: u32
+    pub filter_mode: u32
+    pub wrap_u: u32
+    pub wrap_v: u32
+    pub data_offset_bytes: u32
+    pub data_bytes: u32
+    pub revision: u32
+    pub flags: u32
+}

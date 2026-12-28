@@ -1,0 +1,295 @@
+namespace plasma.rhi.texture
+
+priv fn make_solid_texels(count: u64, t: Texel) -> Vec<Texel> needs {} {
+    let out: Vec<Texel> = Vec.with_capacity<Texel>(count)
+    let i: u64 = 0u64
+    while i < count {
+        out.push(t)
+        i += 1u64
+    }
+    out
+}
+
+test "TextureId procedural, atlas_id, and u64 round-trip" {
+    let proc_id: TextureId = TextureId.procedural()
+    assert proc_id.is_procedural()
+    assert proc_id.index == 0u32
+    assert proc_id.generation == 0u32
+    assert proc_id.to_atlas_id() == plasma.rhi.drawlist.TEXTURE_ID_PROCEDURAL_ATLAS
+    assert TextureId.from_u64(proc_id.to_u64()) == proc_id
+
+    let real_id: TextureId = TextureId { index: 5u32, generation: 3u32 }
+    assert !real_id.is_procedural()
+    assert real_id.to_atlas_id() == 6u32
+    assert TextureId.from_u64(real_id.to_u64()) == real_id
+}
+
+test "TextureFilter, TextureWrap, TextureColorSpace ABI round-trip and Texel packing" {
+    assert TextureFilter.from_abi(TextureFilter.Nearest.to_abi()) == .Nearest
+    assert TextureFilter.from_abi(TextureFilter.Linear.to_abi()) == .Linear
+
+    assert TextureWrap.from_abi(TextureWrap.ClampToEdge.to_abi()) == .ClampToEdge
+    assert TextureWrap.from_abi(TextureWrap.Repeat.to_abi()) == .Repeat
+    assert TextureWrap.from_abi(TextureWrap.MirroredRepeat.to_abi()) == .MirroredRepeat
+
+    assert TextureColorSpace.from_abi(TextureColorSpace.Linear.to_abi()) == .Linear
+    assert TextureColorSpace.from_abi(TextureColorSpace.Srgb.to_abi()) == .Srgb
+
+    let px: Texel = Texel.new(0x12u8, 0x34u8, 0x56u8, 0x78u8)
+    let packed: u32 = px.to_packed()
+    assert packed == 0x1234_5678u32
+    assert Texel.from_packed(packed) == px
+}
+
+test "TextureRegistry generational lifecycle, slot reuse, stale rejection, and retirement" {
+    let reg: TextureRegistry = TextureRegistry.with_limits(2u32, 2u32)
+    assert reg.alive_count() == 0u32
+    assert reg.slot_count() == 0u32
+    assert !reg.is_alive(TextureId.procedural())
+    assert reg.resolve_slot(0u32).is_none()
+
+    let t0: TextureId = reg.create_rgba(
+        1u32,
+        1u32,
+        move make_solid_texels(1u64, Texel.new(255u8, 0u8, 0u8, 255u8)),
+        .Srgb,
+        TextureSampler.linear_clamp(),
+    )?
+
+    assert t0.index == 0u32
+    assert t0.generation == 1u32
+    assert t0.to_atlas_id() == 1u32
+    assert reg.is_alive(t0)
+    assert reg.alive_count() == 1u32
+    assert reg.slot_count() == 1u32
+    assert reg.resolve_slot(1u32) == .Some(t0)
+
+    // Remove t0 -> slot 0 bumped to generation 2 and recycled
+    reg.remove(t0)?
+    assert !reg.is_alive(t0)
+    assert reg.alive_count() == 0u32
+    assert reg.resolve_slot(1u32).is_none()
+    assert reg.meta(t0).is_none()
+    assert reg.pixels_view(t0).is_none()
+
+    // Stale ID rejected on remove and set_sampler
+    let stale_rm: Result<(), TextureError> = try reg.remove(t0)
+    assert stale_rm == .Err(.StaleGeneration)
+    let stale_sm: Result<(), TextureError> = try reg.set_sampler(t0, TextureSampler.pixel_art())
+    assert stale_sm == .Err(.StaleGeneration)
+
+    // Procedural and out-of-range IDs rejected
+    let proc_rm: Result<(), TextureError> = try reg.remove(TextureId.procedural())
+    assert proc_rm == .Err(.StaleGeneration)
+    let oob_rm: Result<(), TextureError> = try reg.remove(TextureId { index: 99u32, generation: 1u32 })
+    assert oob_rm == .Err(.InvalidIndex)
+
+    // Reuse slot 0 with generation 2
+    let t0_gen2: TextureId = reg.create_rgba(
+        1u32,
+        1u32,
+        move make_solid_texels(1u64, Texel.new(0u8, 255u8, 0u8, 255u8)),
+        .Linear,
+        TextureSampler.nearest_clamp(),
+    )?
+    assert t0_gen2.index == 0u32
+    assert t0_gen2.generation == 2u32
+    assert !reg.is_alive(t0)
+    assert reg.is_alive(t0_gen2)
+
+    // Remove at max_generation == 2 -> slot 0 permanently retired
+    reg.remove(t0_gen2)?
+
+    // Allocate slot 1 (gen 1), then slot table is full (slot 0 retired, slot 1 live, max_slots == 2)
+    let t1: TextureId = reg.create_rgba(
+        1u32,
+        1u32,
+        move make_solid_texels(1u64, Texel.new(0u8, 0u8, 255u8, 255u8)),
+        .Srgb,
+        TextureSampler.pixel_art(),
+    )?
+    assert t1.index == 1u32
+    assert t1.generation == 1u32
+
+    let exhausted: Result<TextureId, TextureError> = try reg.create_rgba(
+        1u32,
+        1u32,
+        move make_solid_texels(1u64, Texel.new(1u8, 2u8, 3u8, 4u8)),
+        .Srgb,
+        TextureSampler.pixel_art(),
+    )
+    assert exhausted == .Err(.RegistryExhausted)
+}
+
+test "TextureRegistry rejects invalid dimensions and pixel count mismatches" {
+    let reg: TextureRegistry = TextureRegistry.new()
+    let bad_dim: Result<TextureId, TextureError> = try reg.create_rgba(
+        0u32,
+        4u32,
+        move [],
+        .Linear,
+        TextureSampler.linear_clamp(),
+    )
+    assert bad_dim == .Err(.InvalidDimensions)
+
+    let bad_count: Result<TextureId, TextureError> = try reg.create_rgba(
+        2u32,
+        2u32,
+        move make_solid_texels(3u64, Texel.new(0u8, 0u8, 0u8, 255u8)),
+        .Linear,
+        TextureSampler.linear_clamp(),
+    )
+    assert bad_count == .Err(.PixelCountMismatch)
+}
+
+test "TextureRegistry PNG round-trip decode and invalid bytes DecodeFailed" {
+    let raw_bytes: Vec<u8> = [
+        255u8, 0u8, 0u8, 255u8,
+        0u8, 255u8, 0u8, 255u8,
+        0u8, 0u8, 255u8, 255u8,
+        255u8, 255u8, 0u8, 128u8,
+    ]
+    let src_img: image.Image = image.Image { w: 2u32, h: 2u32, pixels: move raw_bytes }
+    let png_bytes: Vec<u8> = image.png_encode(src_img)?
+
+    let reg: TextureRegistry = TextureRegistry.new()
+    let id: TextureId = reg.decode_bytes(
+        png_bytes.view_of(),
+        .Srgb,
+        TextureSampler.pixel_art(),
+    )?
+
+    let .Some(m) = reg.meta(id) else {
+        assert false
+        return
+    }
+    assert m.width == 2u32
+    assert m.height == 2u32
+    assert m.color_space == .Srgb
+
+    let .Some(px) = reg.pixels_view(id) else {
+        assert false
+        return
+    }
+    assert px.len() == 4u64
+    assert px[0] == Texel.new(255u8, 0u8, 0u8, 255u8)
+    assert px[1] == Texel.new(0u8, 255u8, 0u8, 255u8)
+    assert px[2] == Texel.new(0u8, 0u8, 255u8, 255u8)
+    assert px[3] == Texel.new(255u8, 255u8, 0u8, 128u8)
+
+    // Invalid PNG bytes fail with DecodeFailed
+    let garbage: Vec<u8> = [0xDEu8, 0xADu8, 0xBEu8, 0xEFu8]
+    let bad: Result<TextureId, TextureError> = try reg.decode_bytes(
+        garbage.view_of(),
+        .Srgb,
+        TextureSampler.linear_clamp(),
+    )
+    assert bad is .Err(.DecodeFailed { .. })
+
+    // Strict pixel cap rejects 2x2 image with DecodeFailed { cause: .PixelLimit { .. } }
+    let capped: Result<TextureId, TextureError> = try reg.decode_bytes_with_caps(
+        png_bytes.view_of(),
+        image.Caps { max_pixels: 2u64, max_chunks: image.DEFAULT_MAX_CHUNKS },
+        .Srgb,
+        TextureSampler.pixel_art(),
+    )
+    assert capped is .Err(.DecodeFailed { .. })
+}
+
+test "sRGB to linear and linear to sRGB round-trip across all 256 byte values" {
+    assert srgb_u8_to_linear(0u8) == 0.0f32
+    assert srgb_u8_to_linear(255u8) == 1.0f32
+    assert linear_to_srgb_u8(0.0f32) == 0u8
+    assert linear_to_srgb_u8(1.0f32) == 255u8
+    assert linear_to_srgb_u8(-0.5f32) == 0u8
+    assert linear_to_srgb_u8(1.5f32) == 255u8
+
+    let i: u32 = 0u32
+    while i < 256u32 {
+        let b: u8 = i.to_u8()
+        let lin: f32 = srgb_u8_to_linear(b)
+        let back: u8 = linear_to_srgb_u8(lin)
+        assert back == b
+        i += 1u32
+    }
+}
+
+test "TextureRegistry software sampling: Nearest vs Linear and Clamp/Repeat/MirroredRepeat" {
+    let reg: TextureRegistry = TextureRegistry.new()
+    // 2x1 texture: left = (0, 0, 0, 255), right = (200, 100, 50, 255)
+    let texels_nearest: Vec<Texel> = [
+        Texel.new(0u8, 0u8, 0u8, 255u8),
+        Texel.new(200u8, 100u8, 50u8, 255u8),
+    ]
+    let id_near: TextureId = reg.create_rgba(
+        2u32,
+        1u32,
+        move texels_nearest,
+        .Linear,
+        TextureSampler.nearest_clamp(),
+    )?
+
+    // Nearest clamp
+    assert reg.sample(id_near, 0.25f32, 0.5f32) == .Some(Texel.new(0u8, 0u8, 0u8, 255u8))
+    assert reg.sample(id_near, 0.75f32, 0.5f32) == .Some(Texel.new(200u8, 100u8, 50u8, 255u8))
+    assert reg.sample(id_near, -0.5f32, 0.5f32) == .Some(Texel.new(0u8, 0u8, 0u8, 255u8))
+    assert reg.sample(id_near, 1.5f32, 0.5f32) == .Some(Texel.new(200u8, 100u8, 50u8, 255u8))
+    assert reg.sample_slot(id_near.to_atlas_id(), 0.75f32, 0.5f32) == .Some(Texel.new(200u8, 100u8, 50u8, 255u8))
+    assert reg.sample_slot(0u32, 0.5f32, 0.5f32).is_none()
+
+    // Repeat wrap: u = 1.25 wraps to 0.25 (left texel), u = -0.25 wraps to 0.75 (right texel)
+    reg.set_sampler(id_near, TextureSampler.nearest_repeat())?
+    assert reg.sample(id_near, 1.25f32, 0.5f32) == .Some(Texel.new(0u8, 0u8, 0u8, 255u8))
+    assert reg.sample(id_near, -0.25f32, 0.5f32) == .Some(Texel.new(200u8, 100u8, 50u8, 255u8))
+
+    // MirroredRepeat wrap: u = 1.25 mirrors to 0.75 (right texel), u = -0.25 mirrors to 0.25 (left texel)
+    reg.set_sampler(
+        id_near,
+        TextureSampler { filter: .Nearest, wrap_u: .MirroredRepeat, wrap_v: .MirroredRepeat },
+    )?
+    assert reg.sample(id_near, 1.25f32, 0.5f32) == .Some(Texel.new(200u8, 100u8, 50u8, 255u8))
+    assert reg.sample(id_near, -0.25f32, 0.5f32) == .Some(Texel.new(0u8, 0u8, 0u8, 255u8))
+
+    // Linear filter: midpoint u = 0.5 blends 50/50 between (0,0,0,255) and (200,100,50,255) -> (100,50,25,255)
+    reg.set_sampler(id_near, TextureSampler.linear_clamp())?
+    assert reg.sample(id_near, 0.5f32, 0.5f32) == .Some(Texel.new(100u8, 50u8, 25u8, 255u8))
+}
+
+test "TextureRegistry pending upload queue: create, set_sampler, remove, clear, mark_all_dirty" {
+    let reg: TextureRegistry = TextureRegistry.new()
+    assert reg.pending_upload_count() == 0u64
+
+    let id1: TextureId = reg.create_rgba(
+        1u32,
+        1u32,
+        move make_solid_texels(1u64, Texel.new(10u8, 20u8, 30u8, 255u8)),
+        .Srgb,
+        TextureSampler.linear_clamp(),
+    )?
+    let id2: TextureId = reg.create_rgba(
+        1u32,
+        1u32,
+        move make_solid_texels(1u64, Texel.new(40u8, 50u8, 60u8, 255u8)),
+        .Linear,
+        TextureSampler.pixel_art(),
+    )?
+
+    reg.set_sampler(id1, TextureSampler.nearest_repeat())?
+    reg.remove(id2)?
+
+    assert reg.pending_upload_count() == 4u64
+    let pending: [TextureUploadEntry] = reg.pending_uploads_view()
+    assert pending[0] == TextureUploadEntry { id: id1, kind: .Upload, revision: 1u32 }
+    assert pending[1] == TextureUploadEntry { id: id2, kind: .Upload, revision: 1u32 }
+    assert pending[2] == TextureUploadEntry { id: id1, kind: .Upload, revision: 2u32 }
+    assert pending[3] == TextureUploadEntry { id: id2, kind: .Remove, revision: 2u32 }
+
+    reg.clear_pending_uploads()
+    assert reg.pending_upload_count() == 0u64
+
+    // mark_all_dirty re-queues only live textures (id1 at revision 2)
+    reg.mark_all_dirty()
+    assert reg.pending_upload_count() == 1u64
+    let dirty: [TextureUploadEntry] = reg.pending_uploads_view()
+    assert dirty[0] == TextureUploadEntry { id: id1, kind: .Upload, revision: 2u32 }
+}

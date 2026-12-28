@@ -8,5 +8,6 @@ Package {
         Dep { name: "plasma.math" }
         Dep { name: "plasma.rhi" }
         Dep { name: "plasma.rhi.drawlist" }
+        Dep { name: "plasma.rhi.texture" }
     ]
 }

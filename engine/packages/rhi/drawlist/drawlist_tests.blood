@@ -92,3 +92,23 @@ test "abi.C and abi.Wgsl declarations verify 2D and 3D draw-list layouts" {
     assert w_desc.contains("MeshDesc3D") && w_desc.contains("16")
     assert w_vert.contains("Vertex3D") && w_vert.contains("48")
 }
+
+test "DrawListSection and TextureUploadDesc C-ABI and WGSL layouts" {
+    assert std.mem.size_of<DrawListSection>() == DRAW_LIST_SECTION_BYTES.to_u64()
+    assert std.mem.size_of<DrawListSection>() == 16u64
+    assert std.mem.align_of<DrawListSection>() == 4u64
+
+    assert std.mem.size_of<TextureUploadDesc>() == TEXTURE_UPLOAD_DESC_BYTES.to_u64()
+    assert std.mem.size_of<TextureUploadDesc>() == 48u64
+    assert std.mem.align_of<TextureUploadDesc>() == 4u64
+
+    let c_sec: str = abi.C.c_decl(Option<DrawListSection>.None)
+    let c_tex: str = abi.C.c_decl(Option<TextureUploadDesc>.None)
+    assert c_sec.contains("DrawListSection") && c_sec.contains("16")
+    assert c_tex.contains("TextureUploadDesc") && c_tex.contains("48")
+
+    let w_sec: str = abi.Wgsl.wgsl_decl(Option<DrawListSection>.None)
+    let w_tex: str = abi.Wgsl.wgsl_decl(Option<TextureUploadDesc>.None)
+    assert w_sec.contains("DrawListSection") && w_sec.contains("16")
+    assert w_tex.contains("TextureUploadDesc") && w_tex.contains("48")
+}

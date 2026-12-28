@@ -196,4 +196,180 @@ test "Sprite.atlas_tile UV math and fallback" {
     assert approx_eq(fallback.uv_y, 0.0f32, 0.0001f32)
     assert approx_eq(fallback.uv_w, 1.0f32, 0.0001f32)
     assert approx_eq(fallback.uv_h, 1.0f32, 0.0001f32)
+    assert fallback.texture.is_procedural()
+}
+
+test "Sprite.textured, textured_region, with_texture, and atlas_id mapping" {
+    let reg: plasma.rhi.texture.TextureRegistry = plasma.rhi.texture.TextureRegistry.new()
+    let tex0: plasma.rhi.texture.TextureId = reg.create_rgba(
+        1u32,
+        1u32,
+        [plasma.rhi.texture.Texel.new(255u8, 0u8, 0u8, 255u8)],
+        .Srgb,
+        plasma.rhi.texture.TextureSampler.pixel_art(),
+    )?
+    let tex1: plasma.rhi.texture.TextureId = reg.create_rgba(
+        1u32,
+        1u32,
+        [plasma.rhi.texture.Texel.new(0u8, 255u8, 0u8, 255u8)],
+        .Linear,
+        plasma.rhi.texture.TextureSampler.linear_repeat(),
+    )?
+
+    let white: u32 = plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8)
+    let proc_sprite: Sprite = Sprite.new(16.0f32, 16.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, white)
+    assert proc_sprite.texture.is_procedural()
+    assert proc_sprite.texture.to_atlas_id() == 0u32
+
+    let full_sprite: Sprite = Sprite.textured(32.0f32, 48.0f32, tex0, white)
+    assert full_sprite.texture == tex0
+    assert approx_eq(full_sprite.uv_x, 0.0f32, 0.0001f32)
+    assert approx_eq(full_sprite.uv_y, 0.0f32, 0.0001f32)
+    assert approx_eq(full_sprite.uv_w, 1.0f32, 0.0001f32)
+    assert approx_eq(full_sprite.uv_h, 1.0f32, 0.0001f32)
+
+    let reg_sprite: Sprite = Sprite.textured_region(24.0f32, 24.0f32, tex1, 0.25f32, 0.5f32, 0.5f32, 0.25f32, white)
+    assert reg_sprite.texture == tex1
+    assert approx_eq(reg_sprite.uv_x, 0.25f32, 0.0001f32)
+    assert approx_eq(reg_sprite.uv_y, 0.5f32, 0.0001f32)
+    assert approx_eq(reg_sprite.uv_w, 0.5f32, 0.0001f32)
+    assert approx_eq(reg_sprite.uv_h, 0.25f32, 0.0001f32)
+
+    let rebound: Sprite = Sprite.with_texture(Sprite.with_layer(proc_sprite, 7), tex1)
+    assert rebound.texture == tex1
+    assert rebound.layer == 7
+
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.new()
+    let quads: plasma.storage.SparseSet<Quad> = plasma.storage.SparseSet.new()
+    let sprites: plasma.storage.SparseSet<Sprite> = plasma.storage.SparseSet.new()
+
+    let e0: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e0, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+    sprites.insert(e0, Sprite.with_layer(proc_sprite, 0))
+
+    let e1: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e1, plasma.math.Transform2D.new(10.0f32, 0.0f32))
+    sprites.insert(e1, Sprite.with_layer(full_sprite, 1))
+
+    let e2: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e2, plasma.math.Transform2D.new(20.0f32, 0.0f32))
+    sprites.insert(e2, Sprite.with_layer(reg_sprite, 2))
+
+    let list: DrawList2D = DrawList2D.new()
+    let cam: Camera2D = Camera2D.new(640u32, 480u32)
+    sys_build_draw_list(transforms, quads, sprites, cam, 0.0f32, mut list)
+
+    let insts: [plasma.rhi.drawlist.Instance2D] = list.instances_view()
+    assert insts.len() == 3u64
+    assert insts[0].atlas_id == 0u32
+    assert insts[1].atlas_id == 1u32
+    assert insts[2].atlas_id == 2u32
+}
+
+test "DrawList2D texture upload sections, alignment, descriptors, and empty fallback" {
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.new()
+    let quads: plasma.storage.SparseSet<Quad> = plasma.storage.SparseSet.new()
+    let sprites: plasma.storage.SparseSet<Sprite> = plasma.storage.SparseSet.new()
+    let reg: plasma.rhi.texture.TextureRegistry = plasma.rhi.texture.TextureRegistry.new()
+
+    let t0_pixels: Vec<plasma.rhi.texture.Texel> = [
+        plasma.rhi.texture.Texel.new(255u8, 0u8, 0u8, 255u8),
+        plasma.rhi.texture.Texel.new(0u8, 255u8, 0u8, 255u8),
+        plasma.rhi.texture.Texel.new(0u8, 0u8, 255u8, 255u8),
+        plasma.rhi.texture.Texel.new(255u8, 255u8, 0u8, 255u8),
+    ]
+    let tex0: plasma.rhi.texture.TextureId = reg.create_rgba(
+        2u32,
+        2u32,
+        move t0_pixels,
+        .Srgb,
+        plasma.rhi.texture.TextureSampler {
+            filter: .Linear,
+            wrap_u: .Repeat,
+            wrap_v: .MirroredRepeat,
+        },
+    )?
+
+    let t1_pixels: Vec<plasma.rhi.texture.Texel> = [
+        plasma.rhi.texture.Texel.new(10u8, 20u8, 30u8, 255u8),
+    ]
+    let tex1: plasma.rhi.texture.TextureId = reg.create_rgba(
+        1u32,
+        1u32,
+        move t1_pixels,
+        .Linear,
+        plasma.rhi.texture.TextureSampler.pixel_art(),
+    )?
+    reg.remove(tex1)?
+
+    let e0: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e0, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+    sprites.insert(e0, Sprite.textured(32.0f32, 32.0f32, tex0, plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8)))
+
+    let list: DrawList2D = DrawList2D.new()
+    let cam: Camera2D = Camera2D.new(800u32, 600u32)
+    sys_build_draw_list_with_textures(transforms, quads, sprites, cam, 0.25f32, reg, mut list)
+
+    // Note: tex1 was created then removed before clearing pending uploads, so pending_uploads has:
+    //   [0]: Upload tex0 (alive)
+    //   [1]: Upload tex1 (dead, skipped because meta/pixels_view return .None)
+    //   [2]: Remove tex1 (staged with TEX_UPLOAD_FLAG_REMOVE)
+    let h: plasma.rhi.drawlist.DrawListHeader = list.header()
+    assert h.pad0 > 0u32
+    assert h.pad0 % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert h.pad1 == 1u32
+    assert h.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+
+    let sections: [plasma.rhi.drawlist.DrawListSection] = list.sections_view()
+    assert sections.len() == 1u64
+    assert sections[0].kind == plasma.rhi.drawlist.DRAW_LIST_SECTION_TEXTURE_UPLOADS
+    assert sections[0].offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert sections[0].offset_bytes == h.pad0 + plasma.rhi.WEBGPU_ROW_ALIGN
+    assert sections[0].count == 2u32
+
+    let uploads: [plasma.rhi.drawlist.TextureUploadDesc] = list.texture_uploads_view()
+    assert uploads.len() == 2u64
+
+    let u0: plasma.rhi.drawlist.TextureUploadDesc = uploads[0]
+    assert u0.texture_slot == 1u32
+    assert u0.generation == tex0.generation
+    assert u0.width == 2u32
+    assert u0.height == 2u32
+    assert u0.format == plasma.rhi.drawlist.TEX_FORMAT_RGBA8_SRGB
+    assert u0.filter_mode == plasma.rhi.drawlist.TEX_FILTER_LINEAR
+    assert u0.wrap_u == plasma.rhi.drawlist.TEX_WRAP_REPEAT
+    assert u0.wrap_v == plasma.rhi.drawlist.TEX_WRAP_MIRRORED_REPEAT
+    assert u0.data_bytes == 16u32
+    assert u0.data_offset_bytes == sections[0].offset_bytes + 2u32 * plasma.rhi.drawlist.TEXTURE_UPLOAD_DESC_BYTES
+    assert u0.revision == 1u32
+    assert u0.flags == 0u32
+    assert list.texture_upload_pixel_start(0u64) == 0u64
+
+    let u1: plasma.rhi.drawlist.TextureUploadDesc = uploads[1]
+    assert u1.texture_slot == 2u32
+    assert u1.generation == tex1.generation
+    assert u1.width == 0u32
+    assert u1.height == 0u32
+    assert u1.data_bytes == 0u32
+    assert u1.data_offset_bytes == 0u32
+    assert u1.flags == plasma.rhi.drawlist.TEX_UPLOAD_FLAG_REMOVE
+    assert list.texture_upload_pixel_start(1u64) == 4u64
+
+    assert sections[0].byte_length == 2u32 * plasma.rhi.drawlist.TEXTURE_UPLOAD_DESC_BYTES + 16u32
+    assert list.texture_pixels_view().len() == 4u64
+    assert list.texture_pixels_view()[0] == plasma.rhi.texture.Texel.new(255u8, 0u8, 0u8, 255u8)
+    assert list.texture_pixels_view()[3] == plasma.rhi.texture.Texel.new(255u8, 255u8, 0u8, 255u8)
+
+    // After clearing pending uploads, pad0 and pad1 return to 0 and no sections are emitted.
+    reg.clear_pending_uploads()
+    sys_build_draw_list_with_textures(transforms, quads, sprites, cam, 0.5f32, reg, mut list)
+    let h_empty: plasma.rhi.drawlist.DrawListHeader = list.header()
+    assert h_empty.pad0 == 0u32
+    assert h_empty.pad1 == 0u32
+    assert list.sections_view().len() == 0u64
+    assert list.texture_uploads_view().len() == 0u64
+    assert list.texture_pixels_view().len() == 0u64
+    assert h_empty.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
 }

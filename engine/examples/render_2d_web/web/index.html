@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Plasma ECS — 2D Renderer (WebGPU + Canvas 2D Fallback)</title>
+    <title>Plasma ECS — 2D Renderer (WebGPU / WebGL2 / Canvas 2D)</title>
     <style>
       :root {
         color-scheme: dark;
@@ -88,6 +88,10 @@
         color: var(--green);
         border-color: rgba(88, 228, 136, 0.35);
       }
+      .badge.backend[data-backend="webgl2"] {
+        color: var(--cyan);
+        border-color: rgba(82, 228, 248, 0.35);
+      }
       .badge.backend[data-backend="canvas2d"] {
         color: var(--amber);
         border-color: rgba(252, 218, 84, 0.35);
@@ -164,13 +168,14 @@
         <div class="title-group">
           <h1>Plasma ECS · 2D Renderer</h1>
           <span id="backend-badge" class="badge backend">Initializing…</span>
-          <button id="toggle-backend" class="toggle-btn" type="button">Use Canvas 2D</button>
+          <button id="toggle-backend" class="toggle-btn" type="button">Use WebGL2</button>
         </div>
         <div class="metrics">
           <span id="fps" class="badge fps">-- FPS</span>
           <span class="badge"><span class="label">Entities</span> <span id="entities">0</span></span>
           <span class="badge"><span class="label">Instances</span> <span id="instances">0</span></span>
           <span class="badge"><span class="label">Culled</span> <span id="culled">0</span></span>
+          <span class="badge"><span class="label">Textures</span> <span id="textures">0</span></span>
         </div>
       </header>
       <div class="stage-wrap">

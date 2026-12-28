@@ -15,6 +15,11 @@ Package {
         Dep { name: "plasma.platform.web" }
         Dep { name: "plasma.rhi" }
         Dep { name: "plasma.rhi.drawlist" }
+        Dep { name: "plasma.rhi.texture" }
         Dep { name: "plasma.render_2d" }
+        Dep { name: "image", source: .Blood }
+    ]
+    test_deps: [
+        Dep { name: "plasma.rhi.software" }
     ]
 }
