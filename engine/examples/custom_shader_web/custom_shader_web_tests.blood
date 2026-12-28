@@ -1,0 +1,81 @@
+namespace examples.custom_shader_web
+
+const GOLDEN_CUSTOM_SHADER_WEB: plasma.rhi.software.GoldenExpectation = plasma.rhi.software.GoldenExpectation {
+    width: 256u32,
+    height: 160u32,
+    checksum: 6586405749042379789u64,
+}
+
+priv const SNAPSHOT_CUSTOM_SHADER_WGSL_HASH: u64 = 14891543413004129025u64
+
+priv fn build_golden_fb() -> plasma.rhi.software.Framebuffer needs {} fails { plasma.render_shaders.ShaderError } {
+    let reg: plasma.render_shaders.ShaderRegistry = plasma.render_shaders.ShaderRegistry.new()
+    let sid: plasma.render_shaders.ShaderId = reg.load_source(DEMO_SHADER_WGSL)?
+    let bytes: Vec<u8> = reg.render_rgba8(
+        sid,
+        VIEWPORT_WIDTH,
+        VIEWPORT_HEIGHT,
+        DEMO_TIME,
+        1.0f32,
+        0.5f32,
+        0.5f32,
+        0.0f32,
+    )?
+    let fb: plasma.rhi.software.Framebuffer = plasma.rhi.software.Framebuffer.new(
+        VIEWPORT_WIDTH,
+        VIEWPORT_HEIGHT,
+    )
+    let pixels: u64 = VIEWPORT_WIDTH.to_u64() * VIEWPORT_HEIGHT.to_u64()
+    for i in 0..pixels {
+        let off: u64 = i * 4u64
+        fb.pixels[i] = plasma.rhi.software.Rgba8.new(
+            bytes[off],
+            bytes[off + 1u64],
+            bytes[off + 2u64],
+            bytes[off + 3u64],
+        )
+    }
+    fb
+}
+
+test "custom shader web WGSL, uniform packing, and CPU golden match" {
+    let reg: plasma.render_shaders.ShaderRegistry = plasma.render_shaders.ShaderRegistry.new()
+    let sid: plasma.render_shaders.ShaderId = reg.load_source(DEMO_SHADER_WGSL)?
+    let wgsl: str = reg.native_wgsl(sid)?
+    assert wgsl.contains("fn shade(uv: vec2f, px: vec2f) -> vec4f")
+    assert wgsl.contains("fn shader_vs(") && wgsl.contains("fn shader_fs(")
+    assert wgsl.contains("@group(0) @binding(0)") && wgsl.contains("@group(0) @binding(1)")
+    assert std.hash.fnv1a(wgsl) == SNAPSHOT_CUSTOM_SHADER_WGSL_HASH
+
+    let packed_opt: Option<plasma.render_shaders.PackedUniforms> = reg.pack_uniforms(
+        sid,
+        VIEWPORT_WIDTH,
+        VIEWPORT_HEIGHT,
+        DEMO_TIME,
+        1.0f32,
+        0.5f32,
+        0.5f32,
+        0.0f32,
+    )
+    assert packed_opt.is_some()
+    if packed_opt is .Some(packed) {
+        assert packed.frame.len() == 32u64
+        assert packed.params.len() == 32u64 && packed.params_size == 32u64
+    }
+
+    let fb1: plasma.rhi.software.Framebuffer = build_golden_fb()?
+    let fb2: plasma.rhi.software.Framebuffer = build_golden_fb()?
+    assert fb1.checksum() == fb2.checksum()
+    let report: plasma.rhi.software.GoldenResult = plasma.rhi.software.verify_golden(
+        fb1,
+        GOLDEN_CUSTOM_SHADER_WEB,
+    )
+    assert report.matched
+    let non_black: u64 = plasma.rhi.software.count_non_bg_pixels(
+        fb1,
+        plasma.rhi.software.Rgba8.new(0u8, 0u8, 0u8, 255u8),
+    )
+    assert non_black > 30000u64
+    let png_opt: Option<Vec<u8>> = (try plasma.rhi.software.encode_golden_png(fb1)).ok()
+    assert png_opt.is_some()
+}

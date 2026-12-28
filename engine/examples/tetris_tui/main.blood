@@ -2,26 +2,26 @@ namespace examples.tetris_tui
 
 // --- Tetris Grid -> Terminal Painting (`needs {}`) ---
 
-priv fn color_to_tui(color: examples.tetris_core.Color) -> tui.Color needs {} {
+priv fn color_to_tui(color: examples.tetris_core.Color) -> ui.tokens.PackedColor needs {} {
     match color {
-        .Default => tui.Color.default(),
-        .Black => tui.Color.ansi(terminal.ANSI_BLACK),
-        .Red => tui.Color.ansi(terminal.ANSI_RED),
-        .Green => tui.Color.ansi(terminal.ANSI_GREEN),
-        .Yellow => tui.Color.ansi(terminal.ANSI_YELLOW),
-        .Blue => tui.Color.ansi(terminal.ANSI_BLUE),
-        .Magenta => tui.Color.ansi(terminal.ANSI_MAGENTA),
-        .Cyan => tui.Color.ansi(terminal.ANSI_CYAN),
-        .White => tui.Color.ansi(terminal.ANSI_WHITE),
-        .BrightBlack => tui.Color.ansi(terminal.ANSI_BRIGHT_BLACK),
-        .BrightRed => tui.Color.ansi(terminal.ANSI_BRIGHT_RED),
-        .BrightGreen => tui.Color.ansi(terminal.ANSI_BRIGHT_GREEN),
-        .BrightYellow => tui.Color.ansi(terminal.ANSI_BRIGHT_YELLOW),
-        .BrightBlue => tui.Color.ansi(terminal.ANSI_BRIGHT_BLUE),
-        .BrightMagenta => tui.Color.ansi(terminal.ANSI_BRIGHT_MAGENTA),
-        .BrightCyan => tui.Color.ansi(terminal.ANSI_BRIGHT_CYAN),
-        .BrightWhite => tui.Color.ansi(terminal.ANSI_BRIGHT_WHITE),
-        .Rgb { r, g, b } => tui.Color.rgb(r, g, b),
+        .Default => ui.tokens.PackedColor.default(),
+        .Black => ui.tokens.PackedColor.ansi(terminal.ANSI_BLACK),
+        .Red => ui.tokens.PackedColor.ansi(terminal.ANSI_RED),
+        .Green => ui.tokens.PackedColor.ansi(terminal.ANSI_GREEN),
+        .Yellow => ui.tokens.PackedColor.ansi(terminal.ANSI_YELLOW),
+        .Blue => ui.tokens.PackedColor.ansi(terminal.ANSI_BLUE),
+        .Magenta => ui.tokens.PackedColor.ansi(terminal.ANSI_MAGENTA),
+        .Cyan => ui.tokens.PackedColor.ansi(terminal.ANSI_CYAN),
+        .White => ui.tokens.PackedColor.ansi(terminal.ANSI_WHITE),
+        .BrightBlack => ui.tokens.PackedColor.ansi(terminal.ANSI_BRIGHT_BLACK),
+        .BrightRed => ui.tokens.PackedColor.ansi(terminal.ANSI_BRIGHT_RED),
+        .BrightGreen => ui.tokens.PackedColor.ansi(terminal.ANSI_BRIGHT_GREEN),
+        .BrightYellow => ui.tokens.PackedColor.ansi(terminal.ANSI_BRIGHT_YELLOW),
+        .BrightBlue => ui.tokens.PackedColor.ansi(terminal.ANSI_BRIGHT_BLUE),
+        .BrightMagenta => ui.tokens.PackedColor.ansi(terminal.ANSI_BRIGHT_MAGENTA),
+        .BrightCyan => ui.tokens.PackedColor.ansi(terminal.ANSI_BRIGHT_CYAN),
+        .BrightWhite => ui.tokens.PackedColor.ansi(terminal.ANSI_BRIGHT_WHITE),
+        .Rgb { r, g, b } => ui.tokens.PackedColor.rgb(r, g, b),
     }
 }
 

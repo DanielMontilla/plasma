@@ -282,6 +282,16 @@ pub struct Vertex3D {
 
 /// Optional section kind identifying a `TextureUploadDesc[]` table + aligned pixel payload.
 pub const DRAW_LIST_SECTION_TEXTURE_UPLOADS: u32 = 1u32
+/// Optional 2D section kind identifying a `ShaderMaterialBinding[]` table.
+pub const DRAW_LIST_SECTION_SHADER_MATERIALS_2D: u32 = 2u32
+/// Optional 3D section kind identifying a `ShaderMaterialBinding[]` table.
+pub const SECTION_KIND_SHADER_MATERIALS_3D: u32 = 4u32
+/// Byte size of `ShaderMaterialBinding` (`4 * 4 = 16` bytes).
+pub const SHADER_MATERIAL_BINDING_BYTES: u32 = 16u32
+/// `Instance2D.flags` high bit: draw this instance with the bound custom shader material.
+pub const INSTANCE_2D_FLAG_SHADER_MATERIAL: u32 = 0x8000_0000u32
+/// `Instance3D.material_flags` high bit: draw this instance with the bound custom shader material.
+pub const MATERIAL_3D_FLAG_SHADER_MATERIAL: u32 = 0x8000_0000u32
 /// Byte size of `DrawListSection` (`4 * 4 = 16` bytes).
 pub const DRAW_LIST_SECTION_BYTES: u32 = 16u32
 /// Byte size of `TextureUploadDesc` (`12 * 4 = 48` bytes).
@@ -319,6 +329,16 @@ pub struct DrawListSection {
     pub offset_bytes: u32
     pub byte_length: u32
     pub count: u32
+}
+
+/// Stable 16-byte `@repr(C)` custom-shader material binding keyed by sorted instance index.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq, Hash, Show)
+pub struct ShaderMaterialBinding {
+    pub instance_index: u32
+    pub shader_slot: u32
+    pub shader_generation: u32
+    pub flags: u32
 }
 
 /// Stable 48-byte `@repr(C)` GPU texture upload or removal descriptor.

@@ -6,12 +6,23 @@ namespace plasma.rhi.software
 priv struct UnitVertex {
     pos: plasma.math.Vec3
     normal: plasma.math.Vec3
+    uv: plasma.math.Vec2
 }
 
 priv struct UnitTriangle {
     v0: UnitVertex
     v1: UnitVertex
     v2: UnitVertex
+}
+
+priv fn box_face_uv(n: plasma.math.Vec3, p: plasma.math.Vec3) -> plasma.math.Vec2 needs {} {
+    if std.f32.abs(n.z) > 0.5f32 {
+        plasma.math.Vec2.new(p.x + 0.5f32, p.y + 0.5f32)
+    } else if std.f32.abs(n.x) > 0.5f32 {
+        plasma.math.Vec2.new(p.z + 0.5f32, p.y + 0.5f32)
+    } else {
+        plasma.math.Vec2.new(p.x + 0.5f32, p.z + 0.5f32)
+    }
 }
 
 priv fn push_box_face(
@@ -22,10 +33,10 @@ priv fn push_box_face(
     c: plasma.math.Vec3,
     d: plasma.math.Vec3,
 ) needs {} {
-    let va: UnitVertex = UnitVertex { pos: a, normal: n }
-    let vb: UnitVertex = UnitVertex { pos: b, normal: n }
-    let vc: UnitVertex = UnitVertex { pos: c, normal: n }
-    let vd: UnitVertex = UnitVertex { pos: d, normal: n }
+    let va: UnitVertex = UnitVertex { pos: a, normal: n, uv: box_face_uv(n, a) }
+    let vb: UnitVertex = UnitVertex { pos: b, normal: n, uv: box_face_uv(n, b) }
+    let vc: UnitVertex = UnitVertex { pos: c, normal: n, uv: box_face_uv(n, c) }
+    let vd: UnitVertex = UnitVertex { pos: d, normal: n, uv: box_face_uv(n, d) }
     tris.push(UnitTriangle { v0: va, v1: vb, v2: vc })
     tris.push(UnitTriangle { v0: va, v1: vc, v2: vd })
 }
@@ -101,6 +112,7 @@ priv fn sphere_vertex(phi: f32, theta: f32) -> UnitVertex needs {} {
     UnitVertex {
         pos: plasma.math.Vec3.scale(n, 0.5f32),
         normal: n,
+        uv: plasma.math.Vec2.new(theta / plasma.math.TAU, phi / plasma.math.PI),
     }
 }
 
@@ -137,6 +149,7 @@ priv struct ClipVert3D {
     cw: f32
     world_pos: plasma.math.Vec3
     world_normal: plasma.math.Vec3
+    uv: plasma.math.Vec2
 }
 
 @derive(Copy)
@@ -147,6 +160,7 @@ priv struct ScreenVert3D {
     inv_w: f32
     world_pos: plasma.math.Vec3
     world_normal: plasma.math.Vec3
+    uv: plasma.math.Vec2
 }
 
 priv fn empty_clip_vert() -> ClipVert3D needs {} {
@@ -157,6 +171,7 @@ priv fn empty_clip_vert() -> ClipVert3D needs {} {
         cw: 1.0f32,
         world_pos: plasma.math.Vec3.zero(),
         world_normal: plasma.math.Vec3.unit_y(),
+        uv: plasma.math.Vec2.new(0.0f32, 0.0f32),
     }
 }
 
@@ -176,6 +191,7 @@ priv fn lerp_clip_vert(a: ClipVert3D, b: ClipVert3D, t: f32) -> ClipVert3D needs
         cw: a.cw + (b.cw - a.cw) * t,
         world_pos: plasma.math.Vec3.lerp(a.world_pos, b.world_pos, t),
         world_normal: plasma.math.Vec3.lerp(a.world_normal, b.world_normal, t),
+        uv: plasma.math.Vec2.new(a.uv.x + (b.uv.x - a.uv.x) * t, a.uv.y + (b.uv.y - a.uv.y) * t),
     }
 }
 
@@ -243,6 +259,7 @@ priv fn project_clip_vert_3d(cv: ClipVert3D, fw: f32, fh: f32) -> ScreenVert3D n
         inv_w,
         world_pos: cv.world_pos,
         world_normal: cv.world_normal,
+        uv: cv.uv,
     }
 }
 
@@ -320,6 +337,9 @@ priv fn rasterize_screen_tri_3d(
     base_g: f32,
     base_b: f32,
     base_a: u8,
+    has_material: bool,
+    material_index: i64,
+    materials: [MaterialLayer],
 ) needs {} {
     let a: ScreenVert3D = v0
     let b: ScreenVert3D = v1
@@ -384,7 +404,19 @@ priv fn rasterize_screen_tri_3d(
                 let d_idx: u64 = row_base + x.to_u64()
                 if z >= 0.0f32 && z <= 1.0f32 && d_idx < fb.depth.len() && z < fb.depth[d_idx] {
                     let denom: f32 = a.inv_w * b0 + b.inv_w * b1 + c.inv_w * b2
-                    if denom > 0.000000001f32 && base_a > 0u8 {
+                    if has_material {
+                        if denom > 0.000000001f32 {
+                            let inv_d: f32 = 1.0f32 / denom
+                            let pc0: f32 = a.inv_w * b0 * inv_d
+                            let pc1: f32 = b.inv_w * b1 * inv_d
+                            let pc2: f32 = c.inv_w * b2 * inv_d
+                            let u: f32 = a.uv.x * pc0 + b.uv.x * pc1 + c.uv.x * pc2
+                            let v: f32 = a.uv.y * pc0 + b.uv.y * pc1 + c.uv.y * pc2
+                            let mcol: Rgba8 = sample_material_layer(materials[material_index.to_u64()], u, v)
+                            fb.depth[d_idx] = z
+                            fb.set_pixel(x, y, mcol)
+                        }
+                    } else if denom > 0.000000001f32 && base_a > 0u8 {
                         let inv_d: f32 = 1.0f32 / denom
                         let pc0: f32 = a.inv_w * b0 * inv_d
                         let pc1: f32 = b.inv_w * b1 * inv_d
@@ -426,6 +458,7 @@ priv fn transform_to_clip(
         cw,
         world_pos: wp,
         world_normal: wn,
+        uv: v.uv,
     }
 }
 
@@ -434,10 +467,16 @@ priv fn rasterize_mesh_3d(
     frame: Frame3DInput,
     inst: Instance3DInput,
     tris: [UnitTriangle],
+    material_index: i64,
+    materials: [MaterialLayer],
 ) needs {} {
+    if material_index == -1i64 {
+        return
+    }
+    let has_material: bool = material_index >= 0i64
     let (base_r, base_g, base_b, base_af): (f32, f32, f32, f32) = plasma.rhi.unpack_rgba_f32(inst.rgba)
     let base_a: u8 = plasma.math.clamp_f32(base_af * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
-    if base_a == 0u8 {
+    if !has_material && base_a == 0u8 {
         return
     }
     let fw: f32 = fb.width.to_f32()
@@ -461,7 +500,20 @@ priv fn rasterize_mesh_3d(
                     for i in 1u64..(c3 - 1u64) {
                         let s1: ScreenVert3D = project_clip_vert_3d(p3[i], fw, fh)
                         let s2: ScreenVert3D = project_clip_vert_3d(p3[i + 1u64], fw, fh)
-                        rasterize_screen_tri_3d(mut fb, frame, s0, s1, s2, base_r, base_g, base_b, base_a)
+                        rasterize_screen_tri_3d(
+                            mut fb,
+                            frame,
+                            s0,
+                            s1,
+                            s2,
+                            base_r,
+                            base_g,
+                            base_b,
+                            base_a,
+                            has_material,
+                            material_index,
+                            materials,
+                        )
                     }
                 }
             }
@@ -476,7 +528,13 @@ priv fn rasterize_custom_mesh_3d(
     mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
     vertices: [plasma.rhi.drawlist.Vertex3D],
     indices: [u32],
+    material_index: i64,
+    materials: [MaterialLayer],
 ) needs {} {
+    if material_index == -1i64 {
+        return
+    }
+    let has_material: bool = material_index >= 0i64
     let desc_idx: u64 = inst.mesh_id.to_u64()
     if desc_idx >= mesh_descs.len() {
         return
@@ -492,7 +550,7 @@ priv fn rasterize_custom_mesh_3d(
 
     let (base_r, base_g, base_b, base_af): (f32, f32, f32, f32) = plasma.rhi.unpack_rgba_f32(inst.rgba)
     let base_a: u8 = plasma.math.clamp_f32(base_af * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
-    if base_a == 0u8 {
+    if !has_material && base_a == 0u8 {
         return
     }
     let fw: f32 = fb.width.to_f32()
@@ -513,14 +571,17 @@ priv fn rasterize_custom_mesh_3d(
         let u0: UnitVertex = UnitVertex {
             pos: plasma.math.Vec3.new(rv0.pos_x, rv0.pos_y, rv0.pos_z),
             normal: plasma.math.Vec3.new(rv0.normal_x, rv0.normal_y, rv0.normal_z),
+            uv: plasma.math.Vec2.new(rv0.uv_x, rv0.uv_y),
         }
         let u1: UnitVertex = UnitVertex {
             pos: plasma.math.Vec3.new(rv1.pos_x, rv1.pos_y, rv1.pos_z),
             normal: plasma.math.Vec3.new(rv1.normal_x, rv1.normal_y, rv1.normal_z),
+            uv: plasma.math.Vec2.new(rv1.uv_x, rv1.uv_y),
         }
         let u2: UnitVertex = UnitVertex {
             pos: plasma.math.Vec3.new(rv2.pos_x, rv2.pos_y, rv2.pos_z),
             normal: plasma.math.Vec3.new(rv2.normal_x, rv2.normal_y, rv2.normal_z),
+            uv: plasma.math.Vec2.new(rv2.uv_x, rv2.uv_y),
         }
         let poly: [ClipVert3D; 8] = [
             transform_to_clip(u0, inst.model, frame.view_proj),
@@ -538,7 +599,20 @@ priv fn rasterize_custom_mesh_3d(
                     for i in 1u64..(c3 - 1u64) {
                         let s1: ScreenVert3D = project_clip_vert_3d(p3[i], fw, fh)
                         let s2: ScreenVert3D = project_clip_vert_3d(p3[i + 1u64], fw, fh)
-                        rasterize_screen_tri_3d(mut fb, frame, s0, s1, s2, base_r, base_g, base_b, base_a)
+                        rasterize_screen_tri_3d(
+                            mut fb,
+                            frame,
+                            s0,
+                            s1,
+                            s2,
+                            base_r,
+                            base_g,
+                            base_b,
+                            base_a,
+                            has_material,
+                            material_index,
+                            materials,
+                        )
                     }
                 }
             }
@@ -555,16 +629,80 @@ priv fn rasterize_3d_pass(
     mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
     vertices: [plasma.rhi.drawlist.Vertex3D],
     indices: [u32],
+    material_by_instance: [i64],
+    materials: [MaterialLayer],
 ) needs {} {
     fb.clear(Rgba8.from_packed(frame.clear_rgba))
     for i in 0..instances.len() {
-        if instances[i].mesh_kind == MESH_KIND_BOX {
-            rasterize_mesh_3d(mut fb, frame, instances[i], box_tris)
-        } else if instances[i].mesh_kind == MESH_KIND_SPHERE {
-            rasterize_mesh_3d(mut fb, frame, instances[i], sphere_tris)
-        } else if instances[i].mesh_kind == MESH_KIND_CUSTOM {
-            rasterize_custom_mesh_3d(mut fb, frame, instances[i], mesh_descs, vertices, indices)
+        let mat_index: i64 = if i < material_by_instance.len() { material_by_instance[i] } else { -2i64 }
+        if mat_index == -1i64 {
+            continue
         }
+        if instances[i].mesh_kind == MESH_KIND_BOX {
+            rasterize_mesh_3d(mut fb, frame, instances[i], box_tris, mat_index, materials)
+        } else if instances[i].mesh_kind == MESH_KIND_SPHERE {
+            rasterize_mesh_3d(mut fb, frame, instances[i], sphere_tris, mat_index, materials)
+        } else if instances[i].mesh_kind == MESH_KIND_CUSTOM {
+            rasterize_custom_mesh_3d(mut fb, frame, instances[i], mesh_descs, vertices, indices, mat_index, materials)
+        }
+    }
+}
+
+priv fn rasterize_3d_frame_core(
+    mut fb: Framebuffer,
+    frame: Frame3DInput,
+    instances: [Instance3DInput],
+    mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
+    vertices: [plasma.rhi.drawlist.Vertex3D],
+    indices: [u32],
+    material_by_instance: [i64],
+    materials: [MaterialLayer],
+) needs {} {
+    if fb.width == 0u32 || fb.height == 0u32 {
+        return
+    }
+    let box_tris: Vec<UnitTriangle> = build_unit_box_triangles()
+    let sphere_tris: Vec<UnitTriangle> = build_unit_sphere_triangles(12u32, 16u32)
+
+    if frame.msaa_4x {
+        let msaa_fb: Framebuffer = Framebuffer.new(fb.width * 2u32, fb.height * 2u32)
+        msaa_fb.blend = fb.blend
+        rasterize_3d_pass(
+            mut msaa_fb,
+            frame,
+            instances,
+            box_tris.view_of(),
+            sphere_tris.view_of(),
+            mesh_descs,
+            vertices,
+            indices,
+            material_by_instance,
+            materials,
+        )
+        let resolved: Framebuffer = msaa_fb.resolve_msaa_2x()
+        for i in 0..fb.pixels.len() {
+            if i < resolved.pixels.len() {
+                fb.pixels[i] = resolved.pixels[i]
+            }
+        }
+        for i in 0..fb.depth.len() {
+            if i < resolved.depth.len() {
+                fb.depth[i] = resolved.depth[i]
+            }
+        }
+    } else {
+        rasterize_3d_pass(
+            mut fb,
+            frame,
+            instances,
+            box_tris.view_of(),
+            sphere_tris.view_of(),
+            mesh_descs,
+            vertices,
+            indices,
+            material_by_instance,
+            materials,
+        )
     }
 }
 
@@ -596,46 +734,67 @@ pub fn rasterize_3d_frame_with_meshes(
     vertices: [plasma.rhi.drawlist.Vertex3D],
     indices: [u32],
 ) needs {} {
+    let empty_map: Vec<i64> = []
+    let empty_materials: Vec<MaterialLayer> = []
+    rasterize_3d_frame_core(
+        mut fb,
+        frame,
+        instances,
+        mesh_descs,
+        vertices,
+        indices,
+        empty_map.view_of(),
+        empty_materials.view_of(),
+    )
+}
+
+/// Internal 3D frame rasterizer with custom shader material bindings for built-in meshes.
+pub fn rasterize_3d_frame_with_materials(
+    mut fb: Framebuffer,
+    frame: Frame3DInput,
+    instances: [Instance3DInput],
+    bindings: [plasma.rhi.drawlist.ShaderMaterialBinding],
+    shaders: plasma.render_shaders.ShaderRegistry,
+) needs {} {
+    let empty_descs: Vec<plasma.rhi.drawlist.MeshDesc3D> = Vec.new()
+    let empty_verts: Vec<plasma.rhi.drawlist.Vertex3D> = Vec.new()
+    let empty_indices: Vec<u32> = Vec.new()
+    rasterize_3d_frame_with_meshes_and_materials(
+        mut fb,
+        frame,
+        instances,
+        empty_descs.view_of(),
+        empty_verts.view_of(),
+        empty_indices.view_of(),
+        bindings,
+        shaders,
+    )
+}
+
+/// Internal 3D frame rasterizer with custom meshes and custom shader material bindings.
+pub fn rasterize_3d_frame_with_meshes_and_materials(
+    mut fb: Framebuffer,
+    frame: Frame3DInput,
+    instances: [Instance3DInput],
+    mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
+    vertices: [plasma.rhi.drawlist.Vertex3D],
+    indices: [u32],
+    bindings: [plasma.rhi.drawlist.ShaderMaterialBinding],
+    shaders: plasma.render_shaders.ShaderRegistry,
+) needs {} {
     if fb.width == 0u32 || fb.height == 0u32 {
         return
     }
-    let box_tris: Vec<UnitTriangle> = build_unit_box_triangles()
-    let sphere_tris: Vec<UnitTriangle> = build_unit_sphere_triangles(12u32, 16u32)
-
-    if frame.msaa_4x {
-        let msaa_fb: Framebuffer = Framebuffer.new(fb.width * 2u32, fb.height * 2u32)
-        msaa_fb.blend = fb.blend
-        rasterize_3d_pass(
-            mut msaa_fb,
-            frame,
-            instances,
-            box_tris.view_of(),
-            sphere_tris.view_of(),
-            mesh_descs,
-            vertices,
-            indices,
-        )
-        let resolved: Framebuffer = msaa_fb.resolve_msaa_2x()
-        for i in 0..fb.pixels.len() {
-            if i < resolved.pixels.len() {
-                fb.pixels[i] = resolved.pixels[i]
-            }
-        }
-        for i in 0..fb.depth.len() {
-            if i < resolved.depth.len() {
-                fb.depth[i] = resolved.depth[i]
-            }
-        }
-    } else {
-        rasterize_3d_pass(
-            mut fb,
-            frame,
-            instances,
-            box_tris.view_of(),
-            sphere_tris.view_of(),
-            mesh_descs,
-            vertices,
-            indices,
-        )
-    }
+    let layers: Vec<MaterialLayer> = build_material_layers(shaders, bindings, fb.width, fb.height, frame.time_sec)
+    let map: Vec<i64> = build_material_index_map(shaders, bindings, layers.view_of(), instances.len())
+    rasterize_3d_frame_core(
+        mut fb,
+        frame,
+        instances,
+        mesh_descs,
+        vertices,
+        indices,
+        map.view_of(),
+        layers.view_of(),
+    )
 }

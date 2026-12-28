@@ -373,3 +373,129 @@ test "DrawList2D texture upload sections, alignment, descriptors, and empty fall
     assert list.texture_pixels_view().len() == 0u64
     assert h_empty.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
 }
+
+test "custom shader slots on Quad and Sprite emit sorted bindings and 2D shader section" {
+    let sid_a: plasma.render_shaders.ShaderId = plasma.render_shaders.ShaderId { index: 0u32, generation: 1u32 }
+    let sid_b: plasma.render_shaders.ShaderId = plasma.render_shaders.ShaderId { index: 2u32, generation: 4u32 }
+
+    let quad: Quad = Quad.rect(20.0f32, 10.0f32, plasma.rhi.pack_rgba(255u8, 0u8, 0u8, 255u8))
+    assert quad.shader == .None
+    let shader_quad: Quad = Quad.with_shader(quad, sid_a)
+    assert shader_quad.shader == .Some(sid_a)
+    assert shader_quad.without_shader().shader == .None
+    let sprite: Sprite = Sprite.new(16.0f32, 16.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8))
+    assert sprite.shader == .None
+    let shader_sprite: Sprite = Sprite.with_shader(sprite, sid_b)
+    assert shader_sprite.shader == .Some(sid_b)
+    assert shader_sprite.without_shader().shader == .None
+    assert Sprite.with_layer(shader_sprite, 3).shader == .Some(sid_b)
+    assert Sprite.with_texture(shader_sprite, sprite.texture).shader == .Some(sid_b)
+
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.new()
+    let quads: plasma.storage.SparseSet<Quad> = plasma.storage.SparseSet.new()
+    let sprites: plasma.storage.SparseSet<Sprite> = plasma.storage.SparseSet.new()
+    let cam: Camera2D = Camera2D.new(320u32, 200u32)
+
+    let e0: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e0, plasma.math.Transform2D.new(-40.0f32, 0.0f32))
+    quads.insert(e0, Quad.with_layer(shader_quad, 5))
+
+    let e1: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e1, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+    sprites.insert(e1, Sprite.with_layer(shader_sprite, 1))
+
+    let e2: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e2, plasma.math.Transform2D.new(40.0f32, 0.0f32))
+    quads.insert(e2, Quad.with_layer(quad, 0))
+
+    let list: DrawList2D = DrawList2D.new()
+    sys_build_draw_list(transforms, quads, sprites, cam, 0.0f32, mut list)
+
+    let insts: [plasma.rhi.drawlist.Instance2D] = list.instances_view()
+    assert insts.len() == 3u64
+    // Sorted order: layer 0 quad, layer 1 sprite (shader), layer 5 quad (shader).
+    assert (insts[0].flags & plasma.rhi.drawlist.INSTANCE_2D_FLAG_SHADER_MATERIAL) == 0u32
+    assert (insts[1].flags & plasma.rhi.drawlist.INSTANCE_2D_FLAG_SHADER_MATERIAL) != 0u32
+    assert (insts[2].flags & plasma.rhi.drawlist.INSTANCE_2D_FLAG_SHADER_MATERIAL) != 0u32
+
+    let bindings: [plasma.rhi.drawlist.ShaderMaterialBinding] = list.shader_bindings_view()
+    assert bindings.len() == 2u64
+    assert bindings[0].instance_index == 1u32
+    assert bindings[0].shader_slot == sid_b.to_slot_code()
+    assert bindings[0].shader_generation == sid_b.generation
+    assert bindings[1].instance_index == 2u32
+    assert bindings[1].shader_slot == sid_a.to_slot_code()
+    assert bindings[1].shader_generation == sid_a.generation
+
+    let h: plasma.rhi.drawlist.DrawListHeader = list.header()
+    assert h.pad0 > 0u32 && h.pad0 % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert h.pad1 == 1u32
+    assert h.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    let sections: [plasma.rhi.drawlist.DrawListSection] = list.sections_view()
+    assert sections.len() == 1u64
+    assert sections[0].kind == plasma.rhi.drawlist.DRAW_LIST_SECTION_SHADER_MATERIALS_2D
+    assert sections[0].count == 2u32
+    assert sections[0].byte_length == 2u32 * plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES
+    assert sections[0].offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert sections[0].offset_bytes > h.pad0
+
+    // Explicit push_shader_instance preserves custom binding flags and sorts stably.
+    let list2: DrawList2D = DrawList2D.new()
+    list2.begin_frame(cam, 0.0f32)
+    let make_inst: plasma.rhi.drawlist.Instance2D = plasma.rhi.drawlist.Instance2D {
+        pos_x: 0.0f32,
+        pos_y: 0.0f32,
+        half_w: 8.0f32,
+        half_h: 8.0f32,
+        cos_rot: 1.0f32,
+        sin_rot: 0.0f32,
+        corner_radius: 0.0f32,
+        stroke_width: 0.0f32,
+        uv_x: 0.0f32,
+        uv_y: 0.0f32,
+        uv_w: 1.0f32,
+        uv_h: 1.0f32,
+        rgba: plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8),
+        kind: plasma.rhi.drawlist.INSTANCE_KIND_RECT,
+        atlas_id: 0u32,
+        flags: 0u32,
+    }
+    list2.push_shader_instance(5, make_inst, sid_a, 7u32)
+    list2.push_instance(0, make_inst)
+    list2.finish_frame()
+    let b2: [plasma.rhi.drawlist.ShaderMaterialBinding] = list2.shader_bindings_view()
+    assert b2.len() == 1u64 && b2[0].instance_index == 1u32 && b2[0].flags == 7u32
+    assert (list2.instances_view()[1].flags & plasma.rhi.drawlist.INSTANCE_2D_FLAG_SHADER_MATERIAL) != 0u32
+
+    // Texture and shader sections coexist in deterministic order.
+    let reg: plasma.rhi.texture.TextureRegistry = plasma.rhi.texture.TextureRegistry.new()
+    let _texid: plasma.rhi.texture.TextureId = reg.create_rgba(
+        1u32,
+        1u32,
+        [plasma.rhi.texture.Texel.new(255u8, 255u8, 255u8, 255u8)],
+        .Linear,
+        plasma.rhi.texture.TextureSampler.linear_repeat(),
+    )?
+    let list3: DrawList2D = DrawList2D.new()
+    list3.begin_frame(cam, 0.0f32)
+    list3.push_instance(0, make_inst)
+    list3.stage_texture_uploads(reg)
+    list3.finish_frame()
+    let s3: [plasma.rhi.drawlist.DrawListSection] = list3.sections_view()
+    assert s3.len() == 1u64 && s3[0].kind == plasma.rhi.drawlist.DRAW_LIST_SECTION_TEXTURE_UPLOADS
+
+    let list4: DrawList2D = DrawList2D.new()
+    list4.begin_frame(cam, 0.0f32)
+    list4.push_shader_instance(0, make_inst, sid_a, 0u32)
+    list4.stage_texture_uploads(reg)
+    list4.finish_frame()
+    let s4: [plasma.rhi.drawlist.DrawListSection] = list4.sections_view()
+    assert s4.len() == 2u64
+    assert s4[0].kind == plasma.rhi.drawlist.DRAW_LIST_SECTION_TEXTURE_UPLOADS
+    assert s4[1].kind == plasma.rhi.drawlist.DRAW_LIST_SECTION_SHADER_MATERIALS_2D
+    assert s4[1].offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert s4[1].byte_length == plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES
+    assert list4.header().pad1 == 2u32
+    assert list4.header().total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+}

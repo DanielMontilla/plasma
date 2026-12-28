@@ -20,6 +20,7 @@ const WEB_TARGET_NAMES = [
   "dino",
   "render2d",
   "lines",
+  "custom-shader",
   "pong",
   "tetris-web",
 ] as const
@@ -69,6 +70,12 @@ const TARGETS = {
     name: "lines",
     packageDir: "engine/examples/lines_showcase",
     wasmOutput: "engine/examples/lines_showcase/web/lines_showcase.wasm",
+  },
+  "custom-shader": {
+    kind: "web",
+    name: "custom-shader",
+    packageDir: "engine/examples/custom_shader_web",
+    wasmOutput: "engine/examples/custom_shader_web/web/custom_shader_web.wasm",
   },
   pong: {
     kind: "web",

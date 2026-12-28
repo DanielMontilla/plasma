@@ -15,11 +15,22 @@ pub enum MeshKind {
 pub struct Material3D {
     pub rgba: u32
     pub flags: u32
+    pub shader: Option<plasma.render_shaders.ShaderId>
 }
 
 /// Constructs a solid-color `Material3D` with zero material flags.
 pub fn Material3D.solid(rgba: u32) -> Material3D needs {} {
-    Material3D { rgba, flags: 0u32 }
+    Material3D { rgba, flags: 0u32, shader: .None }
+}
+
+/// Returns a copy of `m` bound to custom `shader`.
+pub fn Material3D.with_shader(m: Material3D, shader: plasma.render_shaders.ShaderId) -> Material3D needs {} {
+    Material3D { rgba: m.rgba, flags: m.flags, shader: .Some(shader) }
+}
+
+/// Returns a copy of `m` with its custom shader slot cleared.
+pub fn Material3D.without_shader(m: Material3D) -> Material3D needs {} {
+    Material3D { rgba: m.rgba, flags: m.flags, shader: .None }
 }
 
 /// Pure 3D mesh component rendered at an entity's `plasma.math.Transform3D`.
@@ -576,6 +587,7 @@ pub struct DrawList3D {
     priv uniforms: plasma.rhi.drawlist.SceneUniforms3D
     priv instances: Vec<plasma.rhi.drawlist.Instance3D>
     priv sections: Vec<plasma.rhi.drawlist.DrawListSectionDesc>
+    priv shader_bindings: Vec<plasma.rhi.drawlist.ShaderMaterialBinding>
     priv frustum: plasma.math.Frustum
 }
 
@@ -635,6 +647,7 @@ pub fn DrawList3D.with_capacity(cap: u64) -> DrawList3D needs {} {
         uniforms: default_uniforms_3d(),
         instances: Vec.with_capacity(cap),
         sections: Vec.with_capacity(4u64),
+        shader_bindings: Vec.with_capacity(16u64),
         frustum: plasma.math.Frustum.invalid(),
     }
 }
@@ -649,6 +662,7 @@ pub fn DrawList3D.begin_frame_with_settings(
 ) needs {} {
     list.instances.clear()
     list.sections.clear()
+    list.shader_bindings.clear()
 
     let vp: plasma.math.Mat4 = camera.view_projection_matrix()
     list.frustum = plasma.math.Frustum.from_view_proj(vp)
@@ -709,6 +723,25 @@ pub fn DrawList3D.push_instance(mut list: DrawList3D, move inst: plasma.rhi.draw
     list.instances.push(move inst)
 }
 
+/// Appends `inst` marked as a custom shader material draw and records its binding.
+pub fn DrawList3D.push_instance_with_shader(
+    mut list: DrawList3D,
+    move inst: plasma.rhi.drawlist.Instance3D,
+    shader: plasma.render_shaders.ShaderId,
+    flags: u32,
+) needs {} {
+    let idx: u32 = list.instances.len().to_u32()
+    let item: plasma.rhi.drawlist.Instance3D = inst
+    item.material_flags = item.material_flags | plasma.rhi.drawlist.MATERIAL_3D_FLAG_SHADER_MATERIAL
+    list.shader_bindings.push(plasma.rhi.drawlist.ShaderMaterialBinding {
+        instance_index: idx,
+        shader_slot: shader.to_slot_code(),
+        shader_generation: shader.generation,
+        flags,
+    })
+    list.instances.push(move item)
+}
+
 /// Finalizes the frame, aligning `total_bytes` to `plasma.rhi.WEBGPU_ROW_ALIGN`, incrementing `revision`,
 /// and synchronizing instance counts in the header and uniform block.
 pub fn DrawList3D.finish_frame(mut list: DrawList3D) needs {} {
@@ -727,6 +760,26 @@ pub fn DrawList3D.finish_frame(mut list: DrawList3D) needs {} {
     list.header.total_bytes = aligned_bytes
     list.header.section_table_offset_bytes = 0u32
     list.header.section_count = 0u32
+    list.sections.clear()
+
+    let shader_len: u64 = list.shader_bindings.len()
+    if shader_len > 0u64 {
+        let align: u32 = plasma.rhi.WEBGPU_ROW_ALIGN
+        let section_table_off: u32 = aligned_bytes
+        let after_table: u32 = section_table_off + plasma.rhi.drawlist.DRAW_LIST_SECTION_DESC_BYTES
+        let payload_off: u32 = plasma.rhi.align_up_u32(after_table, align) ?? after_table
+        let shader_count: u32 = shader_len.to_u32()
+        let payload_bytes: u32 = shader_count * plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES
+        list.sections.push(plasma.rhi.drawlist.DrawListSectionDesc {
+            kind: plasma.rhi.drawlist.SECTION_KIND_SHADER_MATERIALS_3D,
+            offset_bytes: payload_off,
+            count: shader_count,
+            stride_bytes: plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES,
+        })
+        list.header.section_table_offset_bytes = section_table_off
+        list.header.section_count = 1u32
+        list.header.total_bytes = plasma.rhi.align_up_u32(payload_off + payload_bytes, align) ?? (payload_off + payload_bytes)
+    }
 
     list.uniforms.instance_count = count
 }
@@ -734,14 +787,18 @@ pub fn DrawList3D.finish_frame(mut list: DrawList3D) needs {} {
 /// Finalizes the frame and records 256-byte-aligned mesh, vertex, and index section descriptors when `registry` is non-empty.
 pub fn DrawList3D.finish_frame_with_registry(mut list: DrawList3D, registry: MeshRegistry) needs {} {
     list.finish_frame()
-    list.sections.clear()
     if registry.is_empty() {
         return
     }
+    list.sections.clear()
 
     let align: u32 = plasma.rhi.WEBGPU_ROW_ALIGN
-    let section_table_off: u32 = list.header.total_bytes
-    let section_table_bytes: u32 = 3u32 * plasma.rhi.drawlist.DRAW_LIST_SECTION_DESC_BYTES
+    let count: u32 = list.instances.len().to_u32()
+    let base_bytes: u32 = plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES + count * plasma.rhi.drawlist.INSTANCE_3D_BYTES
+    let section_table_off: u32 = plasma.rhi.align_up_u32(base_bytes, align) ?? base_bytes
+    let has_shader: bool = list.shader_bindings.len() > 0u64
+    let section_count: u32 = if has_shader { 4u32 } else { 3u32 }
+    let section_table_bytes: u32 = section_count * plasma.rhi.drawlist.DRAW_LIST_SECTION_DESC_BYTES
     let descs_off: u32 = plasma.rhi.align_up_u32(section_table_off + section_table_bytes, align) ?? (section_table_off + section_table_bytes)
     let descs_count: u32 = registry.descs_view().len().to_u32()
     let descs_bytes: u32 = descs_count * plasma.rhi.drawlist.MESH_DESC_3D_BYTES
@@ -781,9 +838,30 @@ pub fn DrawList3D.finish_frame_with_registry(mut list: DrawList3D, registry: Mes
         },
     )
 
+    let mut_total: u32 = end_bytes
+    if has_shader {
+        let shader_count: u32 = list.shader_bindings.len().to_u32()
+        let payload_off: u32 = end_bytes
+        let payload_bytes: u32 = shader_count * plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES
+        list.sections.push(
+            plasma.rhi.drawlist.DrawListSectionDesc {
+                kind: plasma.rhi.drawlist.SECTION_KIND_SHADER_MATERIALS_3D,
+                offset_bytes: payload_off,
+                count: shader_count,
+                stride_bytes: plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES,
+            },
+        )
+        mut_total = plasma.rhi.align_up_u32(payload_off + payload_bytes, align) ?? (payload_off + payload_bytes)
+    }
+
     list.header.section_table_offset_bytes = section_table_off
-    list.header.section_count = 3u32
-    list.header.total_bytes = end_bytes
+    list.header.section_count = section_count
+    list.header.total_bytes = mut_total
+}
+
+/// Borrows the finalized custom-shader material bindings for the frame.
+pub fn DrawList3D.shader_bindings_view(list: DrawList3D) -> [plasma.rhi.drawlist.ShaderMaterialBinding] needs {} {
+    list.shader_bindings.view_of()
 }
 
 /// Borrows the optional 3D section descriptors recorded by `finish_frame_with_registry`.
@@ -843,15 +921,18 @@ pub fn sys_collect_meshes(
                         }
                     }
                     let model: plasma.math.Mat4 = t.to_mat4()
-                    list.push_instance(
-                        move plasma.rhi.drawlist.Instance3D {
-                            model: model.m,
-                            rgba: m.material.rgba,
-                            mesh_kind: plasma.rhi.drawlist.MESH_KIND_SPHERE,
-                            material_flags: m.material.flags,
-                            mesh_id: 0u32,
-                        },
-                    )
+                    let inst: plasma.rhi.drawlist.Instance3D = plasma.rhi.drawlist.Instance3D {
+                        model: model.m,
+                        rgba: m.material.rgba,
+                        mesh_kind: plasma.rhi.drawlist.MESH_KIND_SPHERE,
+                        material_flags: m.material.flags,
+                        mesh_id: 0u32,
+                    }
+                    if m.material.shader is .Some(shader_id) {
+                        list.push_instance_with_shader(move inst, shader_id, 0u32)
+                    } else {
+                        list.push_instance(move inst)
+                    }
                 },
                 .Box => {
                     let model: plasma.math.Mat4 = t.to_mat4()
@@ -861,15 +942,18 @@ pub fn sys_collect_meshes(
                             return
                         }
                     }
-                    list.push_instance(
-                        move plasma.rhi.drawlist.Instance3D {
-                            model: model.m,
-                            rgba: m.material.rgba,
-                            mesh_kind: plasma.rhi.drawlist.MESH_KIND_BOX,
-                            material_flags: m.material.flags,
-                            mesh_id: 0u32,
-                        },
-                    )
+                    let inst: plasma.rhi.drawlist.Instance3D = plasma.rhi.drawlist.Instance3D {
+                        model: model.m,
+                        rgba: m.material.rgba,
+                        mesh_kind: plasma.rhi.drawlist.MESH_KIND_BOX,
+                        material_flags: m.material.flags,
+                        mesh_id: 0u32,
+                    }
+                    if m.material.shader is .Some(shader_id) {
+                        list.push_instance_with_shader(move inst, shader_id, 0u32)
+                    } else {
+                        list.push_instance(move inst)
+                    }
                 },
                 .Custom { .. } => {},
             }
@@ -905,15 +989,18 @@ pub fn sys_collect_meshes_with_registry(
                         }
                     }
                     let model: plasma.math.Mat4 = t.to_mat4()
-                    list.push_instance(
-                        move plasma.rhi.drawlist.Instance3D {
-                            model: model.m,
-                            rgba: m.material.rgba,
-                            mesh_kind: plasma.rhi.drawlist.MESH_KIND_SPHERE,
-                            material_flags: m.material.flags,
-                            mesh_id: 0u32,
-                        },
-                    )
+                    let inst: plasma.rhi.drawlist.Instance3D = plasma.rhi.drawlist.Instance3D {
+                        model: model.m,
+                        rgba: m.material.rgba,
+                        mesh_kind: plasma.rhi.drawlist.MESH_KIND_SPHERE,
+                        material_flags: m.material.flags,
+                        mesh_id: 0u32,
+                    }
+                    if m.material.shader is .Some(shader_id) {
+                        list.push_instance_with_shader(move inst, shader_id, 0u32)
+                    } else {
+                        list.push_instance(move inst)
+                    }
                 },
                 .Box => {
                     let model: plasma.math.Mat4 = t.to_mat4()
@@ -923,15 +1010,18 @@ pub fn sys_collect_meshes_with_registry(
                             return
                         }
                     }
-                    list.push_instance(
-                        move plasma.rhi.drawlist.Instance3D {
-                            model: model.m,
-                            rgba: m.material.rgba,
-                            mesh_kind: plasma.rhi.drawlist.MESH_KIND_BOX,
-                            material_flags: m.material.flags,
-                            mesh_id: 0u32,
-                        },
-                    )
+                    let inst: plasma.rhi.drawlist.Instance3D = plasma.rhi.drawlist.Instance3D {
+                        model: model.m,
+                        rgba: m.material.rgba,
+                        mesh_kind: plasma.rhi.drawlist.MESH_KIND_BOX,
+                        material_flags: m.material.flags,
+                        mesh_id: 0u32,
+                    }
+                    if m.material.shader is .Some(shader_id) {
+                        list.push_instance_with_shader(move inst, shader_id, 0u32)
+                    } else {
+                        list.push_instance(move inst)
+                    }
                 },
                 .Custom { mesh_id } => {
                     let .Some(local_bounds) = registry.bounds(mesh_id) else {
@@ -944,15 +1034,18 @@ pub fn sys_collect_meshes_with_registry(
                             return
                         }
                     }
-                    list.push_instance(
-                        move plasma.rhi.drawlist.Instance3D {
-                            model: model.m,
-                            rgba: m.material.rgba,
-                            mesh_kind: plasma.rhi.drawlist.MESH_KIND_CUSTOM,
-                            material_flags: m.material.flags,
-                            mesh_id: mesh_id.id,
-                        },
-                    )
+                    let inst: plasma.rhi.drawlist.Instance3D = plasma.rhi.drawlist.Instance3D {
+                        model: model.m,
+                        rgba: m.material.rgba,
+                        mesh_kind: plasma.rhi.drawlist.MESH_KIND_CUSTOM,
+                        material_flags: m.material.flags,
+                        mesh_id: mesh_id.id,
+                    }
+                    if m.material.shader is .Some(shader_id) {
+                        list.push_instance_with_shader(move inst, shader_id, 0u32)
+                    } else {
+                        list.push_instance(move inst)
+                    }
                 },
             }
         }
