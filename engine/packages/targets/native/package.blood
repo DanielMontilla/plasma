@@ -1,0 +1,10 @@
+/// `plasma.target.native`: pure native target event ABI, input translation, and draw-list validation (`caps: []`).
+Package {
+    name: "plasma.target.native"
+    caps: []
+    deps: [
+        Dep { name: "plasma.input" }
+        Dep { name: "plasma.rhi.drawlist" }
+        Dep { name: "abi", source: .Blood }
+    ]
+}
