@@ -20,6 +20,13 @@ export const MOUSE_KIND_SCROLL_LEFT = 5;
 export const MOUSE_KIND_SCROLL_RIGHT = 6;
 export const MOUSE_KIND_LEAVE = 7;
 
+const BACKEND_ORDER = ["webgpu", "webgl2", "canvas2d"];
+const BACKEND_LABELS = {
+  webgpu: "WebGPU",
+  webgl2: "WebGL2",
+  canvas2d: "Canvas 2D",
+};
+
 const SPECIAL_KEY_MAP = new Map([
   ["ArrowUp", 0x00110001],
   ["ArrowDown", 0x00110002],
@@ -85,13 +92,14 @@ export async function mountRender2dWeb({
   entitiesEl,
   instancesEl,
   culledEl,
+  texturesEl,
   overlayEl,
   statusEl,
   wasmUrl = "./render_2d_web.wasm",
 } = {}) {
   const params = new URLSearchParams(window.location.search);
   const requestedBackend = params.get("backend");
-  const forceBackend = requestedBackend === "canvas2d" ? "canvas2d" : undefined;
+  const forceBackend = BACKEND_ORDER.includes(requestedBackend) ? requestedBackend : undefined;
 
   const [response, presenter] = await Promise.all([
     fetch(wasmUrl),
@@ -111,21 +119,17 @@ export async function mountRender2dWeb({
   }
 
   if (backendBadgeEl) {
-    backendBadgeEl.textContent =
-      presenter.backend === "webgpu" ? "WebGPU" : "Canvas 2D fallback";
+    backendBadgeEl.textContent = BACKEND_LABELS[presenter.backend] || presenter.backend;
     backendBadgeEl.dataset.backend = presenter.backend;
   }
 
   if (toggleBackendEl) {
-    const isForcedCanvas = forceBackend === "canvas2d";
-    toggleBackendEl.textContent = isForcedCanvas ? "Use WebGPU" : "Use Canvas 2D";
+    const activeIdx = Math.max(0, BACKEND_ORDER.indexOf(presenter.backend));
+    const nextBackend = BACKEND_ORDER[(activeIdx + 1) % BACKEND_ORDER.length];
+    toggleBackendEl.textContent = `Use ${BACKEND_LABELS[nextBackend]}`;
     toggleBackendEl.addEventListener("click", () => {
       const nextUrl = new URL(window.location.href);
-      if (isForcedCanvas) {
-        nextUrl.searchParams.delete("backend");
-      } else {
-        nextUrl.searchParams.set("backend", "canvas2d");
-      }
+      nextUrl.searchParams.set("backend", nextBackend);
       window.location.href = nextUrl.toString();
     });
   }
@@ -150,6 +154,9 @@ export async function mountRender2dWeb({
     if (entitiesEl) entitiesEl.textContent = String(exports.render2d_entity_count(handle));
     if (instancesEl) instancesEl.textContent = String(exports.render2d_instance_count(handle));
     if (culledEl) culledEl.textContent = String(exports.render2d_culled_count(handle));
+    if (texturesEl && typeof exports.render2d_texture_count === "function") {
+      texturesEl.textContent = String(exports.render2d_texture_count(handle));
+    }
     if (overlayEl) {
       overlayEl.textContent = exports.render2d_paused(handle) !== 0 ? "PAUSED — PRESS SPACE" : "";
     }
@@ -321,6 +328,7 @@ if (typeof document !== "undefined") {
   const entitiesEl = document.getElementById("entities");
   const instancesEl = document.getElementById("instances");
   const culledEl = document.getElementById("culled");
+  const texturesEl = document.getElementById("textures");
   const overlayEl = document.getElementById("overlay");
   const statusEl = document.getElementById("status");
 
@@ -333,6 +341,7 @@ if (typeof document !== "undefined") {
       entitiesEl,
       instancesEl,
       culledEl,
+      texturesEl,
       overlayEl,
       statusEl,
     }).catch((err) => {

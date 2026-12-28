@@ -13,19 +13,28 @@ test "initial scene builds valid GPU-aligned draw list with quads, sprites, and 
     assert hdr.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
     assert hdr.uniform_offset_bytes == plasma.rhi.drawlist.UNIFORM_OFFSET_BYTES
     assert hdr.instance_offset_bytes == plasma.rhi.drawlist.INSTANCE_OFFSET_BYTES
+    assert hdr.pad0 != 0u32
+    assert hdr.pad1 == 1u32
+    assert s.textures.alive_count() == 3u32
 
     let instances: [plasma.rhi.drawlist.Instance2D] = s.draw_list.instances_view()
     let quad_count: u32 = 0u32
-    let sprite_count: u32 = 0u32
+    let textured_sprite_count: u32 = 0u32
+    let procedural_sprite_count: u32 = 0u32
     for i in 0..instances.len() {
         if instances[i].kind == plasma.rhi.drawlist.INSTANCE_KIND_SPRITE {
-            sprite_count += 1u32
+            if instances[i].atlas_id == plasma.rhi.drawlist.TEXTURE_ID_PROCEDURAL_ATLAS {
+                procedural_sprite_count += 1u32
+            } else {
+                textured_sprite_count += 1u32
+            }
         } else {
             quad_count += 1u32
         }
     }
     assert quad_count > 0u32
-    assert sprite_count == 16u32
+    assert textured_sprite_count == 16u32
+    assert procedural_sprite_count == 8u32
 }
 
 test "keyboard pan, zoom, rotate, and pause update camera and state deterministically" {
@@ -157,6 +166,7 @@ test "pressing R resets camera transform and restores initial entity count" {
     let _ = s.step(now + 13u64 * TICK_INTERVAL_NS)
 
     assert s.entities.alive_count() == initial_entities
+    assert s.textures.alive_count() == 3u32
     assert s.camera.x == 0.0f32
     assert s.camera.y == 0.0f32
     assert s.camera.zoom == 1.0f32
@@ -209,4 +219,48 @@ test "event-based click preserves exact press coordinates even if mouse moves be
     assert s.push_mouse(plasma.platform.web.MOUSE_KIND_SCROLL_UP, 0u32, 100, 100, 0u32)
     let _ = s.step(now + 2u64 * TICK_INTERVAL_NS)
     assert s.camera.zoom > zoom_before
+}
+
+test "PNG sprite scene renders deterministically via software rasterizer and encodes golden PNG" {
+    let s: Render2DSession = Render2DSession.new(480u32, 300u32, 42u64)
+
+    assert s.textures.alive_count() == 3u32
+    assert s.draw_list.texture_uploads_view().len() == 3u64
+    assert s.draw_list.header().pad1 == 1u32
+
+    let fb1: plasma.rhi.software.Framebuffer = plasma.rhi.software.Framebuffer.new(480u32, 300u32)
+    plasma.rhi.software.rasterize_2d_with_textures(
+        mut fb1,
+        s.draw_list.header(),
+        s.draw_list.uniforms(),
+        s.draw_list.instances_view(),
+        s.textures,
+        .Some(plasma.rhi.software.SpriteAtlas.procedural_4x4(64u32)),
+    )
+
+    let fb2: plasma.rhi.software.Framebuffer = plasma.rhi.software.Framebuffer.new(480u32, 300u32)
+    plasma.rhi.software.rasterize_2d_with_textures(
+        mut fb2,
+        s.draw_list.header(),
+        s.draw_list.uniforms(),
+        s.draw_list.instances_view(),
+        s.textures,
+        .Some(plasma.rhi.software.SpriteAtlas.procedural_4x4(64u32)),
+    )
+
+    let expected: plasma.rhi.software.GoldenExpectation = plasma.rhi.software.GoldenExpectation {
+        width: 480u32,
+        height: 300u32,
+        checksum: fb1.checksum(),
+    }
+    let result: plasma.rhi.software.GoldenResult = plasma.rhi.software.verify_golden(fb2, expected)
+    assert result.matched
+    assert result.non_bg_pixels > 0u64
+
+    let png_bytes: Vec<u8> = plasma.rhi.software.encode_golden_png(fb1)?
+    assert png_bytes.len() > 8u64
+    assert png_bytes[0] == 0x89u8
+    assert png_bytes[1] == 0x50u8
+    assert png_bytes[2] == 0x4Eu8
+    assert png_bytes[3] == 0x47u8
 }
