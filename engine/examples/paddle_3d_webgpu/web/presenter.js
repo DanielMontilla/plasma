@@ -18,6 +18,18 @@ export const RENDER_FLAG_3D_SPECULAR = 8;
 export const RENDER_FLAG_3D_BACKFACE_CULL = 16;
 export const RENDER_FLAGS_3D_DEFAULT = 31;
 
+export const SECTION_KIND_POST_FX_3D = 5;
+export const POST_FX_PASS_BYTES = 32;
+
+export const POST_FX_KIND_PASSTHROUGH = 0;
+export const POST_FX_KIND_BLOOM = 1;
+export const POST_FX_KIND_CRT_SCANLINE = 2;
+export const POST_FX_KIND_CHROMATIC_ABERRATION = 3;
+export const POST_FX_KIND_VIGNETTE_GRADE = 4;
+export const POST_FX_KIND_AGX_TONEMAP = 5;
+export const POST_FX_KIND_DUAL_KAWASE_DOWN = 6;
+export const POST_FX_KIND_DUAL_KAWASE_UP = 7;
+
 export const DEFAULT_RENDERER_SETTINGS = Object.freeze({
   msaa4x: true,
   blueprintGrid: true,
@@ -27,6 +39,7 @@ export const DEFAULT_RENDERER_SETTINGS = Object.freeze({
   exposure: 1.0,
   resolutionScale: 1.0,
   floorY: -2.6,
+  postFxPreset: 1,
 });
 
 export function settingsToFlags(settings) {
@@ -97,6 +110,8 @@ export function readDrawList3DView(memory, headerPtr) {
     instanceStrideBytes,
     culledCount: hdr[12],
     totalBytes: hdr[13],
+    sectionTableOffsetBytes: hdr[14],
+    sectionCount: hdr[15],
     pad0: hdr[14],
     pad1: hdr[15],
   };
@@ -113,12 +128,44 @@ export function readDrawList3DView(memory, headerPtr) {
   );
   const instanceU32 = new Uint32Array(memory.buffer, ptr + instanceOffsetBytes, instanceWords);
 
+  let postFxPasses = [];
+  if (header.sectionCount > 0 && header.sectionTableOffsetBytes > 0) {
+    const secWords = new Uint32Array(memory.buffer, ptr + header.sectionTableOffsetBytes, header.sectionCount * 4);
+    for (let s = 0; s < header.sectionCount; s++) {
+      const kind = secWords[s * 4];
+      const offsetBytes = secWords[s * 4 + 1];
+      const count = secWords[s * 4 + 2];
+      const strideBytes = secWords[s * 4 + 3];
+      if (kind === SECTION_KIND_POST_FX_3D && strideBytes === POST_FX_PASS_BYTES && count > 0) {
+        const passBytes = count * POST_FX_PASS_BYTES;
+        const passU32 = new Uint32Array(memory.buffer, ptr + offsetBytes, passBytes >>> 2);
+        const passF32 = new Float32Array(memory.buffer, ptr + offsetBytes, passBytes >>> 2);
+        const parsed = [];
+        for (let i = 0; i < count; i++) {
+          const o = i * 8;
+          parsed.push({
+            kind: passU32[o],
+            flags: passU32[o + 1],
+            p0: passF32[o + 2],
+            p1: passF32[o + 3],
+            p2: passF32[o + 4],
+            p3: passF32[o + 5],
+            tintRgba: passU32[o + 6],
+            pad: passU32[o + 7],
+          });
+        }
+        postFxPasses = parsed;
+      }
+    }
+  }
+
   return {
     header,
     uniformBytesView,
     uniformF32,
     instanceBytesView,
     instanceU32,
+    postFxPasses,
   };
 }
 
@@ -296,7 +343,7 @@ struct RenderExtraUniforms {
   flags: u32,
   exposure: f32,
   floor_y: f32,
-  pad0: f32,
+  post_fx_active: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: SceneUniforms3D;
@@ -394,6 +441,9 @@ fn fs_bg(in: BgVertexOut) -> @location(0) vec4<f32> {
     color = mix(color, floor_col, floor_mask);
   }
 
+  if (r.post_fx_active > 0.5) {
+    return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+  }
   let exposed = color * r.exposure;
   return vec4<f32>(clamp(exposed, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
@@ -443,7 +493,7 @@ struct RenderExtraUniforms {
   flags: u32,
   exposure: f32,
   floor_y: f32,
-  pad0: f32,
+  post_fx_active: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: SceneUniforms3D;
@@ -522,8 +572,233 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     lit = mix(lit, u.clear_color.rgb, fog_factor);
   }
 
+  if (r.post_fx_active > 0.5) {
+    return vec4<f32>(max(lit, vec3<f32>(0.0)), in.color.a);
+  }
   lit = lit * r.exposure;
   return vec4<f32>(clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0)), in.color.a);
+}
+`;
+
+export const WGSL_POST_FX = /* wgsl */ `
+struct PostFxPass {
+  kind: u32,
+  flags: u32,
+  p0: f32,
+  p1: f32,
+  p2: f32,
+  p3: f32,
+  tint_rgba: u32,
+  pad: u32,
+};
+
+struct FullscreenOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@group(0) @binding(0) var src_tex: texture_2d<f32>;
+@group(0) @binding(1) var src_sampler: sampler;
+@group(0) @binding(2) var<uniform> fx: PostFxPass;
+
+@vertex
+fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> FullscreenOut {
+  var pos = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>(3.0, -1.0),
+    vec2<f32>(-1.0, 3.0),
+  );
+  let p = pos[vid];
+  var out: FullscreenOut;
+  out.clip_pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+fn pfx_soft_extract(rgb: vec3<f32>, threshold: f32, knee: f32) -> vec3<f32> {
+  let lum = max(rgb.r, max(rgb.g, rgb.b));
+  let soft_raw = clamp(lum - threshold + knee, 0.0, 2.0 * knee);
+  let soft = (soft_raw * soft_raw) / (4.0 * knee + 1e-5);
+  let contrib = clamp(max(soft, lum - threshold) / max(lum, 1e-4), 0.0, 1.0);
+  return rgb * contrib;
+}
+
+fn pfx_agx_curve(x: f32) -> f32 {
+  let x2 = x * x;
+  let x4 = x2 * x2;
+  let y = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4
+    - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+  return clamp(y, 0.0, 1.0);
+}
+
+fn pfx_unpack_tint(rgba: u32) -> vec3<f32> {
+  let r = f32((rgba >> 24u) & 0xffu) / 255.0;
+  let g = f32((rgba >> 16u) & 0xffu) / 255.0;
+  let b = f32((rgba >> 8u) & 0xffu) / 255.0;
+  return vec3<f32>(r, g, b);
+}
+
+@fragment
+fn fs_postfx(in: FullscreenOut) -> @location(0) vec4<f32> {
+  let dims_u = textureDimensions(src_tex, 0);
+  let dims = vec2<f32>(f32(dims_u.x), f32(dims_u.y));
+  let base = textureSampleLevel(src_tex, src_sampler, in.uv, 0.0);
+  switch (fx.kind) {
+    case 0u: {
+      return base;
+    }
+    case 1u: {
+      let threshold = fx.p0;
+      let intensity = fx.p1;
+      let radius = clamp(fx.p2, 0.5, 16.0);
+      let base_bright = pfx_soft_extract(base.rgb, threshold, 0.1);
+      var sum = base_bright * 4.0;
+      let r = radius;
+      var taps = array<vec2<f32>, 8>(
+        vec2<f32>(r, 0.0), vec2<f32>(-r, 0.0),
+        vec2<f32>(0.0, r), vec2<f32>(0.0, -r),
+        vec2<f32>(r, r), vec2<f32>(-r, r),
+        vec2<f32>(r, -r), vec2<f32>(-r, -r),
+      );
+      for (var i = 0u; i < 8u; i = i + 1u) {
+        let uv = in.uv + taps[i] / dims;
+        let s = textureSampleLevel(src_tex, src_sampler, uv, 0.0).rgb;
+        sum = sum + pfx_soft_extract(s, threshold, 0.1);
+      }
+      let glow = sum / 12.0;
+      let result = base.rgb + glow * intensity;
+      return vec4<f32>(max(result, vec3<f32>(0.0)), base.a);
+    }
+    case 2u: {
+      let uv0 = in.uv * 2.0 - vec2<f32>(1.0);
+      let r2 = dot(uv0, uv0);
+      let warp = 1.0 + fx.p1 * r2;
+      let suv = uv0 * warp * 0.5 + vec2<f32>(0.5);
+      if (suv.x < 0.0 || suv.x >= 1.0 || suv.y < 0.0 || suv.y >= 1.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+      }
+      let c = textureSampleLevel(src_tex, src_sampler, suv, 0.0);
+      let sy = suv.y * dims.y;
+      let wave = 0.5 + 0.5 * sin(sy * 3.141592653589793);
+      let scan = 1.0 - fx.p0 * 0.5 * wave;
+      let vig = 1.0 - fx.p2 * min(1.0, r2 * 0.5);
+      return vec4<f32>(c.rgb * scan * vig, c.a);
+    }
+    case 3u: {
+      let centered = in.uv - vec2<f32>(0.5);
+      let len = length(centered);
+      var dir = vec2<f32>(0.0);
+      if (len > 1e-6) {
+        dir = centered / len;
+      }
+      let shift = fx.p0 * (len / 0.70710678);
+      let delta = dir * shift / dims;
+      let r = textureSampleLevel(src_tex, src_sampler, in.uv + delta, 0.0).r;
+      let g = base.g;
+      let b = textureSampleLevel(src_tex, src_sampler, in.uv - delta, 0.0).b;
+      return vec4<f32>(r, g, b, base.a);
+    }
+    case 4u: {
+      var c = base.rgb * fx.p0;
+      c = (c - vec3<f32>(0.5)) * fx.p1 + vec3<f32>(0.5);
+      let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+      c = vec3<f32>(luma) + (c - vec3<f32>(luma)) * fx.p2;
+      let px = in.uv * 2.0 - vec2<f32>(1.0);
+      let vig = 1.0 - fx.p3 * min(1.0, dot(px, px) * 0.5);
+      let tint = pfx_unpack_tint(fx.tint_rgba);
+      c = c * tint * vig;
+      return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), base.a);
+    }
+    case 5u: {
+      let inset = mat3x3<f32>(
+        vec3<f32>(0.842479062253094, 0.0423282422610123, 0.0423756549057051),
+        vec3<f32>(0.0784335999999992, 0.878468636469772, 0.0784336),
+        vec3<f32>(0.0792237451477643, 0.0791661274605434, 0.879142973793104)
+      );
+      let outset = mat3x3<f32>(
+        vec3<f32>(1.19687900512017, -0.0528968517574562, -0.0529716355144438),
+        vec3<f32>(-0.0980208811401368, 1.15190312990417, -0.0980434501171241),
+        vec3<f32>(-0.0990297440797205, -0.0989611768448433, 1.15107367264116)
+      );
+      let min_ev = -12.47393;
+      let max_ev = 4.026069;
+      var c = max(base.rgb, vec3<f32>(0.0)) * fx.p0;
+      c = inset * max(c, vec3<f32>(0.0));
+      let e = clamp((log2(max(c, vec3<f32>(1e-10))) - vec3<f32>(min_ev)) / (max_ev - min_ev), vec3<f32>(0.0), vec3<f32>(1.0));
+      let curve = vec3<f32>(pfx_agx_curve(e.r), pfx_agx_curve(e.g), pfx_agx_curve(e.b));
+      var o = outset * curve;
+      o = pow(max(o, vec3<f32>(0.0)), vec3<f32>(2.2));
+      o = pow(max(o, vec3<f32>(0.0)), vec3<f32>(fx.p3));
+      let luma = dot(o, vec3<f32>(0.2126, 0.7152, 0.0722));
+      o = clamp(vec3<f32>(luma) + (o - vec3<f32>(luma)) * fx.p1, vec3<f32>(0.0), vec3<f32>(1.0));
+      o = pow(max(o, vec3<f32>(0.0)), vec3<f32>(1.0 / fx.p2));
+      return vec4<f32>(clamp(o, vec3<f32>(0.0), vec3<f32>(1.0)), base.a);
+    }
+    case 6u: {
+      let offset = clamp(fx.p2, 0.5, 8.0);
+      let center = pfx_soft_extract(base.rgb, fx.p0, fx.p1);
+      var sum = center * 4.0;
+      let uvo = offset / dims;
+      sum = sum + pfx_soft_extract(textureSampleLevel(src_tex, src_sampler, in.uv + vec2<f32>(-uvo.x, -uvo.y), 0.0).rgb, fx.p0, fx.p1);
+      sum = sum + pfx_soft_extract(textureSampleLevel(src_tex, src_sampler, in.uv + vec2<f32>(uvo.x, -uvo.y), 0.0).rgb, fx.p0, fx.p1);
+      sum = sum + pfx_soft_extract(textureSampleLevel(src_tex, src_sampler, in.uv + vec2<f32>(-uvo.x, uvo.y), 0.0).rgb, fx.p0, fx.p1);
+      sum = sum + pfx_soft_extract(textureSampleLevel(src_tex, src_sampler, in.uv + vec2<f32>(uvo.x, uvo.y), 0.0).rgb, fx.p0, fx.p1);
+      return vec4<f32>(sum / 8.0, base.a);
+    }
+    case 7u: {
+      let offset = clamp(fx.p1, 0.5, 8.0);
+      let uvo = offset / dims;
+      var sum = vec3<f32>(0.0);
+      var axis = array<vec2<f32>, 4>(
+        vec2<f32>(uvo.x, 0.0), vec2<f32>(-uvo.x, 0.0),
+        vec2<f32>(0.0, uvo.y), vec2<f32>(0.0, -uvo.y),
+      );
+      for (var i = 0u; i < 4u; i = i + 1u) {
+        sum = sum + textureSampleLevel(src_tex, src_sampler, in.uv + axis[i], 0.0).rgb * 2.0;
+      }
+      var diag = array<vec2<f32>, 4>(
+        vec2<f32>(uvo.x, uvo.y), vec2<f32>(-uvo.x, uvo.y),
+        vec2<f32>(uvo.x, -uvo.y), vec2<f32>(-uvo.x, -uvo.y),
+      );
+      for (var i = 0u; i < 4u; i = i + 1u) {
+        sum = sum + textureSampleLevel(src_tex, src_sampler, in.uv + diag[i], 0.0).rgb;
+      }
+      let result = base.rgb + sum * (fx.p0 / 12.0);
+      return vec4<f32>(max(result, vec3<f32>(0.0)), base.a);
+    }
+    default: {
+      return base;
+    }
+  }
+}
+`;
+
+export const WGSL_BLIT = /* wgsl */ `
+struct FullscreenOut {
+  @builtin(position) clip_pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@group(0) @binding(0) var src_tex: texture_2d<f32>;
+@group(0) @binding(1) var src_sampler: sampler;
+
+@vertex
+fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> FullscreenOut {
+  var pos = array<vec2<f32>, 3>(
+    vec2<f32>(-1.0, -1.0),
+    vec2<f32>(3.0, -1.0),
+    vec2<f32>(-1.0, 3.0),
+  );
+  let p = pos[vid];
+  var out: FullscreenOut;
+  out.clip_pos = vec4<f32>(p, 0.0, 1.0);
+  out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  return out;
+}
+
+@fragment
+fn fs_blit(in: FullscreenOut) -> @location(0) vec4<f32> {
+  return textureSampleLevel(src_tex, src_sampler, in.uv, 0.0);
 }
 `;
 
@@ -599,6 +874,30 @@ export async function createWebGpu3DPresenter(canvas, initialSettings = {}) {
 
   const bgShaderModule = device.createShaderModule({ code: WGSL_BLUEPRINT_3D });
   const meshShaderModule = device.createShaderModule({ code: WGSL_SHADER_3D });
+  const postFxShaderModule = device.createShaderModule({ code: WGSL_POST_FX });
+  const blitShaderModule = device.createShaderModule({ code: WGSL_BLIT });
+  const postFxPipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: postFxShaderModule, entryPoint: "vs_fullscreen" },
+    fragment: { module: postFxShaderModule, entryPoint: "fs_postfx", targets: [{ format: "rgba16float" }] },
+    primitive: { topology: "triangle-list", cullMode: "none" },
+  });
+  const blitPipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: blitShaderModule, entryPoint: "vs_fullscreen" },
+    fragment: { module: blitShaderModule, entryPoint: "fs_blit", targets: [{ format }] },
+    primitive: { topology: "triangle-list", cullMode: "none" },
+  });
+  const postFxSampler = device.createSampler({
+    magFilter: "linear",
+    minFilter: "linear",
+    addressModeU: "clamp-to-edge",
+    addressModeV: "clamp-to-edge",
+  });
+  const postFxPassBuffers = [];
+  const postFxPassScratch = new ArrayBuffer(POST_FX_PASS_BYTES);
+  const postFxPassU32 = new Uint32Array(postFxPassScratch);
+  const postFxPassF32 = new Float32Array(postFxPassScratch);
 
   let instanceCapacity = 64;
   let instanceBuffer = device.createBuffer({
@@ -608,6 +907,7 @@ export async function createWebGpu3DPresenter(canvas, initialSettings = {}) {
 
   let currentSampleCount = 0;
   let currentCullMode = "";
+  let currentSceneFormat = "";
   let bgPipeline = null;
   let meshPipeline = null;
   let bgBindGroup = null;
@@ -615,9 +915,17 @@ export async function createWebGpu3DPresenter(canvas, initialSettings = {}) {
 
   let msaaColorTexture = null;
   let depthTexture = null;
+  let sceneColorTexture = null;
+  let sceneColorView = null;
+  let postFxTexA = null;
+  let postFxTexB = null;
+  let postFxViewA = null;
+  let postFxViewB = null;
   let texWidth = 0;
   let texHeight = 0;
   let texSampleCount = 0;
+  let texPostFx = false;
+  let texSceneFormat = "";
   let destroyed = false;
 
   const rebuildBindGroups = () => {
@@ -639,12 +947,18 @@ export async function createWebGpu3DPresenter(canvas, initialSettings = {}) {
     });
   };
 
-  const ensurePipelines = (sampleCount, cullMode) => {
-    if (bgPipeline && meshPipeline && currentSampleCount === sampleCount && currentCullMode === cullMode) {
+  const ensurePipelines = (sampleCount, cullMode, sceneFormat) => {
+    if (
+      bgPipeline && meshPipeline
+      && currentSampleCount === sampleCount
+      && currentCullMode === cullMode
+      && currentSceneFormat === sceneFormat
+    ) {
       return;
     }
     currentSampleCount = sampleCount;
     currentCullMode = cullMode;
+    currentSceneFormat = sceneFormat;
 
     bgPipeline = device.createRenderPipeline({
       layout: "auto",
@@ -655,7 +969,7 @@ export async function createWebGpu3DPresenter(canvas, initialSettings = {}) {
       fragment: {
         module: bgShaderModule,
         entryPoint: "fs_bg",
-        targets: [{ format }],
+        targets: [{ format: sceneFormat }],
       },
       primitive: {
         topology: "triangle-list",
@@ -689,7 +1003,7 @@ export async function createWebGpu3DPresenter(canvas, initialSettings = {}) {
       fragment: {
         module: meshShaderModule,
         entryPoint: "fs_main",
-        targets: [{ format }],
+        targets: [{ format: sceneFormat }],
       },
       primitive: {
         topology: "triangle-list",
@@ -720,10 +1034,7 @@ export async function createWebGpu3DPresenter(canvas, initialSettings = {}) {
     rebuildBindGroups();
   };
 
-  const ensureAttachments = (width, height, sampleCount) => {
-    if (depthTexture && texWidth === width && texHeight === height && texSampleCount === sampleCount) {
-      return;
-    }
+  const destroyTextures = () => {
     if (msaaColorTexture) {
       msaaColorTexture.destroy();
       msaaColorTexture = null;
@@ -732,15 +1043,63 @@ export async function createWebGpu3DPresenter(canvas, initialSettings = {}) {
       depthTexture.destroy();
       depthTexture = null;
     }
+    if (sceneColorTexture) {
+      sceneColorTexture.destroy();
+      sceneColorTexture = null;
+      sceneColorView = null;
+    }
+    if (postFxTexA) {
+      postFxTexA.destroy();
+      postFxTexA = null;
+      postFxViewA = null;
+    }
+    if (postFxTexB) {
+      postFxTexB.destroy();
+      postFxTexB = null;
+      postFxViewB = null;
+    }
+  };
+
+  const ensureAttachments = (width, height, sampleCount, usePostFx, sceneFormat) => {
+    if (
+      depthTexture
+      && texWidth === width
+      && texHeight === height
+      && texSampleCount === sampleCount
+      && texPostFx === usePostFx
+      && texSceneFormat === sceneFormat
+    ) {
+      return;
+    }
+    destroyTextures();
     texWidth = width;
     texHeight = height;
     texSampleCount = sampleCount;
+    texPostFx = usePostFx;
+    texSceneFormat = sceneFormat;
 
+    if (usePostFx) {
+      sceneColorTexture = device.createTexture({
+        size: { width, height, depthOrArrayLayers: 1 },
+        format: "rgba16float",
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      sceneColorView = sceneColorTexture.createView();
+      const makePostFxTexture = () => device.createTexture({
+        size: { width, height, depthOrArrayLayers: 1 },
+        format: "rgba16float",
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      postFxTexA = makePostFxTexture();
+      postFxViewA = postFxTexA.createView();
+      postFxTexB = makePostFxTexture();
+      postFxViewB = postFxTexB.createView();
+    }
     if (sampleCount > 1) {
       msaaColorTexture = device.createTexture({
         size: { width, height, depthOrArrayLayers: 1 },
         sampleCount,
-        format,
+        format: sceneFormat,
         usage: GPUTextureUsage.RENDER_ATTACHMENT,
       });
     }
@@ -769,18 +1128,24 @@ export async function createWebGpu3DPresenter(canvas, initialSettings = {}) {
     if (typeof partial.floorY === "number" && Number.isFinite(partial.floorY)) {
       settings.floorY = partial.floorY;
     }
+    if (typeof partial.postFxPreset === "number" && Number.isFinite(partial.postFxPreset)) {
+      settings.postFxPreset = Math.min(5, Math.max(0, Math.round(partial.postFxPreset)));
+    }
     return getSettings();
   };
 
   const render = (scene, dpr = 1) => {
     if (destroyed || !scene) return;
     const { header, uniformBytesView, uniformF32, instanceBytesView, instanceU32 } = scene;
+    const postFxPasses = scene.postFxPasses || [];
+    const usePostFx = postFxPasses.length > 0;
 
     const effectiveFlags = header.flags >>> 0;
     const useMsaa = (effectiveFlags & RENDER_FLAG_3D_MSAA_4X) !== 0;
     const useBackfaceCull = (effectiveFlags & RENDER_FLAG_3D_BACKFACE_CULL) !== 0;
     const sampleCount = useMsaa ? 4 : 1;
     const cullMode = useBackfaceCull ? "back" : "none";
+    const sceneFormat = usePostFx ? "rgba16float" : format;
 
     const sceneExposure = uniformF32[23];
     const effectiveExposure = Number.isFinite(sceneExposure) && sceneExposure > 0 ? sceneExposure : settings.exposure;
@@ -794,20 +1159,39 @@ export async function createWebGpu3DPresenter(canvas, initialSettings = {}) {
       canvas.height = targetH;
     }
 
-    ensurePipelines(sampleCount, cullMode);
-    ensureAttachments(targetW, targetH, sampleCount);
+    ensurePipelines(sampleCount, cullMode, sceneFormat);
+    ensureAttachments(targetW, targetH, sampleCount, usePostFx, sceneFormat);
 
     invertMat4(uniformF32, extraUniformF32);
     extraUniformU32[16] = effectiveFlags;
     extraUniformF32[17] = effectiveExposure;
     extraUniformF32[18] = settings.floorY;
-    extraUniformF32[19] = 0.0;
+    extraUniformF32[19] = usePostFx ? 1.0 : 0.0;
 
     device.queue.writeBuffer(uniformBuffer, 0, uniformBytesView);
     device.queue.writeBuffer(extraUniformBuffer, 0, extraUniformRaw);
     if (header.instanceCount > 0) {
       ensureInstanceCapacity(header.instanceCount);
       device.queue.writeBuffer(instanceBuffer, 0, instanceBytesView);
+    }
+    for (let i = 0; i < postFxPasses.length; i++) {
+      const fx = postFxPasses[i];
+      postFxPassU32.fill(0);
+      postFxPassU32[0] = fx.kind >>> 0;
+      postFxPassU32[1] = fx.flags >>> 0;
+      postFxPassF32[2] = fx.p0;
+      postFxPassF32[3] = fx.p1;
+      postFxPassF32[4] = fx.p2;
+      postFxPassF32[5] = fx.p3;
+      postFxPassU32[6] = fx.tintRgba >>> 0;
+      postFxPassU32[7] = fx.pad >>> 0;
+      if (!postFxPassBuffers[i]) {
+        postFxPassBuffers[i] = device.createBuffer({
+          size: POST_FX_PASS_BYTES,
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        });
+      }
+      device.queue.writeBuffer(postFxPassBuffers[i], 0, postFxPassScratch);
     }
 
     const encoder = device.createCommandEncoder();
@@ -821,16 +1205,17 @@ export async function createWebGpu3DPresenter(canvas, initialSettings = {}) {
       a: uniformF32[27],
     };
 
+    const sceneTargetView = usePostFx ? sceneColorView : swapchainView;
     const colorAttachment = sampleCount > 1
       ? {
           view: msaaColorTexture.createView(),
-          resolveTarget: swapchainView,
+          resolveTarget: sceneTargetView,
           clearValue,
           loadOp: "clear",
           storeOp: "discard",
         }
       : {
-          view: swapchainView,
+          view: sceneTargetView,
           clearValue,
           loadOp: "clear",
           storeOp: "store",
@@ -875,14 +1260,65 @@ export async function createWebGpu3DPresenter(canvas, initialSettings = {}) {
     }
 
     pass.end();
+
+    if (usePostFx) {
+      let finalView = sceneColorView;
+      const clearBlack = { r: 0, g: 0, b: 0, a: 0 };
+      for (let i = 0; i < postFxPasses.length; i++) {
+        const srcView = i === 0 ? sceneColorView : (i % 2 === 1 ? postFxViewA : postFxViewB);
+        const destView = i % 2 === 0 ? postFxViewA : postFxViewB;
+        const fxBindGroup = device.createBindGroup({
+          layout: postFxPipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: srcView },
+            { binding: 1, resource: postFxSampler },
+            { binding: 2, resource: { buffer: postFxPassBuffers[i], offset: 0, size: POST_FX_PASS_BYTES } },
+          ],
+        });
+        const fxPass = encoder.beginRenderPass({
+          colorAttachments: [{
+            view: destView,
+            clearValue: clearBlack,
+            loadOp: "clear",
+            storeOp: "store",
+          }],
+        });
+        fxPass.setPipeline(postFxPipeline);
+        fxPass.setBindGroup(0, fxBindGroup);
+        fxPass.draw(3, 1, 0, 0);
+        fxPass.end();
+        finalView = destView;
+      }
+      const blitBindGroup = device.createBindGroup({
+        layout: blitPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: finalView },
+          { binding: 1, resource: postFxSampler },
+        ],
+      });
+      const blitPass = encoder.beginRenderPass({
+        colorAttachments: [{
+          view: swapchainView,
+          clearValue: clearBlack,
+          loadOp: "clear",
+          storeOp: "store",
+        }],
+      });
+      blitPass.setPipeline(blitPipeline);
+      blitPass.setBindGroup(0, blitBindGroup);
+      blitPass.draw(3, 1, 0, 0);
+      blitPass.end();
+    }
     device.queue.submit([encoder.finish()]);
   };
 
   const destroy = () => {
     if (destroyed) return;
     destroyed = true;
-    if (msaaColorTexture) msaaColorTexture.destroy();
-    if (depthTexture) depthTexture.destroy();
+    destroyTextures();
+    for (const buffer of postFxPassBuffers) {
+      if (buffer) buffer.destroy();
+    }
     boxBuffer.destroy();
     sphereBuffer.destroy();
     uniformBuffer.destroy();

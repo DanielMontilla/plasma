@@ -26,7 +26,7 @@ test "pbr_showcase builds a PBR GLB scene with four lights and staged texture ma
 
     let hdr: plasma.rhi.drawlist.DrawList3DHeader = app.draw_list_3d.header()
     assert hdr.instance_count == 5u32
-    assert hdr.section_count == 5u32
+    assert hdr.section_count == 6u32
     let materials: [plasma.rhi.drawlist.PbrMaterial3D] = app.draw_list_3d.materials_view()
     assert materials.len() == 5u64
     let hero_flags: u32 = materials[0u64].flags

@@ -607,6 +607,7 @@ pub struct DrawList3D {
     priv texture_pixels: Vec<plasma.rhi.texture.Texel>
     priv texture_pixel_starts: Vec<u64>
     priv shader_bindings: Vec<plasma.rhi.drawlist.ShaderMaterialBinding>
+    priv post_fx: Vec<plasma.rhi.drawlist.PostFxPass>
     priv frustum: plasma.math.Frustum
 }
 
@@ -680,6 +681,7 @@ pub fn DrawList3D.with_capacity(cap: u64) -> DrawList3D needs {} {
         texture_pixels: Vec.new(),
         texture_pixel_starts: Vec.new(),
         shader_bindings: Vec.with_capacity(16u64),
+        post_fx: Vec.with_capacity(8u64),
         frustum: plasma.math.Frustum.invalid(),
     }
 }
@@ -855,6 +857,27 @@ pub fn DrawList3D.push_instance_with_shader(
     list.instances.push(move item)
 }
 
+/// Replaces the persistent post-processing pass chain applied after 3D rendering.
+pub fn DrawList3D.set_post_fx_chain(
+    mut list: DrawList3D,
+    passes: [plasma.rhi.drawlist.PostFxPass],
+) needs {} {
+    list.post_fx.clear()
+    for i in 0..passes.len() {
+        list.post_fx.push(passes[i])
+    }
+}
+
+/// Clears the persistent post-processing pass chain.
+pub fn DrawList3D.clear_post_fx(mut list: DrawList3D) needs {} {
+    list.post_fx.clear()
+}
+
+/// Borrows the persistent post-processing pass chain.
+pub fn DrawList3D.post_fx_view(list: DrawList3D) -> [plasma.rhi.drawlist.PostFxPass] needs {} {
+    list.post_fx.view_of()
+}
+
 /// Stages pending texture uploads and removals from `reg` into the current 3D frame's optional section payload.
 pub fn DrawList3D.stage_texture_uploads(mut list: DrawList3D, reg: plasma.rhi.texture.TextureRegistry) needs {} {
     let entries: [plasma.rhi.texture.TextureUploadEntry] = reg.pending_uploads_view()
@@ -934,7 +957,7 @@ pub fn DrawList3D.finish_frame(mut list: DrawList3D) needs {} {
     list.finish_frame_layout(MeshRegistry.new())
 }
 
-/// Finalizes the frame and records mesh, custom-shader, PBR material, and texture upload sections.
+/// Finalizes the frame and records mesh, custom-shader, PBR material, texture upload, and post-FX sections.
 pub fn DrawList3D.finish_frame_with_registry(mut list: DrawList3D, registry: MeshRegistry) needs {} {
     finish_frame_base(mut list)
     list.finish_frame_layout(registry)
@@ -947,11 +970,13 @@ priv fn DrawList3D.finish_frame_layout(mut list: DrawList3D, registry: MeshRegis
     let has_shaders: bool = !list.shader_bindings.is_empty()
     let has_materials: bool = !list.materials.is_empty()
     let has_textures: bool = !list.texture_uploads.is_empty()
+    let has_post_fx: bool = !list.post_fx.is_empty()
     let mesh_sections: u32 = if has_meshes { 3u32 } else { 0u32 }
     let shader_sections: u32 = if has_shaders { 1u32 } else { 0u32 }
     let material_sections: u32 = if has_materials { 1u32 } else { 0u32 }
     let texture_sections: u32 = if has_textures { 1u32 } else { 0u32 }
-    let section_count: u32 = mesh_sections + shader_sections + material_sections + texture_sections
+    let post_fx_sections: u32 = if has_post_fx { 1u32 } else { 0u32 }
+    let section_count: u32 = mesh_sections + shader_sections + material_sections + texture_sections + post_fx_sections
     if section_count == 0u32 {
         list.header.section_table_offset_bytes = 0u32
         list.header.section_count = 0u32
@@ -1065,6 +1090,22 @@ priv fn DrawList3D.finish_frame_layout(mut list: DrawList3D, registry: MeshRegis
         )
         let after_uploads: u32 = pixel_cursor
         mut_cursor = plasma.rhi.align_up_u32(after_uploads, align) ?? after_uploads
+    }
+
+    if has_post_fx {
+        let passes_off: u32 = mut_cursor
+        let passes_count: u32 = list.post_fx.len().to_u32()
+        let passes_bytes: u32 = passes_count * plasma.rhi.drawlist.POST_FX_PASS_BYTES
+        list.sections.push(
+            plasma.rhi.drawlist.DrawListSectionDesc {
+                kind: plasma.rhi.drawlist.SECTION_KIND_POST_FX_3D,
+                offset_bytes: passes_off,
+                count: passes_count,
+                stride_bytes: plasma.rhi.drawlist.POST_FX_PASS_BYTES,
+            },
+        )
+        let after_passes: u32 = passes_off + passes_bytes
+        mut_cursor = plasma.rhi.align_up_u32(after_passes, align) ?? after_passes
     }
 
     list.header.section_table_offset_bytes = section_table_off

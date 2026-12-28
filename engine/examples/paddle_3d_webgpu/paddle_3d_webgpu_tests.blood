@@ -119,6 +119,52 @@ test "A/D and Left/Right move paddle around 360 degree circle with camera center
     assert std.f32.abs(s.paddle_roll) < 0.01f32
 }
 
+test "post-FX preset toggles update section passes and exposure flows into AgX" {
+    let s: Paddle3DSession = Paddle3DSession.new(1280u32, 720u32)
+    assert s.post_fx_preset == .Bloom
+    assert s.draw_list.header().section_count == 1u32
+    assert s.draw_list.header().section_table_offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    let sections: [plasma.rhi.drawlist.DrawListSectionDesc] = s.draw_list.sections_view()
+    assert sections.len() == 1u64
+    assert sections[0].kind == plasma.rhi.drawlist.SECTION_KIND_POST_FX_3D
+    assert sections[0].count == 2u32
+    assert sections[0].stride_bytes == plasma.rhi.drawlist.POST_FX_PASS_BYTES
+    assert sections[0].offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert s.draw_list.header().total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    let bloom_passes: [plasma.rhi.drawlist.PostFxPass] = s.draw_list.post_fx_view()
+    assert bloom_passes.len() == 2u64
+    assert bloom_passes[0].kind == plasma.rhi.drawlist.POST_FX_KIND_BLOOM
+    assert bloom_passes[1].kind == plasma.rhi.drawlist.POST_FX_KIND_AGX_TONEMAP
+    assert bloom_passes[1].p0 == 1.0f32
+
+    s.set_post_fx_preset(.Standard)
+    assert s.draw_list.header().section_count == 1u32
+    assert s.draw_list.sections_view()[0].count == 1u32
+    let standard_passes: [plasma.rhi.drawlist.PostFxPass] = s.draw_list.post_fx_view()
+    assert standard_passes.len() == 1u64
+    assert standard_passes[0].kind == plasma.rhi.drawlist.POST_FX_KIND_AGX_TONEMAP
+
+    s.set_post_fx_preset(.Crt)
+    let crt_passes: [plasma.rhi.drawlist.PostFxPass] = s.draw_list.post_fx_view()
+    assert crt_passes.len() == 2u64
+    assert crt_passes[0].kind == plasma.rhi.drawlist.POST_FX_KIND_AGX_TONEMAP
+    assert crt_passes[1].kind == plasma.rhi.drawlist.POST_FX_KIND_CRT_SCANLINE
+
+    s.set_exposure(1.25f32)
+    let exposed_passes: [plasma.rhi.drawlist.PostFxPass] = s.draw_list.post_fx_view()
+    assert exposed_passes[0].kind == plasma.rhi.drawlist.POST_FX_KIND_AGX_TONEMAP
+    assert exposed_passes[0].p0 == 1.25f32
+    assert s.draw_list.uniforms().light_pad == 1.25f32
+
+    s.set_post_fx_preset(.Cinematic)
+    assert s.draw_list.post_fx_view().len() == 5u64
+    assert s.draw_list.sections_view()[0].count == 5u32
+
+    s.set_post_fx_preset(plasma.rhi.drawlist.PostFxPreset.from_code(99u32))
+    assert s.post_fx_preset == .Standard
+    assert s.draw_list.post_fx_view().len() == 1u64
+}
+
 test "render settings and FOV updates propagate to DrawList3DHeader and Camera3D" {
     let s: Paddle3DSession = Paddle3DSession.new(1280u32, 720u32)
     let custom_flags: u32 = plasma.rhi.drawlist.RENDER_FLAG_3D_BLUEPRINT_GRID | plasma.rhi.drawlist.RENDER_FLAG_3D_SPECULAR

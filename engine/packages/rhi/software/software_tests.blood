@@ -558,7 +558,7 @@ priv fn build_dino_run_golden_fb() -> Framebuffer needs {} {
     fb
 }
 
-priv fn build_paddle_3d_golden_fb() -> Framebuffer needs {} {
+priv fn build_paddle_3d_golden_list() -> plasma.render_3d.DrawList3D needs {} {
     let entities: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
     let transforms: plasma.storage.SparseSet<plasma.math.Transform3D> = plasma.storage.SparseSet.new()
     let meshes: plasma.storage.SparseSet<plasma.render_3d.Mesh3D> = plasma.storage.SparseSet.new()
@@ -625,7 +625,11 @@ priv fn build_paddle_3d_golden_fb() -> Framebuffer needs {} {
         plasma.render_3d.RenderSettings3D.default(),
         mut list,
     )
+    list
+}
 
+priv fn build_paddle_3d_golden_fb() -> Framebuffer needs {} {
+    let list: plasma.render_3d.DrawList3D = build_paddle_3d_golden_list()
     let fb: Framebuffer = Framebuffer.new(160u32, 90u32)
     rasterize_3d(mut fb, list.header(), list.uniforms(), list.instances_view())
     fb
@@ -730,6 +734,24 @@ priv fn build_primitives_2d_golden_fb() -> Framebuffer needs {} {
     fb
 }
 
+priv fn build_paddle_3d_post_fx_golden_fb(
+    preset: plasma.rhi.drawlist.PostFxPreset,
+    exposure: f32,
+) -> Framebuffer needs {} {
+    let list: plasma.render_3d.DrawList3D = build_paddle_3d_golden_list()
+    let chain: Vec<plasma.rhi.drawlist.PostFxPass> = preset.to_chain(exposure)
+    let fb: Framebuffer = Framebuffer.new(160u32, 90u32)
+    rasterize_3d_with_post_fx(
+        mut fb,
+        list.header(),
+        list.uniforms(),
+        list.instances_view(),
+        chain.view_of(),
+    )
+    fb
+}
+
+
 const GOLDEN_RENDER_2D_WEB: GoldenExpectation = GoldenExpectation {
     width: 160u32,
     height: 100u32,
@@ -746,6 +768,155 @@ const GOLDEN_PADDLE_3D_WEBGPU: GoldenExpectation = GoldenExpectation {
     width: 160u32,
     height: 90u32,
     checksum: 8062002369168509048u64,
+}
+
+const GOLDEN_PADDLE_3D_POST_FX_AGX: GoldenExpectation = GoldenExpectation {
+    width: 160u32,
+    height: 90u32,
+    checksum: 16146790729553372153u64,
+}
+
+const GOLDEN_PADDLE_3D_POST_FX_BLOOM: GoldenExpectation = GoldenExpectation {
+    width: 160u32,
+    height: 90u32,
+    checksum: 14664657126558941326u64,
+}
+
+test "PostFx CPU: passthrough is a no-op and bloom adds glow around a bright pixel" {
+    let base: Framebuffer = Framebuffer.new(17u32, 17u32)
+    base.clear(Rgba8.new(0u8, 0u8, 0u8, 255u8))
+    base.pixels[8u64 * 17u64 + 8u64] = Rgba8.new(255u8, 255u8, 255u8, 255u8)
+    let before: u64 = base.checksum()
+
+    let passthrough_chain: [plasma.rhi.drawlist.PostFxPass; 1] = [
+        plasma.rhi.drawlist.PostFxPass.passthrough(),
+    ]
+    apply_post_fx_chain(mut base, passthrough_chain)
+    assert base.checksum() == before
+
+    let bloom_fb: Framebuffer = Framebuffer.new(17u32, 17u32)
+    bloom_fb.clear(Rgba8.new(0u8, 0u8, 0u8, 255u8))
+    bloom_fb.pixels[8u64 * 17u64 + 8u64] = Rgba8.new(255u8, 255u8, 255u8, 255u8)
+    let bloom_chain: [plasma.rhi.drawlist.PostFxPass; 1] = [
+        plasma.rhi.drawlist.PostFxPass.bloom(0.5f32, 1.5f32, 3.0f32),
+    ]
+    apply_post_fx_chain(mut bloom_fb, bloom_chain)
+    assert bloom_fb.checksum() != before
+    assert bloom_fb.get_pixel(10u32, 8u32).r > 0u8
+    assert bloom_fb.get_pixel(8u32, 10u32).r > 0u8
+    assert bloom_fb.get_pixel(0u32, 0u32) == Rgba8.new(0u8, 0u8, 0u8, 255u8)
+    assert bloom_fb.get_pixel(8u32, 8u32).a == 255u8
+}
+
+test "PostFx CPU: AgX maps black to black and exposure increases output" {
+    let src: Framebuffer = Framebuffer.new(3u32, 1u32)
+    src.pixels[0] = Rgba8.new(0u8, 0u8, 0u8, 255u8)
+    src.pixels[1] = Rgba8.new(100u8, 100u8, 100u8, 255u8)
+    src.pixels[2] = Rgba8.new(200u8, 200u8, 200u8, 255u8)
+
+    let fb1: Framebuffer = Framebuffer.new(3u32, 1u32)
+    fb1.pixels[0] = src.pixels[0]
+    fb1.pixels[1] = src.pixels[1]
+    fb1.pixels[2] = src.pixels[2]
+    let chain1: [plasma.rhi.drawlist.PostFxPass; 1] = [plasma.rhi.drawlist.PostFxPass.agx_default(1.0f32)]
+    apply_post_fx_chain(mut fb1, chain1)
+    assert fb1.get_pixel(0u32, 0u32) == Rgba8.new(0u8, 0u8, 0u8, 255u8)
+    assert fb1.get_pixel(1u32, 0u32) != src.pixels[1]
+    assert fb1.get_pixel(2u32, 0u32) != src.pixels[2]
+
+    let fb2: Framebuffer = Framebuffer.new(3u32, 1u32)
+    fb2.pixels[0] = src.pixels[0]
+    fb2.pixels[1] = src.pixels[1]
+    fb2.pixels[2] = src.pixels[2]
+    let chain2: [plasma.rhi.drawlist.PostFxPass; 1] = [plasma.rhi.drawlist.PostFxPass.agx_default(2.0f32)]
+    apply_post_fx_chain(mut fb2, chain2)
+    assert fb2.get_pixel(0u32, 0u32) == Rgba8.new(0u8, 0u8, 0u8, 255u8)
+    assert fb2.get_pixel(1u32, 0u32).r > fb1.get_pixel(1u32, 0u32).r
+    assert fb2.get_pixel(2u32, 0u32).r >= fb1.get_pixel(2u32, 0u32).r
+}
+
+test "PostFx CPU: CRT, chromatic aberration, and vignette grade alter pixels as expected" {
+    let crt_fb: Framebuffer = Framebuffer.new(9u32, 9u32)
+    crt_fb.clear(Rgba8.new(255u8, 255u8, 255u8, 255u8))
+    let crt_chain: [plasma.rhi.drawlist.PostFxPass; 1] = [
+        plasma.rhi.drawlist.PostFxPass.crt(0.5f32, 0.2f32, 0.5f32),
+    ]
+    apply_post_fx_chain(mut crt_fb, crt_chain)
+    assert crt_fb.get_pixel(0u32, 0u32) == Rgba8.new(0u8, 0u8, 0u8, 255u8)
+    assert crt_fb.get_pixel(4u32, 4u32).r < 255u8
+
+    let ca_fb: Framebuffer = Framebuffer.new(7u32, 3u32)
+    ca_fb.clear(Rgba8.new(255u8, 0u8, 0u8, 255u8))
+    for y in 0..3u32 {
+        for x in 3..7u32 {
+            ca_fb.pixels[y.to_u64() * 7u64 + x.to_u64()] = Rgba8.new(0u8, 0u8, 255u8, 255u8)
+        }
+    }
+    let ca_chain: [plasma.rhi.drawlist.PostFxPass; 1] = [
+        plasma.rhi.drawlist.PostFxPass.chromatic_aberration(3.0f32),
+    ]
+    apply_post_fx_chain(mut ca_fb, ca_chain)
+    let edge: Rgba8 = ca_fb.get_pixel(2u32, 1u32)
+    assert edge.r == 255u8 && edge.b > 0u8
+
+    let vg_fb: Framebuffer = Framebuffer.new(9u32, 9u32)
+    vg_fb.clear(Rgba8.new(128u8, 128u8, 128u8, 255u8))
+    let white: u32 = plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8)
+    let vg_chain: [plasma.rhi.drawlist.PostFxPass; 1] = [
+        plasma.rhi.drawlist.PostFxPass.vignette_grade(1.0f32, 1.0f32, 1.0f32, 0.5f32, white),
+    ]
+    apply_post_fx_chain(mut vg_fb, vg_chain)
+    assert vg_fb.get_pixel(4u32, 4u32).r > vg_fb.get_pixel(0u32, 0u32).r
+}
+
+test "PostFx CPU: dual-Kawase down and up passes blur and add light" {
+    let down_fb: Framebuffer = Framebuffer.new(9u32, 9u32)
+    down_fb.clear(Rgba8.new(0u8, 0u8, 0u8, 255u8))
+    down_fb.pixels[4u64 * 9u64 + 4u64] = Rgba8.new(255u8, 255u8, 255u8, 255u8)
+    let down_chain: [plasma.rhi.drawlist.PostFxPass; 1] = [
+        plasma.rhi.drawlist.PostFxPass.dual_kawase_down(0.0f32, 0.0f32, 2.0f32),
+    ]
+    apply_post_fx_chain(mut down_fb, down_chain)
+    assert down_fb.get_pixel(4u32, 4u32).r < 255u8
+    assert down_fb.get_pixel(6u32, 6u32).r > 0u8
+
+    let up_fb: Framebuffer = Framebuffer.new(9u32, 9u32)
+    up_fb.clear(Rgba8.new(0u8, 0u8, 0u8, 255u8))
+    up_fb.pixels[4u64 * 9u64 + 4u64] = Rgba8.new(255u8, 255u8, 255u8, 255u8)
+    let up_chain: [plasma.rhi.drawlist.PostFxPass; 1] = [
+        plasma.rhi.drawlist.PostFxPass.dual_kawase_up(1.0f32, 2.0f32),
+    ]
+    apply_post_fx_chain(mut up_fb, up_chain)
+    assert up_fb.get_pixel(6u32, 4u32).r > 0u8
+    assert up_fb.get_pixel(4u32, 4u32).r == 255u8
+}
+
+test "golden frame: paddle_3d AgX tone mapping is deterministic and encodes to PNG" {
+    let fb1: Framebuffer = build_paddle_3d_post_fx_golden_fb(.Standard, 1.0f32)
+    let fb2: Framebuffer = build_paddle_3d_post_fx_golden_fb(.Standard, 1.0f32)
+    assert fb1.checksum() == fb2.checksum()
+    let report: GoldenResult = verify_golden(fb1, GOLDEN_PADDLE_3D_POST_FX_AGX)
+    assert report.matched
+    assert report.non_bg_pixels > 300u64
+    let png_opt: Option<Vec<u8>> = (try encode_golden_png(fb1)).ok()
+    assert png_opt.is_some()
+    if png_opt is .Some(png) {
+        assert png.len() > 100u64 && png[0] == 0x89u8 && png[1] == 0x50u8
+    }
+}
+
+test "golden frame: paddle_3d bloom post-FX is deterministic and encodes to PNG" {
+    let fb1: Framebuffer = build_paddle_3d_post_fx_golden_fb(.Bloom, 1.0f32)
+    let fb2: Framebuffer = build_paddle_3d_post_fx_golden_fb(.Bloom, 1.0f32)
+    assert fb1.checksum() == fb2.checksum()
+    let report: GoldenResult = verify_golden(fb1, GOLDEN_PADDLE_3D_POST_FX_BLOOM)
+    assert report.matched
+    assert report.non_bg_pixels > 300u64
+    let png_opt: Option<Vec<u8>> = (try encode_golden_png(fb1)).ok()
+    assert png_opt.is_some()
+    if png_opt is .Some(png) {
+        assert png.len() > 100u64 && png[0] == 0x89u8 && png[1] == 0x50u8
+    }
 }
 
 test "golden frame: render_2d_web scene is deterministic and encodes to PNG" {

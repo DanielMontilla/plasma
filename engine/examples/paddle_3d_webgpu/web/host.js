@@ -127,6 +127,7 @@ export async function mountPaddle3DWebgpu({
     ...DEFAULT_RENDERER_SETTINGS,
     fovDeg: DEFAULT_FOV_DEG,
   };
+  uiSettings.postFxPreset = exports.paddle3d_post_fx_preset(handle);
 
   const getStats = () => ({
     bounces: exports.paddle3d_bounces(handle),
@@ -141,6 +142,8 @@ export async function mountPaddle3DWebgpu({
     renderFlags: exports.paddle3d_render_flags(handle),
     fovDeg: exports.paddle3d_fov_deg_milli(handle) / 1000,
     exposure: exports.paddle3d_exposure_milli(handle) / 1000,
+    postFxPreset: exports.paddle3d_post_fx_preset(handle),
+    postFxCount: exports.paddle3d_post_fx_count(handle),
     viewportWidth: viewport.width,
     viewportHeight: viewport.height,
   });
@@ -171,9 +174,12 @@ export async function mountPaddle3DWebgpu({
     Object.assign(uiSettings, partial);
     uiSettings.fovDeg = Math.min(90, Math.max(35, uiSettings.fovDeg));
     const flags = settingsToFlags(uiSettings);
+    uiSettings.postFxPreset = Math.min(5, Math.max(0, Math.round(Number(uiSettings.postFxPreset) || 0)));
     exports.paddle3d_set_render_flags(handle, flags);
     exports.paddle3d_set_exposure_milli(handle, Math.round(uiSettings.exposure * 1000));
     exports.paddle3d_set_fov_deg_milli(handle, Math.round(uiSettings.fovDeg * 1000));
+    exports.paddle3d_set_post_fx_preset(handle, uiSettings.postFxPreset);
+    uiSettings.postFxPreset = exports.paddle3d_post_fx_preset(handle);
     presenter.updateSettings(uiSettings);
     drawScene(true);
   };
@@ -195,6 +201,7 @@ export async function mountPaddle3DWebgpu({
       exposureInput,
       exposureVal,
       resScaleSelect,
+      postFxSelect,
       resetBtn,
     } = settingsControls;
 
@@ -209,6 +216,7 @@ export async function mountPaddle3DWebgpu({
       if (exposureInput) exposureInput.value = uiSettings.exposure.toFixed(2);
       if (exposureVal) exposureVal.textContent = uiSettings.exposure.toFixed(2);
       if (resScaleSelect) resScaleSelect.value = String(uiSettings.resolutionScale);
+      if (postFxSelect) postFxSelect.value = String(uiSettings.postFxPreset);
     };
 
     const setPanelOpen = (open) => {
@@ -248,6 +256,10 @@ export async function mountPaddle3DWebgpu({
     bind(resScaleSelect, "change", () => {
       const resolutionScale = Number(resScaleSelect.value);
       applyRendererSettings({ resolutionScale });
+    });
+    bind(postFxSelect, "change", () => {
+      applyRendererSettings({ postFxPreset: Number(postFxSelect.value) });
+      syncControlsFromState();
     });
     bind(resetBtn, "click", () => {
       applyRendererSettings({
@@ -410,6 +422,7 @@ if (typeof document !== "undefined") {
     exposureInput: document.getElementById("opt-exposure"),
     exposureVal: document.getElementById("val-exposure"),
     resScaleSelect: document.getElementById("opt-res-scale"),
+    postFxSelect: document.getElementById("opt-post-fx"),
     resetBtn: document.getElementById("opt-reset"),
   };
 

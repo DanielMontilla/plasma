@@ -370,9 +370,10 @@ priv fn shade_fragment_3d(
         lit_b = plasma.math.lerp(lit_b, frame.clear_b, fog)
     }
 
-    let out_r: u8 = plasma.math.clamp_f32(lit_r * frame.exposure * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
-    let out_g: u8 = plasma.math.clamp_f32(lit_g * frame.exposure * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
-    let out_b: u8 = plasma.math.clamp_f32(lit_b * frame.exposure * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    let exposure_scale: f32 = if frame.apply_exposure { frame.exposure } else { 1.0f32 }
+    let out_r: u8 = plasma.math.clamp_f32(lit_r * exposure_scale * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    let out_g: u8 = plasma.math.clamp_f32(lit_g * exposure_scale * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+    let out_b: u8 = plasma.math.clamp_f32(lit_b * exposure_scale * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
     Rgba8.new(out_r, out_g, out_b, base_a)
 }
 
@@ -458,7 +459,7 @@ priv fn finish_pbr_color(
         out_g = plasma.math.lerp(out_g, frame.clear_g, fog)
         out_b = plasma.math.lerp(out_b, frame.clear_b, fog)
     }
-    let exp: f32 = frame.exposure
+    let exp: f32 = if frame.apply_exposure { frame.exposure } else { 1.0f32 }
     let sr: u8 = plasma.rhi.texture.linear_to_srgb_u8(out_r * exp)
     let sg: u8 = plasma.rhi.texture.linear_to_srgb_u8(out_g * exp)
     let sb: u8 = plasma.rhi.texture.linear_to_srgb_u8(out_b * exp)

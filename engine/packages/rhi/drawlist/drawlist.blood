@@ -179,10 +179,32 @@ pub const SECTION_KIND_MESH_DESCS_3D: u32 = 1u32
 pub const SECTION_KIND_VERTICES_3D: u32 = 2u32
 /// Optional 3D draw-list section kind for `u32[]` triangle index data.
 pub const SECTION_KIND_INDICES_3D: u32 = 3u32
+/// Optional 3D draw-list section kind for `PostFxPass[]` post-processing chain descriptors.
+pub const SECTION_KIND_POST_FX_3D: u32 = 5u32
 /// Optional 3D draw-list section kind for `PbrMaterial3D[]` material records.
-pub const SECTION_KIND_PBR_MATERIALS_3D: u32 = 5u32
+pub const SECTION_KIND_PBR_MATERIALS_3D: u32 = 6u32
 /// Optional 3D draw-list section kind for `TextureUploadDesc[]` table + aligned pixel payload.
-pub const SECTION_KIND_TEXTURE_UPLOADS_3D: u32 = 6u32
+pub const SECTION_KIND_TEXTURE_UPLOADS_3D: u32 = 7u32
+
+/// Byte size of `PostFxPass` (`8 * 4 = 32` bytes).
+pub const POST_FX_PASS_BYTES: u32 = 32u32
+
+/// Post-processing pass kind that copies its input unchanged.
+pub const POST_FX_KIND_PASSTHROUGH: u32 = 0u32
+/// Post-processing pass kind for bright-threshold separable bloom.
+pub const POST_FX_KIND_BLOOM: u32 = 1u32
+/// Post-processing pass kind for CRT curvature, scanlines, and vignette.
+pub const POST_FX_KIND_CRT_SCANLINE: u32 = 2u32
+/// Post-processing pass kind for radial chromatic aberration.
+pub const POST_FX_KIND_CHROMATIC_ABERRATION: u32 = 3u32
+/// Post-processing pass kind for exposure, contrast, saturation, vignette, and tint grading.
+pub const POST_FX_KIND_VIGNETTE_GRADE: u32 = 4u32
+/// Post-processing pass kind for AgX filmic tone mapping.
+pub const POST_FX_KIND_AGX_TONEMAP: u32 = 5u32
+/// Post-processing pass kind for a dual-Kawase downsample blur.
+pub const POST_FX_KIND_DUAL_KAWASE_DOWN: u32 = 6u32
+/// Post-processing pass kind for a dual-Kawase upsample glow blur.
+pub const POST_FX_KIND_DUAL_KAWASE_UP: u32 = 7u32
 
 /// `Instance3D.material_flags` bit: unlit fast path (base color / albedo map only).
 pub const MATERIAL_FLAG_3D_UNLIT: u32 = 1u32
@@ -398,6 +420,231 @@ pub struct Vertex3D {
     pub tangent_y: f32
     pub tangent_z: f32
     pub tangent_w: f32
+}
+
+/// Stable 32-byte `@repr(C)` post-processing pass record matching WGSL storage layout.
+/// Parameter meanings depend on `kind`; `tint_rgba` is a big-endian `0xRRGGBBAA` color.
+@repr(C)
+@derive(abi.C, abi.Wgsl, Copy, Eq, Hash, Show)
+pub struct PostFxPass {
+    pub kind: u32
+    pub flags: u32
+    pub p0: f32
+    pub p1: f32
+    pub p2: f32
+    pub p3: f32
+    pub tint_rgba: u32
+    pub pad: u32
+}
+
+priv fn drawlist_clamp_f32(x: f32, lo: f32, hi: f32) -> f32 needs {} {
+    if !std.f32.is_finite(x) {
+        lo
+    } else if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+/// Constructs a no-op passthrough post-processing pass.
+pub fn PostFxPass.passthrough() -> PostFxPass needs {} {
+    PostFxPass {
+        kind: POST_FX_KIND_PASSTHROUGH,
+        flags: 0u32,
+        p0: 0.0f32,
+        p1: 0.0f32,
+        p2: 0.0f32,
+        p3: 0.0f32,
+        tint_rgba: 0u32,
+        pad: 0u32,
+    }
+}
+
+/// Constructs a bloom pass with clamped threshold, intensity, and pixel radius.
+pub fn PostFxPass.bloom(threshold: f32, intensity: f32, radius_px: f32) -> PostFxPass needs {} {
+    let safe_intensity: f32 = if std.f32.is_finite(intensity) && intensity > 0.0f32 {
+        intensity
+    } else {
+        0.0f32
+    }
+    PostFxPass {
+        kind: POST_FX_KIND_BLOOM,
+        flags: 0u32,
+        p0: drawlist_clamp_f32(threshold, 0.0f32, 1.0f32),
+        p1: safe_intensity,
+        p2: drawlist_clamp_f32(radius_px, 0.5f32, 16.0f32),
+        p3: 0.0f32,
+        tint_rgba: 0u32,
+        pad: 0u32,
+    }
+}
+
+/// Constructs a CRT scanline pass with clamped scanline, curvature, and vignette amounts.
+pub fn PostFxPass.crt(scanline: f32, curvature: f32, vignette: f32) -> PostFxPass needs {} {
+    PostFxPass {
+        kind: POST_FX_KIND_CRT_SCANLINE,
+        flags: 0u32,
+        p0: drawlist_clamp_f32(scanline, 0.0f32, 1.0f32),
+        p1: drawlist_clamp_f32(curvature, 0.0f32, 0.5f32),
+        p2: drawlist_clamp_f32(vignette, 0.0f32, 1.0f32),
+        p3: 0.0f32,
+        tint_rgba: 0u32,
+        pad: 0u32,
+    }
+}
+
+/// Constructs a radial chromatic aberration pass with pixel offset clamped to `[-16, 16]`.
+pub fn PostFxPass.chromatic_aberration(offset_px: f32) -> PostFxPass needs {} {
+    PostFxPass {
+        kind: POST_FX_KIND_CHROMATIC_ABERRATION,
+        flags: 0u32,
+        p0: drawlist_clamp_f32(offset_px, -16.0f32, 16.0f32),
+        p1: 0.0f32,
+        p2: 0.0f32,
+        p3: 0.0f32,
+        tint_rgba: 0u32,
+        pad: 0u32,
+    }
+}
+
+/// Constructs a color grade pass with exposure, contrast, saturation, vignette, and tint.
+pub fn PostFxPass.vignette_grade(
+    exposure: f32,
+    contrast: f32,
+    saturation: f32,
+    vignette: f32,
+    tint_rgba: u32,
+) -> PostFxPass needs {} {
+    PostFxPass {
+        kind: POST_FX_KIND_VIGNETTE_GRADE,
+        flags: 0u32,
+        p0: drawlist_clamp_f32(exposure, 0.0f32, 4.0f32),
+        p1: drawlist_clamp_f32(contrast, 0.0f32, 3.0f32),
+        p2: drawlist_clamp_f32(saturation, 0.0f32, 3.0f32),
+        p3: drawlist_clamp_f32(vignette, 0.0f32, 1.0f32),
+        tint_rgba,
+        pad: 0u32,
+    }
+}
+
+/// Constructs an AgX tone-mapping pass with explicit exposure, saturation, gamma, and punch.
+pub fn PostFxPass.agx(exposure: f32, saturation: f32, gamma: f32, punch: f32) -> PostFxPass needs {} {
+    PostFxPass {
+        kind: POST_FX_KIND_AGX_TONEMAP,
+        flags: 0u32,
+        p0: drawlist_clamp_f32(exposure, 0.0f32, 16.0f32),
+        p1: drawlist_clamp_f32(saturation, 0.0f32, 3.0f32),
+        p2: drawlist_clamp_f32(gamma, 0.5f32, 4.0f32),
+        p3: drawlist_clamp_f32(punch, 0.5f32, 2.5f32),
+        tint_rgba: 0u32,
+        pad: 0u32,
+    }
+}
+
+/// Constructs a standard AgX tone-mapping pass with neutral saturation, gamma 2.2, and punch 1.0.
+pub fn PostFxPass.agx_default(exposure: f32) -> PostFxPass needs {} {
+    PostFxPass.agx(exposure, 1.0f32, 2.2f32, 1.0f32)
+}
+
+/// Constructs a dual-Kawase downsample pass with threshold, knee, and offset parameters.
+pub fn PostFxPass.dual_kawase_down(threshold: f32, knee: f32, offset: f32) -> PostFxPass needs {} {
+    PostFxPass {
+        kind: POST_FX_KIND_DUAL_KAWASE_DOWN,
+        flags: 0u32,
+        p0: drawlist_clamp_f32(threshold, 0.0f32, 64.0f32),
+        p1: drawlist_clamp_f32(knee, 0.0f32, 8.0f32),
+        p2: drawlist_clamp_f32(offset, 0.5f32, 8.0f32),
+        p3: 0.0f32,
+        tint_rgba: 0u32,
+        pad: 0u32,
+    }
+}
+
+/// Constructs a dual-Kawase upsample pass with intensity and offset parameters.
+pub fn PostFxPass.dual_kawase_up(intensity: f32, offset: f32) -> PostFxPass needs {} {
+    PostFxPass {
+        kind: POST_FX_KIND_DUAL_KAWASE_UP,
+        flags: 0u32,
+        p0: drawlist_clamp_f32(intensity, 0.0f32, 8.0f32),
+        p1: drawlist_clamp_f32(offset, 0.5f32, 8.0f32),
+        p2: 0.0f32,
+        p3: 0.0f32,
+        tint_rgba: 0u32,
+        pad: 0u32,
+    }
+}
+
+/// Named post-processing preset producing a complete `PostFxPass` chain.
+@derive(Copy, Eq, Hash, Show)
+pub enum PostFxPreset {
+    Standard
+    Bloom
+    Crt
+    ChromaticAberration
+    VignetteGrade
+    Cinematic
+}
+
+/// Returns the stable numeric code for `preset`.
+pub fn PostFxPreset.code(preset: PostFxPreset) -> u32 needs {} {
+    match preset {
+        .Standard => 0u32,
+        .Bloom => 1u32,
+        .Crt => 2u32,
+        .ChromaticAberration => 3u32,
+        .VignetteGrade => 4u32,
+        .Cinematic => 5u32,
+    }
+}
+
+/// Decodes a stable numeric preset code, falling back to `.Standard` for unknown codes.
+pub fn PostFxPreset.from_code(code: u32) -> PostFxPreset needs {} {
+    match code {
+        1u32 => .Bloom,
+        2u32 => .Crt,
+        3u32 => .ChromaticAberration,
+        4u32 => .VignetteGrade,
+        5u32 => .Cinematic,
+        _ => .Standard,
+    }
+}
+
+/// Builds the complete `PostFxPass` chain for `preset` using `exposure` on the AgX pass.
+pub fn PostFxPreset.to_chain(preset: PostFxPreset, exposure: f32) -> Vec<PostFxPass> needs {} {
+    let chain: Vec<PostFxPass> = Vec.with_capacity(5u64)
+    let white: u32 = plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8)
+    match preset {
+        .Standard => {
+            chain.push(PostFxPass.agx_default(exposure))
+        },
+        .Bloom => {
+            chain.push(PostFxPass.bloom(0.75f32, 1.25f32, 5.0f32))
+            chain.push(PostFxPass.agx_default(exposure))
+        },
+        .Crt => {
+            chain.push(PostFxPass.agx_default(exposure))
+            chain.push(PostFxPass.crt(0.35f32, 0.12f32, 0.35f32))
+        },
+        .ChromaticAberration => {
+            chain.push(PostFxPass.agx_default(exposure))
+            chain.push(PostFxPass.chromatic_aberration(3.0f32))
+        },
+        .VignetteGrade => {
+            chain.push(PostFxPass.agx_default(exposure))
+            chain.push(PostFxPass.vignette_grade(1.0f32, 1.05f32, 1.05f32, 0.45f32, white))
+        },
+        .Cinematic => {
+            chain.push(PostFxPass.bloom(0.7f32, 1.4f32, 6.0f32))
+            chain.push(PostFxPass.agx_default(exposure))
+            chain.push(PostFxPass.crt(0.25f32, 0.08f32, 0.25f32))
+            chain.push(PostFxPass.chromatic_aberration(2.0f32))
+            chain.push(PostFxPass.vignette_grade(1.0f32, 1.08f32, 1.1f32, 0.35f32, white))
+        },
+    }
+    chain
 }
 
 // --- Optional Section Table & Texture Upload ABI Constants (`needs {}`) ---

@@ -20,6 +20,7 @@ test "app config builders configure fields and preserve exposure" {
         .with_tick_rate_hz(120u32)
         .with_render_settings_3d(custom_settings)
         .with_render_flags_3d(flags_only)
+        .with_post_fx_preset(.Cinematic)
         .with_light_dir(light)
         .with_floor_y(-1.25f32)
 
@@ -34,6 +35,7 @@ test "app config builders configure fields and preserve exposure" {
     assert cfg.render_settings_3d.specular
     assert !cfg.render_settings_3d.backface_cull
     assert cfg.render_settings_3d.exposure == 1.35f32
+    assert cfg.post_fx_preset == .Cinematic
     assert cfg.light_dir == light
     assert cfg.floor_y == -1.25f32
 }
@@ -124,6 +126,75 @@ test "render_frame succeeds for 2d camera on webgpu canvas2d and tui" {
     }
     assert m3 == .Mode2D
     assert app.draw_list_2d.header().instance_count == 1u32
+}
+
+test "default 3D render emits AgX post-FX section with exposure and preset changes update passes" {
+    let app: App = App.new(AppConfig.default().with_viewport(640u32, 480u32))
+    assert app.post_fx_preset() == .Standard
+    let .Some(_) = app.spawn_camera(
+        Camera.perspective_3d(
+            plasma.math.Vec3.new(0.0f32, 2.0f32, 6.0f32),
+            plasma.math.Vec3.zero(),
+            0.7853982f32,
+            0.1f32,
+            100.0f32,
+        ),
+    ) else {
+        assert false
+        return
+    }
+    let .Some(cube_id) = app.spawn_entity() else {
+        assert false
+        return
+    }
+    app.transforms_3d.insert(cube_id, plasma.math.Transform3D.from_xyz(0.0f32, 0.0f32, 0.0f32))
+    app.meshes_3d.insert(cube_id, plasma.render_3d.Mesh3D.box(plasma.rhi.pack_rgba(50u8, 180u8, 255u8, 255u8)))
+
+    let mode: CameraMode = app.render_frame(.Web, .WebGpu) catch {
+        _ => {
+            assert false
+            .Mode2D
+        },
+    }
+    assert mode == .Mode3D
+    assert app.draw_list_3d.header().section_count == 1u32
+    let sections: [plasma.rhi.drawlist.DrawListSectionDesc] = app.draw_list_3d.sections_view()
+    assert sections.len() == 1u64
+    assert sections[0].kind == plasma.rhi.drawlist.SECTION_KIND_POST_FX_3D
+    assert sections[0].stride_bytes == plasma.rhi.drawlist.POST_FX_PASS_BYTES
+    let std_passes: [plasma.rhi.drawlist.PostFxPass] = app.draw_list_3d.post_fx_view()
+    assert std_passes.len() == 1u64
+    assert std_passes[0].kind == plasma.rhi.drawlist.POST_FX_KIND_AGX_TONEMAP
+    assert std_passes[0].p0 == 1.0f32
+
+    app.set_post_fx_preset(.Bloom)
+    assert app.is_dirty()
+    assert app.post_fx_preset() == .Bloom
+    let _: CameraMode = app.render_frame(.Web, .WebGpu) catch {
+        _ => {
+            assert false
+            .Mode2D
+        },
+    }
+    let bloom_passes: [plasma.rhi.drawlist.PostFxPass] = app.draw_list_3d.post_fx_view()
+    assert bloom_passes.len() == 2u64
+    assert bloom_passes[0].kind == plasma.rhi.drawlist.POST_FX_KIND_BLOOM
+    assert bloom_passes[1].kind == plasma.rhi.drawlist.POST_FX_KIND_AGX_TONEMAP
+    assert bloom_passes[1].p0 == 1.0f32
+    assert app.draw_list_3d.sections_view()[0].count == 2u32
+
+    app.set_exposure_3d(1.5f32)
+    let _: CameraMode = app.render_frame(.Web, .WebGpu) catch {
+        _ => {
+            assert false
+            .Mode2D
+        },
+    }
+    let updated: [plasma.rhi.drawlist.PostFxPass] = app.draw_list_3d.post_fx_view()
+    assert updated.len() == 2u64
+    assert updated[0].kind == plasma.rhi.drawlist.POST_FX_KIND_BLOOM
+    assert updated[1].p0 == 1.5f32
+    assert app.draw_list_3d.uniforms().light_pad == 1.5f32
 }
 
 test "render_frame succeeds for 3d camera on webgpu and webgl2" {

@@ -777,3 +777,149 @@ test "sys_collect_meshes emits PBR materials and staged texture uploads sections
     assert secs[0u64].offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
     assert secs[1u64].offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
 }
+
+test "DrawList3D post_fx chain persists across frames, emits aligned section, and clears cleanly" {
+    let list: DrawList3D = DrawList3D.new()
+    let cam: Camera3D = Camera3D.new(1280u32, 720u32)
+
+    assert list.post_fx_view().len() == 0u64
+    list.begin_frame(cam, plasma.math.Vec3.new(0.0f32, 1.0f32, 0.0f32), 0.0f32)
+    list.finish_frame()
+    assert list.header().section_table_offset_bytes == 0u32
+    assert list.header().section_count == 0u32
+    assert list.sections_view().len() == 0u64
+
+    let chain: [plasma.rhi.drawlist.PostFxPass; 2] = [
+        plasma.rhi.drawlist.PostFxPass.bloom(0.75f32, 1.25f32, 5.0f32),
+        plasma.rhi.drawlist.PostFxPass.agx_default(1.25f32),
+    ]
+    list.set_post_fx_chain(chain)
+    let visible: [plasma.rhi.drawlist.PostFxPass] = list.post_fx_view()
+    assert visible.len() == 2u64
+    assert visible[0].kind == plasma.rhi.drawlist.POST_FX_KIND_BLOOM
+    assert visible[1].kind == plasma.rhi.drawlist.POST_FX_KIND_AGX_TONEMAP
+    assert visible[1].p0 == 1.25f32
+
+    list.begin_frame_with_settings(
+        cam,
+        plasma.math.Vec3.new(0.0f32, 1.0f32, 0.0f32),
+        0.5f32,
+        RenderSettings3D.default(),
+    )
+    assert list.post_fx_view().len() == 2u64
+    let ident: plasma.math.Mat4 = plasma.math.Mat4.identity()
+    list.push_instance(
+        move plasma.rhi.drawlist.Instance3D {
+            model: ident.m,
+            rgba: plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8),
+            mesh_kind: plasma.rhi.drawlist.MESH_KIND_BOX,
+            material_flags: 0u32,
+            mesh_id: 0u32,
+            material_id: plasma.rhi.drawlist.NO_MATERIAL_3D,
+            pad0: 0u32,
+            pad1: 0u32,
+            pad2: 0u32,
+        },
+    )
+    list.finish_frame()
+
+    let hdr: plasma.rhi.drawlist.DrawList3DHeader = list.header()
+    assert hdr.section_count == 1u32
+    assert hdr.section_table_offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert hdr.section_table_offset_bytes == 1024u32
+    assert hdr.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    let sections: [plasma.rhi.drawlist.DrawListSectionDesc] = list.sections_view()
+    assert sections.len() == 1u64
+    assert sections[0].kind == plasma.rhi.drawlist.SECTION_KIND_POST_FX_3D
+    assert sections[0].count == 2u32
+    assert sections[0].stride_bytes == plasma.rhi.drawlist.POST_FX_PASS_BYTES
+    assert sections[0].offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert sections[0].offset_bytes == 1280u32
+    assert hdr.total_bytes >= sections[0].offset_bytes + 2u32 * plasma.rhi.drawlist.POST_FX_PASS_BYTES
+    assert hdr.total_bytes == 1536u32
+
+    // Registry-empty finalization still emits the post-FX section alongside the chain.
+    let empty_reg: MeshRegistry = MeshRegistry.new()
+    list.begin_frame(cam, plasma.math.Vec3.new(0.0f32, 1.0f32, 0.0f32), 1.0f32)
+    list.finish_frame_with_registry(empty_reg)
+    assert list.header().section_count == 1u32
+    assert list.sections_view()[0].kind == plasma.rhi.drawlist.SECTION_KIND_POST_FX_3D
+    assert list.post_fx_view().len() == 2u64
+
+    // Clearing the chain restores legacy header/section layout.
+    list.clear_post_fx()
+    assert list.post_fx_view().len() == 0u64
+    list.begin_frame(cam, plasma.math.Vec3.new(0.0f32, 1.0f32, 0.0f32), 1.5f32)
+    list.finish_frame_with_registry(empty_reg)
+    assert list.header().section_table_offset_bytes == 0u32
+    assert list.header().section_count == 0u32
+    assert list.sections_view().len() == 0u64
+    assert list.header().total_bytes == plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES
+}
+
+test "DrawList3D registry and post_fx sections order mesh sections before post-FX" {
+    let reg: MeshRegistry = MeshRegistry.new()
+    let v0: plasma.rhi.drawlist.Vertex3D = vertex_3d(
+        plasma.math.Vec3.new(0.0f32, 0.0f32, 0.0f32),
+        plasma.math.Vec3.unit_y(),
+        0.0f32,
+        0.0f32,
+    )
+    let v1: plasma.rhi.drawlist.Vertex3D = vertex_3d(
+        plasma.math.Vec3.new(0.5f32, 0.0f32, 0.0f32),
+        plasma.math.Vec3.unit_y(),
+        1.0f32,
+        0.0f32,
+    )
+    let v2: plasma.rhi.drawlist.Vertex3D = vertex_3d(
+        plasma.math.Vec3.new(0.0f32, 0.5f32, 0.0f32),
+        plasma.math.Vec3.unit_y(),
+        0.0f32,
+        1.0f32,
+    )
+    let verts: Vec<plasma.rhi.drawlist.Vertex3D> = Vec.new()
+    verts.push(v0)
+    verts.push(v1)
+    verts.push(v2)
+    let indices: Vec<u32> = Vec.new()
+    indices.push(0u32)
+    indices.push(1u32)
+    indices.push(2u32)
+    let mesh: MeshData = MeshData {
+        bounds: compute_mesh_bounds(verts.view_of()),
+        vertices: move verts,
+        indices: move indices,
+    }
+    let _id: MeshId = reg.register(mesh)
+
+    let list: DrawList3D = DrawList3D.new()
+    let chain: [plasma.rhi.drawlist.PostFxPass; 1] = [
+        plasma.rhi.drawlist.PostFxPass.agx_default(1.0f32),
+    ]
+    list.set_post_fx_chain(chain)
+    let cam: Camera3D = Camera3D.new(800u32, 600u32)
+    list.begin_frame_with_settings(
+        cam,
+        plasma.math.Vec3.new(0.0f32, 1.0f32, 0.0f32),
+        0.0f32,
+        RenderSettings3D.default(),
+    )
+    list.finish_frame_with_registry(reg)
+
+    let hdr: plasma.rhi.drawlist.DrawList3DHeader = list.header()
+    assert hdr.section_count == 4u32
+    let sections: [plasma.rhi.drawlist.DrawListSectionDesc] = list.sections_view()
+    assert sections.len() == 4u64
+    assert sections[0].kind == plasma.rhi.drawlist.SECTION_KIND_MESH_DESCS_3D
+    assert sections[1].kind == plasma.rhi.drawlist.SECTION_KIND_VERTICES_3D
+    assert sections[2].kind == plasma.rhi.drawlist.SECTION_KIND_INDICES_3D
+    assert sections[3].kind == plasma.rhi.drawlist.SECTION_KIND_POST_FX_3D
+    assert sections[3].count == 1u32
+    assert sections[3].stride_bytes == plasma.rhi.drawlist.POST_FX_PASS_BYTES
+    assert sections[3].offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    for i in 0..4u64 {
+        assert sections[i].offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    }
+    assert hdr.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert hdr.total_bytes >= sections[3].offset_bytes + plasma.rhi.drawlist.POST_FX_PASS_BYTES
+}

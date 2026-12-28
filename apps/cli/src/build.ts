@@ -224,6 +224,12 @@ priv fn sync_draw_list_3d(mut host: WasmAppHost) needs { WasmAlloc, std.Unsafe }
                         }
                     }
                 }
+            } else if sec.kind == plasma.rhi.drawlist.SECTION_KIND_POST_FX_3D {
+                let passes: [plasma.rhi.drawlist.PostFxPass] = host.app.draw_list_3d.post_fx_view()
+                let dst: std.ffi.MutPtr<plasma.rhi.drawlist.PostFxPass> = std.ffi.MutPtr.from_raw<plasma.rhi.drawlist.PostFxPass>(sec_addr)
+                for pi in 0..passes.len() {
+                    dst.write_at(pi, passes[pi])
+                }
             }
         }
     }
@@ -381,6 +387,25 @@ pub fn plasma_set_exposure_milli(handle: u64, exposure_milli: u32) -> u32 {
 pub fn plasma_exposure_milli(handle: u64) -> u32 {
     std.hot.with_box<WasmAppHost, u32>(handle) { host =>
         (host.app.config.render_settings_3d.exposure * 1000.0f32).to_u32()
+    }
+}
+
+@export("plasma_set_post_fx_preset")
+pub fn plasma_set_post_fx_preset(handle: u64, preset_code: u32) -> u32 {
+    provide { WasmAlloc, std.Unsafe } {
+        std.hot.with_box_mut<WasmAppHost, u32>(handle) { mut host =>
+            host.app.set_post_fx_preset(plasma.rhi.drawlist.PostFxPreset.from_code(preset_code))
+            let _ = (try host.app.render_frame(.Web, .WebGpu)).ok()
+            sync_draw_list(mut host)
+            1u32
+        }
+    }
+}
+
+@export("plasma_post_fx_preset")
+pub fn plasma_post_fx_preset(handle: u64) -> u32 {
+    std.hot.with_box<WasmAppHost, u32>(handle) { host =>
+        host.app.post_fx_preset().code()
     }
 }
 

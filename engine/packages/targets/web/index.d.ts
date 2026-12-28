@@ -4,8 +4,18 @@ export const SCENE_UNIFORMS_3D_BYTES: number
 export const INSTANCE_3D_BYTES: number
 export const PBR_MATERIAL_3D_BYTES: number
 export const MAX_PBR_TEXTURES_WEB: number
+export const SECTION_KIND_POST_FX_3D: number
 export const SECTION_KIND_PBR_MATERIALS_3D: number
 export const SECTION_KIND_TEXTURE_UPLOADS_3D: number
+export const POST_FX_PASS_BYTES: number
+export const POST_FX_KIND_PASSTHROUGH: number
+export const POST_FX_KIND_BLOOM: number
+export const POST_FX_KIND_CRT_SCANLINE: number
+export const POST_FX_KIND_CHROMATIC_ABERRATION: number
+export const POST_FX_KIND_VIGNETTE_GRADE: number
+export const POST_FX_KIND_AGX_TONEMAP: number
+export const POST_FX_KIND_DUAL_KAWASE_DOWN: number
+export const POST_FX_KIND_DUAL_KAWASE_UP: number
 
 export function buildUnitBoxVertices(): Float32Array
 export function buildUnitSphereVertices(stacks?: number, slices?: number): Float32Array
@@ -53,5 +63,15 @@ export function readDrawList3DView(
     readonly revision: number
     readonly flags: number
     readonly pixels: Uint8Array | null
+  }>
+  readonly postFxPasses: ReadonlyArray<{
+    readonly kind: number
+    readonly flags: number
+    readonly p0: number
+    readonly p1: number
+    readonly p2: number
+    readonly p3: number
+    readonly tintRgba: number
+    readonly pad: number
   }>
 } | null
