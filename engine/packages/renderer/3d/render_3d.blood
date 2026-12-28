@@ -15,12 +15,23 @@ pub enum MeshKind {
 pub struct Material3D {
     pub rgba: u32
     pub flags: u32
+    pub shader: Option<plasma.render_shaders.ShaderId>
     pub pbr: Option<PbrMaterial>
 }
 
 /// Constructs a solid-color `Material3D` with zero material flags on the legacy shading path.
 pub fn Material3D.solid(rgba: u32) -> Material3D needs {} {
-    Material3D { rgba, flags: 0u32, pbr: .None }
+    Material3D { rgba, flags: 0u32, shader: .None, pbr: .None }
+}
+
+/// Returns a copy of `m` bound to custom `shader`.
+pub fn Material3D.with_shader(m: Material3D, shader: plasma.render_shaders.ShaderId) -> Material3D needs {} {
+    Material3D { rgba: m.rgba, flags: m.flags, shader: .Some(shader), pbr: m.pbr }
+}
+
+/// Returns a copy of `m` with its custom shader slot cleared.
+pub fn Material3D.without_shader(m: Material3D) -> Material3D needs {} {
+    Material3D { rgba: m.rgba, flags: m.flags, shader: .None, pbr: m.pbr }
 }
 
 /// Constructs a PBR `Material3D` from `pbr`, packing a legacy RGBA fallback and PBR material flags.
@@ -32,6 +43,7 @@ pub fn Material3D.from_pbr(pbr: PbrMaterial) -> Material3D needs {} {
     Material3D {
         rgba: plasma.rhi.pack_rgba(r, g, b, a),
         flags: pbr.flags(),
+        shader: .None,
         pbr: .Some(pbr),
     }
 }
@@ -594,6 +606,7 @@ pub struct DrawList3D {
     priv texture_uploads: Vec<plasma.rhi.drawlist.TextureUploadDesc>
     priv texture_pixels: Vec<plasma.rhi.texture.Texel>
     priv texture_pixel_starts: Vec<u64>
+    priv shader_bindings: Vec<plasma.rhi.drawlist.ShaderMaterialBinding>
     priv frustum: plasma.math.Frustum
 }
 
@@ -666,6 +679,7 @@ pub fn DrawList3D.with_capacity(cap: u64) -> DrawList3D needs {} {
         texture_uploads: Vec.new(),
         texture_pixels: Vec.new(),
         texture_pixel_starts: Vec.new(),
+        shader_bindings: Vec.with_capacity(16u64),
         frustum: plasma.math.Frustum.invalid(),
     }
 }
@@ -683,6 +697,7 @@ priv fn begin_frame_base(
     list.texture_uploads.clear()
     list.texture_pixels.clear()
     list.texture_pixel_starts.clear()
+    list.shader_bindings.clear()
 
     let vp: plasma.math.Mat4 = camera.view_projection_matrix()
     list.frustum = plasma.math.Frustum.from_view_proj(vp)
@@ -821,6 +836,25 @@ pub fn DrawList3D.push_instance(mut list: DrawList3D, move inst: plasma.rhi.draw
     list.instances.push(move inst)
 }
 
+/// Appends `inst` marked as a custom shader material draw and records its binding.
+pub fn DrawList3D.push_instance_with_shader(
+    mut list: DrawList3D,
+    move inst: plasma.rhi.drawlist.Instance3D,
+    shader: plasma.render_shaders.ShaderId,
+    flags: u32,
+) needs {} {
+    let idx: u32 = list.instances.len().to_u32()
+    let item: plasma.rhi.drawlist.Instance3D = inst
+    item.material_flags = item.material_flags | plasma.rhi.drawlist.MATERIAL_3D_FLAG_SHADER_MATERIAL
+    list.shader_bindings.push(plasma.rhi.drawlist.ShaderMaterialBinding {
+        instance_index: idx,
+        shader_slot: shader.to_slot_code(),
+        shader_generation: shader.generation,
+        flags,
+    })
+    list.instances.push(move item)
+}
+
 /// Stages pending texture uploads and removals from `reg` into the current 3D frame's optional section payload.
 pub fn DrawList3D.stage_texture_uploads(mut list: DrawList3D, reg: plasma.rhi.texture.TextureRegistry) needs {} {
     let entries: [plasma.rhi.texture.TextureUploadEntry] = reg.pending_uploads_view()
@@ -890,6 +924,7 @@ priv fn finish_frame_base(mut list: DrawList3D) needs {} {
     list.header.total_bytes = aligned_bytes
     list.header.section_table_offset_bytes = 0u32
     list.header.section_count = 0u32
+    list.sections.clear()
 
     list.uniforms.instance_count = count
 }
@@ -899,7 +934,7 @@ pub fn DrawList3D.finish_frame(mut list: DrawList3D) needs {} {
     list.finish_frame_layout(MeshRegistry.new())
 }
 
-/// Finalizes the frame and records 256-byte-aligned mesh, PBR material, and texture upload sections.
+/// Finalizes the frame and records mesh, custom-shader, PBR material, and texture upload sections.
 pub fn DrawList3D.finish_frame_with_registry(mut list: DrawList3D, registry: MeshRegistry) needs {} {
     finish_frame_base(mut list)
     list.finish_frame_layout(registry)
@@ -909,12 +944,14 @@ priv fn DrawList3D.finish_frame_layout(mut list: DrawList3D, registry: MeshRegis
     list.sections.clear()
 
     let has_meshes: bool = !registry.is_empty()
+    let has_shaders: bool = !list.shader_bindings.is_empty()
     let has_materials: bool = !list.materials.is_empty()
     let has_textures: bool = !list.texture_uploads.is_empty()
     let mesh_sections: u32 = if has_meshes { 3u32 } else { 0u32 }
+    let shader_sections: u32 = if has_shaders { 1u32 } else { 0u32 }
     let material_sections: u32 = if has_materials { 1u32 } else { 0u32 }
     let texture_sections: u32 = if has_textures { 1u32 } else { 0u32 }
-    let section_count: u32 = mesh_sections + material_sections + texture_sections
+    let section_count: u32 = mesh_sections + shader_sections + material_sections + texture_sections
     if section_count == 0u32 {
         list.header.section_table_offset_bytes = 0u32
         list.header.section_count = 0u32
@@ -971,6 +1008,22 @@ priv fn DrawList3D.finish_frame_layout(mut list: DrawList3D, registry: MeshRegis
         mut_cursor = plasma.rhi.align_up_u32(after_indices, align) ?? after_indices
     }
 
+    if has_shaders {
+        let shaders_off: u32 = mut_cursor
+        let shader_count: u32 = list.shader_bindings.len().to_u32()
+        let shader_bytes: u32 = shader_count * plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES
+        list.sections.push(
+            plasma.rhi.drawlist.DrawListSectionDesc {
+                kind: plasma.rhi.drawlist.SECTION_KIND_SHADER_MATERIALS_3D,
+                offset_bytes: shaders_off,
+                count: shader_count,
+                stride_bytes: plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES,
+            },
+        )
+        let after_shaders: u32 = shaders_off + shader_bytes
+        mut_cursor = plasma.rhi.align_up_u32(after_shaders, align) ?? after_shaders
+    }
+
     if has_materials {
         let mats_off: u32 = mut_cursor
         let mats_count: u32 = list.materials.len().to_u32()
@@ -1017,6 +1070,11 @@ priv fn DrawList3D.finish_frame_layout(mut list: DrawList3D, registry: MeshRegis
     list.header.section_table_offset_bytes = section_table_off
     list.header.section_count = section_count
     list.header.total_bytes = mut_cursor
+}
+
+/// Borrows the finalized custom-shader material bindings for the frame.
+pub fn DrawList3D.shader_bindings_view(list: DrawList3D) -> [plasma.rhi.drawlist.ShaderMaterialBinding] needs {} {
+    list.shader_bindings.view_of()
 }
 
 /// Borrows the optional 3D section descriptors recorded by `finish_frame_with_registry`.
@@ -1088,19 +1146,22 @@ priv fn append_mesh_instance(
         list.materials.push(pbr.to_abi())
         flags = pbr.flags()
     }
-    list.push_instance(
-        move plasma.rhi.drawlist.Instance3D {
-            model: model.m,
-            rgba: material.rgba,
-            mesh_kind,
-            material_flags: flags,
-            mesh_id,
-            material_id,
-            pad0: 0u32,
-            pad1: 0u32,
-            pad2: 0u32,
-        },
-    )
+    let inst: plasma.rhi.drawlist.Instance3D = plasma.rhi.drawlist.Instance3D {
+        model: model.m,
+        rgba: material.rgba,
+        mesh_kind,
+        material_flags: flags,
+        mesh_id,
+        material_id,
+        pad0: 0u32,
+        pad1: 0u32,
+        pad2: 0u32,
+    }
+    if material.shader is .Some(shader_id) {
+        list.push_instance_with_shader(move inst, shader_id, 0u32)
+    } else {
+        list.push_instance(move inst)
+    }
 }
 
 /// Pure ECS system (`needs {}`): collects visible `(Transform3D, Mesh3D)` entities into `list`,

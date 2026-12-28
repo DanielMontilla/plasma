@@ -1,0 +1,10 @@
+/// `plasma.render_shaders`: pure generational custom WGSL shader registry, uniform packing,
+/// CPU reference rendering, native WGSL/MSL output, and deterministic GLSL/HLSL transpilers.
+Package {
+    name: "plasma.render_shaders"
+    caps: []
+    deps: [
+        Dep { name: "plasma.rhi.drawlist" }
+        Dep { name: "shader", source: .Blood }
+    ]
+}

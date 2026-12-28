@@ -9,6 +9,8 @@ pub const INSTANCE_KIND_CIRCLE: u32 = plasma.rhi.drawlist.INSTANCE_KIND_CIRCLE
 pub const INSTANCE_KIND_RING: u32 = plasma.rhi.drawlist.INSTANCE_KIND_RING
 pub const INSTANCE_KIND_SPRITE: u32 = plasma.rhi.drawlist.INSTANCE_KIND_SPRITE
 
+pub const INSTANCE_KIND_LINE: u32 = plasma.rhi.drawlist.INSTANCE_KIND_LINE
+
 // --- 3D Draw-List ABI Constants ---
 
 pub const MESH_KIND_BOX: u32 = plasma.rhi.drawlist.MESH_KIND_BOX
@@ -32,6 +34,7 @@ pub struct Frame2DInput {
     pub cam_zoom: f32
     pub cam_cos: f32
     pub cam_sin: f32
+    pub time_sec: f32
     pub clear_rgba: u32
 }
 
@@ -75,6 +78,7 @@ pub struct Frame3DInput {
     pub view_proj: plasma.math.Mat4
     pub camera_pos: plasma.math.Vec3
     pub light_dir: plasma.math.Vec3
+    pub time_sec: f32
     pub clear_rgba: u32
     pub clear_r: f32
     pub clear_g: f32
@@ -155,6 +159,7 @@ pub fn frame_2d_input(
         cam_zoom: zoom,
         cam_cos: uniforms.cam_cos,
         cam_sin: uniforms.cam_sin,
+        time_sec: uniforms.time_sec,
         clear_rgba: header.clear_rgba,
     }
 }
@@ -223,6 +228,7 @@ pub fn frame_3d_input(
             uniforms.camera_pos_z,
         ),
         light_dir,
+        time_sec: uniforms.time_sec,
         clear_rgba: header.clear_rgba,
         clear_r: cr,
         clear_g: cg,
@@ -394,5 +400,70 @@ pub fn rasterize_3d_with_scene(
         indices,
         materials,
         textures,
+    )
+}
+
+
+/// Rasterizes a 2D draw list with custom shader material bindings evaluated on the CPU interpreter.
+pub fn rasterize_2d_with_materials(
+    mut fb: Framebuffer,
+    header: plasma.rhi.drawlist.DrawListHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms,
+    instances: [plasma.rhi.drawlist.Instance2D],
+    bindings: [plasma.rhi.drawlist.ShaderMaterialBinding],
+    shaders: plasma.render_shaders.ShaderRegistry,
+    atlas: Option<SpriteAtlas>,
+) needs {} {
+    let frame: Frame2DInput = frame_2d_input(header, uniforms)
+    let unpacked: Vec<Instance2DInput> = Vec.with_capacity(instances.len())
+    for i in 0..instances.len() {
+        unpacked.push(instance_2d_input(instances[i]))
+    }
+    rasterize_2d_frame_with_materials(mut fb, frame, unpacked.view_of(), bindings, shaders, atlas)
+}
+
+/// Rasterizes a 3D draw list with built-in meshes and custom shader material bindings.
+pub fn rasterize_3d_with_materials(
+    mut fb: Framebuffer,
+    header: plasma.rhi.drawlist.DrawList3DHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms3D,
+    instances: [plasma.rhi.drawlist.Instance3D],
+    bindings: [plasma.rhi.drawlist.ShaderMaterialBinding],
+    shaders: plasma.render_shaders.ShaderRegistry,
+) needs {} {
+    let frame: Frame3DInput = frame_3d_input(header, uniforms)
+    let unpacked: Vec<Instance3DInput> = Vec.with_capacity(instances.len())
+    for i in 0..instances.len() {
+        unpacked.push(instance_3d_input(instances[i]))
+    }
+    rasterize_3d_frame_with_materials(mut fb, frame, unpacked.view_of(), bindings, shaders)
+}
+
+/// Rasterizes a 3D draw list with custom meshes and custom shader material bindings.
+pub fn rasterize_3d_with_meshes_and_materials(
+    mut fb: Framebuffer,
+    header: plasma.rhi.drawlist.DrawList3DHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms3D,
+    instances: [plasma.rhi.drawlist.Instance3D],
+    mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
+    vertices: [plasma.rhi.drawlist.Vertex3D],
+    indices: [u32],
+    bindings: [plasma.rhi.drawlist.ShaderMaterialBinding],
+    shaders: plasma.render_shaders.ShaderRegistry,
+) needs {} {
+    let frame: Frame3DInput = frame_3d_input(header, uniforms)
+    let unpacked: Vec<Instance3DInput> = Vec.with_capacity(instances.len())
+    for i in 0..instances.len() {
+        unpacked.push(instance_3d_input(instances[i]))
+    }
+    rasterize_3d_frame_with_meshes_and_materials(
+        mut fb,
+        frame,
+        unpacked.view_of(),
+        mesh_descs,
+        vertices,
+        indices,
+        bindings,
+        shaders,
     )
 }

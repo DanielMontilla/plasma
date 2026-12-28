@@ -191,6 +191,63 @@ test "rasterize_2d covers rect, rounded rect, circle, ring, and sprite instance 
     assert sprite_px.r > 200u8 && sprite_px.b > 180u8
 }
 
+test "rasterize_2d draws INSTANCE_KIND_LINE with round caps and antialiased edges" {
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.new()
+    let lines: plasma.storage.SparseSet<plasma.render_2d.Line2D> = plasma.storage.SparseSet.new()
+    let bg_packed: u32 = plasma.rhi.pack_rgba(10u8, 12u8, 18u8, 255u8)
+    let bg: Rgba8 = Rgba8.from_packed(bg_packed)
+    let cam: plasma.render_2d.Camera2D = plasma.render_2d.Camera2D {
+        x: 0.0f32,
+        y: 0.0f32,
+        zoom: 1.0f32,
+        rotation: 0.0f32,
+        viewport_width: 160u32,
+        viewport_height: 80u32,
+        clear_rgba: bg_packed,
+    }
+
+    // Horizontal line in world space from (-40, -20) to (40, -20) -> screen x 40..120, y 20.
+    let e: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+    lines.insert(
+        e,
+        plasma.render_2d.Line2D.new(-40.0f32, -20.0f32, 40.0f32, -20.0f32, 4.0f32, plasma.rhi.pack_rgba(240u8, 60u8, 60u8, 255u8)),
+    )
+
+    // Rotated line through the center: local (-30, 0)..(30, 0) rotated 90 degrees -> vertical x = 80, y 10..70.
+    let e2: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e2, plasma.math.Transform2D.from_xy_rot_scale(0.0f32, 0.0f32, std.f32.HALF_PI, 1.0f32, 1.0f32))
+    lines.insert(
+        e2,
+        plasma.render_2d.Line2D.new(-30.0f32, 0.0f32, 30.0f32, 0.0f32, 4.0f32, plasma.rhi.pack_rgba(60u8, 220u8, 90u8, 255u8))
+            .with_layer(1),
+    )
+
+    let list: plasma.render_2d.DrawList2D = plasma.render_2d.DrawList2D.new()
+    list.begin_frame(cam, 0.0f32)
+    plasma.render_2d.sys_collect_lines(transforms, lines, cam, mut list)
+    list.finish_frame()
+
+    let fb: Framebuffer = Framebuffer.new(160u32, 80u32)
+    rasterize_2d(mut fb, list.header(), list.uniforms(), list.instances_view())
+
+    // Horizontal red line center and round cap are red; pixels above and past the cap stay background.
+    let mid: Rgba8 = fb.get_pixel(60u32, 20u32)
+    assert mid.r > 200u8 && mid.g < 80u8 && mid.b < 80u8
+    let cap: Rgba8 = fb.get_pixel(120u32, 20u32)
+    assert cap.r > 200u8 && cap.g < 80u8
+    assert fb.get_pixel(30u32, 40u32) == bg
+    assert fb.get_pixel(126u32, 20u32) == bg
+
+    // Vertical green line crosses the horizontal line at the origin: green (layer 1) wins at center.
+    let center: Rgba8 = fb.get_pixel(80u32, 40u32)
+    assert center.g > 180u8 && center.r < 100u8
+    let vert_edge: Rgba8 = fb.get_pixel(80u32, 70u32)
+    assert vert_edge.g > 180u8
+    assert fb.get_pixel(85u32, 40u32) == bg
+}
+
 // --- 3D Depth Buffer & Primitive Rasterization Tests ---
 
 test "rasterize_3d depth test occludes farther mesh regardless of submission order" {
@@ -574,6 +631,105 @@ priv fn build_paddle_3d_golden_fb() -> Framebuffer needs {} {
     fb
 }
 
+priv fn build_primitives_2d_golden_fb() -> Framebuffer needs {} {
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.new()
+    let quads: plasma.storage.SparseSet<plasma.render_2d.Quad> = plasma.storage.SparseSet.new()
+    let lines: plasma.storage.SparseSet<plasma.render_2d.Line2D> = plasma.storage.SparseSet.new()
+    let polylines: plasma.storage.SparseSet<plasma.render_2d.Polyline2D> = plasma.storage.SparseSet.new()
+    let beziers: plasma.storage.SparseSet<plasma.render_2d.Bezier2D> = plasma.storage.SparseSet.new()
+    let splines: plasma.storage.SparseSet<plasma.render_2d.Spline2D> = plasma.storage.SparseSet.new()
+
+    let clear_rgba: u32 = plasma.rhi.pack_rgba(12u8, 16u8, 26u8, 255u8)
+    let cam: plasma.render_2d.Camera2D = plasma.render_2d.Camera2D {
+        x: 0.0f32,
+        y: 0.0f32,
+        zoom: 1.0f32,
+        rotation: 0.0f32,
+        viewport_width: 240u32,
+        viewport_height: 135u32,
+        clear_rgba,
+    }
+
+    if (try alloc.spawn()).ok() is .Some(e) {
+        transforms.insert(e, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+        quads.insert(e, plasma.render_2d.Quad.rounded_rect(220.0f32, 114.0f32, 10.0f32, plasma.rhi.pack_rgba(18u8, 26u8, 42u8, 255u8)).with_layer(-10))
+    }
+    if (try alloc.spawn()).ok() is .Some(e) {
+        transforms.insert(e, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+        lines.insert(
+            e,
+            plasma.render_2d.Line2D.new(-90.0f32, -50.0f32, 90.0f32, -50.0f32, 4.0f32, plasma.rhi.pack_rgba(56u8, 224u8, 248u8, 255u8)).with_layer(1),
+        )
+    }
+    if (try alloc.spawn()).ok() is .Some(e) {
+        transforms.insert(e, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+        lines.insert(
+            e,
+            plasma.render_2d.Line2D.new(-90.0f32, 50.0f32, 90.0f32, 50.0f32, 3.0f32, plasma.rhi.pack_rgba(252u8, 188u8, 64u8, 255u8))
+                .with_dash(14.0f32, 10.0f32)
+                .with_layer(1),
+        )
+    }
+    if (try alloc.spawn()).ok() is .Some(e) {
+        let tri: [plasma.math.Vec2; 3] = [
+            plasma.math.Vec2.new(-35.0f32, 15.0f32),
+            plasma.math.Vec2.new(0.0f32, -20.0f32),
+            plasma.math.Vec2.new(35.0f32, 15.0f32),
+        ]
+        transforms.insert(e, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+        polylines.insert(
+            e,
+            plasma.render_2d.Polyline2D.closed_loop(tri, 4.0f32, plasma.rhi.pack_rgba(244u8, 92u8, 188u8, 255u8)).with_layer(2),
+        )
+    }
+    if (try alloc.spawn()).ok() is .Some(e) {
+        transforms.insert(e, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+        beziers.insert(
+            e,
+            plasma.render_2d.Bezier2D.from_xy(-100.0f32, -10.0f32, -40.0f32, -60.0f32, 40.0f32, -60.0f32, 100.0f32, -10.0f32, 5.0f32, plasma.rhi.pack_rgba(240u8, 72u8, 72u8, 255u8))
+                .with_segments(20u32)
+                .with_layer(2),
+        )
+    }
+    if (try alloc.spawn()).ok() is .Some(e) {
+        let wave: [plasma.math.Vec2; 5] = [
+            plasma.math.Vec2.new(-90.0f32, 20.0f32),
+            plasma.math.Vec2.new(-45.0f32, 5.0f32),
+            plasma.math.Vec2.new(0.0f32, 20.0f32),
+            plasma.math.Vec2.new(45.0f32, 5.0f32),
+            plasma.math.Vec2.new(90.0f32, 20.0f32),
+        ]
+        transforms.insert(e, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+        splines.insert(
+            e,
+            plasma.render_2d.Spline2D.new(wave, 4.0f32, plasma.rhi.pack_rgba(62u8, 228u8, 154u8, 255u8))
+                .with_segments_per_span(8u32)
+                .with_layer(2),
+        )
+    }
+
+    let debug: plasma.render_2d.DebugDraw2D = plasma.render_2d.DebugDraw2D.new()
+    debug.rect_outline(-110.0f32, -57.0f32, 220.0f32, 114.0f32, 1.5f32, plasma.rhi.pack_rgba(120u8, 160u8, 220u8, 150u8))
+    debug.circle_outline(0.0f32, 0.0f32, 26.0f32, 20u32, 2.0f32, plasma.rhi.pack_rgba(140u8, 240u8, 255u8, 220u8))
+    debug.cross(0.0f32, 0.0f32, 10.0f32, 2.0f32, plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 220u8))
+    debug.gizmo(-100.0f32, 20.0f32, 24.0f32)
+
+    let list: plasma.render_2d.DrawList2D = plasma.render_2d.DrawList2D.new()
+    list.begin_frame(cam, 0.0f32)
+    plasma.render_2d.sys_collect_quads(transforms, quads, cam, mut list)
+    plasma.render_2d.sys_collect_lines(transforms, lines, cam, mut list)
+    plasma.render_2d.sys_collect_polylines(transforms, polylines, cam, mut list)
+    plasma.render_2d.sys_collect_beziers(transforms, beziers, cam, mut list)
+    plasma.render_2d.sys_collect_splines(transforms, splines, cam, mut list)
+    plasma.render_2d.sys_collect_debug_draw(mut debug, mut list)
+    list.finish_frame()
+
+    let fb: Framebuffer = Framebuffer.new(240u32, 135u32)
+    rasterize_2d(mut fb, list.header(), list.uniforms(), list.instances_view())
+    fb
+}
+
 const GOLDEN_RENDER_2D_WEB: GoldenExpectation = GoldenExpectation {
     width: 160u32,
     height: 100u32,
@@ -601,6 +757,29 @@ test "golden frame: render_2d_web scene is deterministic and encodes to PNG" {
     assert non_bg > 5000u64
 
     let report: GoldenResult = verify_golden(fb1, GOLDEN_RENDER_2D_WEB)
+    assert report.matched
+    let png_opt: Option<Vec<u8>> = (try encode_golden_png(fb1)).ok()
+    assert png_opt.is_some()
+    if png_opt is .Some(png) {
+        assert png.len() > 100u64 && png[0] == 0x89u8 && png[1] == 0x50u8
+    }
+}
+
+const GOLDEN_PRIMITIVES_2D: GoldenExpectation = GoldenExpectation {
+    width: 240u32,
+    height: 135u32,
+    checksum: 13315760964776989429u64,
+}
+
+test "golden frame: lines, polylines, curves, and debug draw are deterministic and encode to PNG" {
+    let fb1: Framebuffer = build_primitives_2d_golden_fb()
+    let fb2: Framebuffer = build_primitives_2d_golden_fb()
+    assert fb1.checksum() == fb2.checksum()
+
+    let non_bg: u64 = count_non_bg_pixels(fb1, Rgba8.new(12u8, 16u8, 26u8, 255u8))
+    assert non_bg > 2000u64
+
+    let report: GoldenResult = verify_golden(fb1, GOLDEN_PRIMITIVES_2D)
     assert report.matched
     let png_opt: Option<Vec<u8>> = (try encode_golden_png(fb1)).ok()
     assert png_opt.is_some()
@@ -1284,4 +1463,176 @@ test "PBR shading distinguishes maps, lights, and unlit fast path" {
     let bg: Rgba8 = Rgba8.from_packed(plasma.rhi.pack_rgba(12u8, 16u8, 24u8, 255u8))
     assert with_maps.get_pixel(40u32, 32u32) != bg
     assert unlit_a.get_pixel(40u32, 32u32) != bg
+}
+
+// --- Custom Shader Material Tests ---
+
+priv const CUSTOM_2D_SHADER_SRC: str = "fn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let checker = step(0.5, fract(uv.x * 4.0 + uv.y * 2.0));\n  let c = mix(vec3f(0.95, 0.25, 0.15), vec3f(0.15, 0.55, 0.95), checker);\n  return vec4f(c, 1.0);\n}\n"
+
+priv const CUSTOM_3D_SHADER_SRC: str = "fn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let bands = step(0.5, fract(uv.x * 4.0 + uv.y * 3.0));\n  let c = mix(vec3f(0.95, 0.3, 0.2), vec3f(0.2, 0.7, 0.95), bands);\n  return vec4f(c, 1.0);\n}\n"
+
+const GOLDEN_SHADER_MATERIAL_2D: GoldenExpectation = GoldenExpectation {
+    width: 64u32,
+    height: 48u32,
+    checksum: 16217400841813626661u64,
+}
+
+const GOLDEN_SHADER_MATERIAL_3D: GoldenExpectation = GoldenExpectation {
+    width: 64u32,
+    height: 64u32,
+    checksum: 7037138305055210911u64,
+}
+
+priv fn build_shader_material_2d_fb() -> Framebuffer needs {} fails { plasma.render_shaders.ShaderError } {
+    let reg: plasma.render_shaders.ShaderRegistry = plasma.render_shaders.ShaderRegistry.new()
+    let sid: plasma.render_shaders.ShaderId = reg.load_source(CUSTOM_2D_SHADER_SRC)?
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.new()
+    let quads: plasma.storage.SparseSet<plasma.render_2d.Quad> = plasma.storage.SparseSet.new()
+    let sprites: plasma.storage.SparseSet<plasma.render_2d.Sprite> = plasma.storage.SparseSet.new()
+    if (try alloc.spawn()).ok() is .Some(e0) {
+        transforms.insert(e0, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+        quads.insert(
+            e0,
+            plasma.render_2d.Quad.with_shader(
+                plasma.render_2d.Quad.rect(64.0f32, 48.0f32, plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8)),
+                sid,
+            ),
+        )
+    }
+    let cam: plasma.render_2d.Camera2D = plasma.render_2d.Camera2D {
+        x: 0.0f32,
+        y: 0.0f32,
+        zoom: 1.0f32,
+        rotation: 0.0f32,
+        viewport_width: 64u32,
+        viewport_height: 48u32,
+        clear_rgba: plasma.rhi.pack_rgba(8u8, 10u8, 14u8, 255u8),
+    }
+    let list: plasma.render_2d.DrawList2D = plasma.render_2d.DrawList2D.new()
+    plasma.render_2d.sys_build_draw_list(transforms, quads, sprites, cam, 0.0f32, mut list)
+    let fb: Framebuffer = Framebuffer.new(64u32, 48u32)
+    rasterize_2d_with_materials(
+        mut fb,
+        list.header(),
+        list.uniforms(),
+        list.instances_view(),
+        list.shader_bindings_view(),
+        reg,
+        .None,
+    )
+    fb
+}
+
+test "custom shader material 2D golden renders deterministically via CPU interpreter" {
+    let fb1: Framebuffer = build_shader_material_2d_fb()?
+    let fb2: Framebuffer = build_shader_material_2d_fb()?
+    assert fb1.checksum() == fb2.checksum()
+    let clear_rgba: Rgba8 = Rgba8.new(8u8, 10u8, 14u8, 255u8)
+    assert count_non_bg_pixels(fb1, clear_rgba) > 2000u64
+
+    let reg: plasma.render_shaders.ShaderRegistry = plasma.render_shaders.ShaderRegistry.new()
+    let sid: plasma.render_shaders.ShaderId = reg.load_source(CUSTOM_2D_SHADER_SRC)?
+    let direct: Vec<u8> = reg.render_rgba8(sid, 64u32, 48u32, 0.0f32, 1.0f32, 0.5f32, 0.5f32, 0.0f32)?
+    assert direct.len() == 64u64 * 48u64 * 4u64
+    let p0: Rgba8 = fb1.get_pixel(0u32, 0u32)
+    assert p0 == Rgba8.new(direct[0], direct[1], direct[2], direct[3])
+    assert p0 != clear_rgba
+    let center_idx: u64 = (24u64 * 64u64 + 32u64) * 4u64
+    let pc: Rgba8 = fb1.get_pixel(32u32, 24u32)
+    assert pc == Rgba8.new(direct[center_idx], direct[center_idx + 1u64], direct[center_idx + 2u64], direct[center_idx + 3u64])
+
+    // Distinct pixels exist across the shader pattern.
+    assert fb1.get_pixel(8u32, 8u32) != fb1.get_pixel(0u32, 0u32)
+
+    let report: GoldenResult = verify_golden(fb1, GOLDEN_SHADER_MATERIAL_2D)
+    assert report.matched
+    let png_opt: Option<Vec<u8>> = (try encode_golden_png(fb1)).ok()
+    assert png_opt.is_some()
+    if png_opt is .Some(png) {
+        assert png.len() > 100u64 && png[0] == 0x89u8 && png[1] == 0x50u8
+    }
+}
+
+priv fn build_shader_material_3d_fb(use_material: bool) -> Framebuffer needs {} fails { plasma.render_shaders.ShaderError } {
+    let reg: plasma.render_shaders.ShaderRegistry = plasma.render_shaders.ShaderRegistry.new()
+    let sid: plasma.render_shaders.ShaderId = reg.load_source(CUSTOM_3D_SHADER_SRC)?
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform3D> = plasma.storage.SparseSet.new()
+    let meshes: plasma.storage.SparseSet<plasma.render_3d.Mesh3D> = plasma.storage.SparseSet.new()
+    let base_rgba: u32 = plasma.rhi.pack_rgba(240u8, 240u8, 240u8, 255u8)
+    let mat: plasma.render_3d.Material3D = if use_material {
+        plasma.render_3d.Material3D.with_shader(plasma.render_3d.Material3D.solid(base_rgba), sid)
+    } else {
+        plasma.render_3d.Material3D.solid(base_rgba)
+    }
+    if (try alloc.spawn()).ok() is .Some(e0) {
+        transforms.insert(
+            e0,
+            plasma.math.Transform3D.from_trs(
+                plasma.math.Vec3.zero(),
+                plasma.math.Vec3.new(0.35f32, 0.55f32, 0.0f32),
+                plasma.math.Vec3.new(1.6f32, 1.6f32, 1.6f32),
+            ),
+        )
+        meshes.insert(e0, plasma.render_3d.Mesh3D.new(.Box, mat))
+    }
+    let cam: plasma.render_3d.Camera3D = plasma.render_3d.Camera3D {
+        position: plasma.math.Vec3.new(0.0f32, 1.2f32, 3.6f32),
+        target: plasma.math.Vec3.zero(),
+        up: plasma.math.Vec3.unit_y(),
+        fov_y_rad: 0.7853982f32,
+        near: 0.1f32,
+        far: 50.0f32,
+        viewport_width: 64u32,
+        viewport_height: 64u32,
+        clear_rgba: plasma.rhi.pack_rgba(12u8, 14u8, 20u8, 255u8),
+    }
+    let settings: plasma.render_3d.RenderSettings3D = plasma.render_3d.RenderSettings3D {
+        msaa_4x: false,
+        blueprint_grid: false,
+        depth_fog: false,
+        specular: false,
+        backface_cull: true,
+        exposure: 1.0f32,
+    }
+    let list: plasma.render_3d.DrawList3D = plasma.render_3d.DrawList3D.new()
+    plasma.render_3d.sys_build_draw_list_3d_with_settings(
+        transforms,
+        meshes,
+        cam,
+        plasma.math.Vec3.new(0.4f32, 0.85f32, 0.5f32),
+        0.0f32,
+        settings,
+        mut list,
+    )
+    let fb: Framebuffer = Framebuffer.new(64u32, 64u32)
+    if use_material {
+        rasterize_3d_with_materials(
+            mut fb,
+            list.header(),
+            list.uniforms(),
+            list.instances_view(),
+            list.shader_bindings_view(),
+            reg,
+        )
+    } else {
+        rasterize_3d(mut fb, list.header(), list.uniforms(), list.instances_view())
+    }
+    fb
+}
+
+test "custom shader material 3D golden renders deterministically and differs from plain shading" {
+    let fb1: Framebuffer = build_shader_material_3d_fb(true)?
+    let fb2: Framebuffer = build_shader_material_3d_fb(true)?
+    let plain: Framebuffer = build_shader_material_3d_fb(false)?
+    assert fb1.checksum() == fb2.checksum()
+    assert fb1.checksum() != plain.checksum()
+    let bg: Rgba8 = fb1.get_pixel(0u32, 0u32)
+    assert count_non_bg_pixels(fb1, bg) > 500u64
+    assert fb1.get_pixel(32u32, 32u32) != bg
+    let report: GoldenResult = verify_golden(fb1, GOLDEN_SHADER_MATERIAL_3D)
+    assert report.matched
+    let png_opt: Option<Vec<u8>> = (try encode_golden_png(fb1)).ok()
+    assert png_opt.is_some()
 }

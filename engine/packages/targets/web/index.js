@@ -12,6 +12,7 @@ export const INSTANCE_KIND_RECT = 0;
 export const INSTANCE_KIND_CIRCLE = 1;
 export const INSTANCE_KIND_RING = 2;
 export const INSTANCE_KIND_SPRITE = 3;
+export const INSTANCE_KIND_LINE = 4;
 
 export const DRAW_LIST_SECTION_TEXTURE_UPLOADS = 1;
 export const DRAW_LIST_SECTION_BYTES = 16;
@@ -55,8 +56,8 @@ export const VERTEX_3D_BYTES = 48;
 export const SECTION_KIND_MESH_DESCS_3D = 1;
 export const SECTION_KIND_VERTICES_3D = 2;
 export const SECTION_KIND_INDICES_3D = 3;
-export const SECTION_KIND_PBR_MATERIALS_3D = 4;
-export const SECTION_KIND_TEXTURE_UPLOADS_3D = 5;
+export const SECTION_KIND_PBR_MATERIALS_3D = 5;
+export const SECTION_KIND_TEXTURE_UPLOADS_3D = 6;
 
 export const MATERIAL_FLAG_3D_UNLIT = 1;
 export const MATERIAL_FLAG_3D_PBR = 2;
@@ -2071,7 +2072,9 @@ fn vs_main(
 
   let corner = quad[vertex_index];
   let inst = instances[instance_index];
-  let lx = corner.x * inst.half_w;
+  // Line instances expand local X by the capsule radius so round caps fit inside the quad.
+  let line_expand = select(0.0, inst.half_h, inst.kind == 4u);
+  let lx = corner.x * (inst.half_w + line_expand);
   let ly = corner.y * inst.half_h;
 
   let wx = inst.pos_x + lx * inst.cos_rot - ly * inst.sin_rot;
@@ -2128,6 +2131,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let sw = clamp(in.params.y, 0.5, outer_r);
     let mid_r = outer_r - sw * 0.5;
     let dist = abs(length(in.local_pos) - mid_r) - sw * 0.5;
+    let alpha = 1.0 - smoothstep(-aa, aa, dist);
+    out_color = vec4<f32>(in.color.rgb, in.color.a * alpha);
+  } else if (in.kind == 4u) {
+    let a = vec2<f32>(-in.half_size.x, 0.0);
+    let b = vec2<f32>(in.half_size.x, 0.0);
+    let pa = in.local_pos - a;
+    let ba = b - a;
+    let h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-8), 0.0, 1.0);
+    let dist = length(pa - ba * h) - in.half_size.y;
     let alpha = 1.0 - smoothstep(-aa, aa, dist);
     out_color = vec4<f32>(in.color.rgb, in.color.a * alpha);
   } else {
@@ -2451,7 +2463,8 @@ vec4 unpack_rgba(uint rgba) {
 }
 
 void main() {
-  float lx = a_corner.x * a_pos_size.z;
+  float line_expand = a_meta.y == 4u ? a_pos_size.w : 0.0;
+  float lx = a_corner.x * (a_pos_size.z + line_expand);
   float ly = a_corner.y * a_pos_size.w;
 
   float wx = a_pos_size.x + lx * a_rot_params.x - ly * a_rot_params.y;
@@ -2521,6 +2534,15 @@ void main() {
     float sw = clamp(v_params.y, 0.5, outer_r);
     float mid_r = outer_r - sw * 0.5;
     float dist = abs(length(v_local_pos) - mid_r) - sw * 0.5;
+    float alpha = 1.0 - smoothstep(-aa, aa, dist);
+    col = vec4(v_color.rgb, v_color.a * alpha);
+  } else if (v_kind == 4u) {
+    vec2 a = vec2(-v_half_size.x, 0.0);
+    vec2 b = vec2(v_half_size.x, 0.0);
+    vec2 pa = v_local_pos - a;
+    vec2 ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-8), 0.0, 1.0);
+    float dist = length(pa - ba * h) - v_half_size.y;
     float alpha = 1.0 - smoothstep(-aa, aa, dist);
     col = vec4(v_color.rgb, v_color.a * alpha);
   } else {
@@ -2987,6 +3009,14 @@ export function createCanvas2DPresenter(canvas) {
         ctx.lineWidth = sw;
         ctx.beginPath();
         ctx.arc(0, 0, outerR - sw * 0.5, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (kind === INSTANCE_KIND_LINE) {
+        ctx.strokeStyle = rgbaToCss(rgba);
+        ctx.lineWidth = Math.max(0.5, halfH * 2);
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(-halfW, 0);
+        ctx.lineTo(halfW, 0);
         ctx.stroke();
       } else if (kind === INSTANCE_KIND_SPRITE) {
         const tex = textures.get(atlasId) || fallbackTex;

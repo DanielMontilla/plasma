@@ -1,0 +1,538 @@
+namespace plasma.render_shaders
+
+// --- Generational Shader Registry, Uniform Packing, And CPU Rendering (`needs {}`) ---
+
+/// Stable generational handle to a loaded user shader.
+@derive(Copy, Eq, Hash, Show)
+pub struct ShaderId {
+    pub index: u32
+    pub generation: u32
+}
+
+/// Returns the reserved invalid `ShaderId` sentinel.
+pub fn ShaderId.invalid() -> ShaderId needs {} {
+    ShaderId { index: 0xFFFF_FFFFu32, generation: 0u32 }
+}
+
+/// Returns whether `id` is not the invalid sentinel and carries a live generation.
+pub fn ShaderId.is_valid(id: ShaderId) -> bool needs {} {
+    id.index != 0xFFFF_FFFFu32 && id.generation != 0u32
+}
+
+/// Packs `(generation, index)` into a stable `u64` key.
+pub fn ShaderId.to_u64(id: ShaderId) -> u64 needs {} {
+    (id.generation.to_u64() << 32u64) | id.index.to_u64()
+}
+
+/// Unpacks a `ShaderId` previously produced by `ShaderId.to_u64`.
+pub fn ShaderId.from_u64(raw: u64) -> ShaderId needs {} {
+    ShaderId {
+        index: (raw & 0xFFFF_FFFFu64).to_u32(),
+        generation: (raw >> 32u64).to_u32(),
+    }
+}
+
+/// Returns the non-zero draw-list slot code (`index + 1`), or `0` for an invalid handle.
+pub fn ShaderId.to_slot_code(id: ShaderId) -> u32 needs {} {
+    if !id.is_valid() {
+        0u32
+    } else {
+        id.index + 1u32
+    }
+}
+
+/// Decodes a `ShaderMaterialBinding` slot code and generation back into a `ShaderId`.
+pub fn ShaderId.from_slot_code(code: u32, generation: u32) -> Option<ShaderId> needs {} {
+    if code == 0u32 || generation == 0u32 {
+        .None
+    } else {
+        .Some(ShaderId { index: code - 1u32, generation })
+    }
+}
+
+/// Stable custom shader registry error.
+@derive(Eq, Show)
+pub enum ShaderError {
+    CompileFailed { message: str }
+    InvalidShader
+    RenderFailed { message: str }
+    TranspileFailed { message: str }
+}
+
+/// One generational registry slot.
+priv struct ShaderSlot {
+    priv generation: u32
+    priv alive: bool
+    priv source: str
+    priv shader: Option<shader.Shader>
+    priv vals: Vec<shader.V>
+}
+
+/// Owns user shader modules and their current parameter values behind generational handles.
+pub struct ShaderRegistry {
+    priv slots: Vec<ShaderSlot>
+    priv free_list: Vec<u32>
+    priv live: u64
+}
+
+/// Packed frame and parameter uniform buffers matching the `Frame` / `Params` ABI.
+@derive(Eq, Show)
+pub struct PackedUniforms {
+    pub frame: Vec<u8>
+    pub params: Vec<u8>
+    pub params_size: u64
+}
+
+/// Host-independent transpilation targets.
+@derive(Copy, Eq, Hash, Show)
+pub enum ShaderTarget {
+    Msl
+    Glsl450
+    Hlsl50
+    GlslEs300
+}
+
+/// One target shader stage split into separate vertex and fragment sources when required.
+@derive(Eq, Show)
+pub struct TranspiledShader {
+    pub vertex: str
+    pub fragment: str
+}
+
+/// Constructs an empty shader registry.
+pub fn ShaderRegistry.new() -> ShaderRegistry needs {} {
+    ShaderRegistry { slots: [], free_list: [], live: 0u64 }
+}
+
+/// Returns the number of allocated registry slots (live plus free).
+pub fn ShaderRegistry.len(reg: ShaderRegistry) -> u64 needs {} {
+    reg.slots.len()
+}
+
+/// Returns the number of currently live shaders.
+pub fn ShaderRegistry.alive_count(reg: ShaderRegistry) -> u64 needs {} {
+    reg.live
+}
+
+priv fn ShaderRegistry.alloc_slot(
+    mut reg: ShaderRegistry,
+    move source: str,
+    move sh: shader.Shader,
+    move vals: Vec<shader.V>,
+) -> ShaderId needs {} {
+    let index: u32 = 0u32
+    let generation: u32 = 1u32
+    if reg.free_list.len() > 0u64 {
+        index = reg.free_list.pop() catch { NotFound => 0u32 }
+        generation = reg.slots[index.to_u64()].generation
+        reg.slots[index.to_u64()] = ShaderSlot {
+            generation,
+            alive: true,
+            source,
+            shader: .Some(move sh),
+            vals: move vals,
+        }
+    } else {
+        index = reg.slots.len().to_u32()
+        generation = 1u32
+        reg.slots.push(ShaderSlot {
+            generation,
+            alive: true,
+            source,
+            shader: .Some(move sh),
+            vals: move vals,
+        })
+    }
+    reg.live += 1u64
+    ShaderId { index, generation }
+}
+
+/// Compiles user WGSL source and stores it in the registry with default parameter values.
+pub fn ShaderRegistry.load_source(
+    mut reg: ShaderRegistry,
+    source: str,
+) -> ShaderId needs {} fails { ShaderError } {
+    let sh: shader.Shader = try { shader.load_source("user", source)? } catch {
+        e => fail .CompileFailed { message: shader.Error.text(e) }
+    }
+    let schema: shader.Schema = sh.schema().to_owned()
+    let vals: Vec<shader.V> = shader.default_values(schema)
+    reg.alloc_slot(source.clone(), move sh, move vals)
+}
+
+/// Loads a built-in library shader by name and stores it with default parameter values.
+pub fn ShaderRegistry.load_library(
+    mut reg: ShaderRegistry,
+    name: str,
+) -> ShaderId needs {} fails { ShaderError } {
+    let sh: shader.Shader = try { shader.load(name)? } catch {
+        e => fail .CompileFailed { message: shader.Error.text(e) }
+    }
+    let source: str = shader.library_source(name) ?? ""
+    let schema: shader.Schema = sh.schema().to_owned()
+    let vals: Vec<shader.V> = shader.default_values(schema)
+    reg.alloc_slot(move source, move sh, move vals)
+}
+
+/// Returns whether `id` addresses a live registry slot.
+pub fn ShaderRegistry.is_valid(reg: ShaderRegistry, id: ShaderId) -> bool needs {} {
+    if !id.is_valid() {
+        return false
+    }
+    let idx: u64 = id.index.to_u64()
+    if idx >= reg.slots.len() {
+        return false
+    }
+    reg.slots[idx].alive && reg.slots[idx].generation == id.generation
+}
+
+/// Removes the shader at `id` (keeping its slot free for reuse with a new generation).
+pub fn ShaderRegistry.remove(mut reg: ShaderRegistry, id: ShaderId) -> bool needs {} {
+    if !reg.is_valid(id) {
+        return false
+    }
+    let idx: u64 = id.index.to_u64()
+    reg.slots[idx].alive = false
+    reg.slots[idx].generation += 1u32
+    reg.slots[idx].source = ""
+    reg.slots[idx].shader = .None
+    reg.slots[idx].vals.clear()
+    reg.free_list.push(id.index)
+    reg.live -= 1u64
+    true
+}
+
+/// Returns the original WGSL source for `id`, or an empty string for a stale handle.
+pub fn ShaderRegistry.source(reg: ShaderRegistry, id: ShaderId) -> str needs {} {
+    if !reg.is_valid(id) {
+        return ""
+    }
+    reg.slots[id.index.to_u64()].source.clone()
+}
+
+/// Clones the shader schema for `id`, if the handle is live.
+pub fn ShaderRegistry.schema(reg: ShaderRegistry, id: ShaderId) -> Option<shader.Schema> needs {} {
+    if !reg.is_valid(id) {
+        return .None
+    }
+    if reg.slots[id.index.to_u64()].shader is .Some(sh) {
+        .Some(sh.schema().to_owned())
+    } else {
+        .None
+    }
+}
+
+/// Clones the current parameter values for `id`, if the handle is live.
+pub fn ShaderRegistry.values(reg: ShaderRegistry, id: ShaderId) -> Option<Vec<shader.V>> needs {} {
+    if !reg.is_valid(id) {
+        return .None
+    }
+    .Some(reg.slots[id.index.to_u64()].vals.clone())
+}
+
+/// Returns fresh default parameter values for `id`, or an empty list for a stale handle.
+pub fn ShaderRegistry.default_values(reg: ShaderRegistry, id: ShaderId) -> Vec<shader.V> needs {} {
+    if !reg.is_valid(id) {
+        return []
+    }
+    if reg.slots[id.index.to_u64()].shader is .Some(sh) {
+        let schema: shader.Schema = sh.schema().to_owned()
+        shader.default_values(schema)
+    } else {
+        []
+    }
+}
+
+/// Sets parameter `name` to `value`, validating existence and matching kind/lanes.
+pub fn ShaderRegistry.set_value(
+    mut reg: ShaderRegistry,
+    id: ShaderId,
+    name: str,
+    value: shader.V,
+) -> bool needs {} {
+    if !reg.is_valid(id) {
+        return false
+    }
+    let idx: u64 = id.index.to_u64()
+    let found: Option<u64> = if reg.slots[idx].shader is .Some(sh) {
+        sh.schema().find(name)
+    } else {
+        .None
+    }
+    if found is .Some(param_idx) {
+        let current: shader.V = reg.slots[idx].vals[param_idx]
+        if current.k != value.k || current.n != value.n {
+            return false
+        }
+        reg.slots[idx].vals[param_idx] = value
+        true
+    } else {
+        false
+    }
+}
+
+/// Sets a scalar `f32` parameter.
+pub fn ShaderRegistry.set_f32(
+    mut reg: ShaderRegistry,
+    id: ShaderId,
+    name: str,
+    value: f32,
+) -> bool needs {} {
+    reg.set_value(id, name, shader.vf1(value))
+}
+
+/// Sets a `vec2f` parameter.
+pub fn ShaderRegistry.set_vec2(
+    mut reg: ShaderRegistry,
+    id: ShaderId,
+    name: str,
+    x: f32,
+    y: f32,
+) -> bool needs {} {
+    reg.set_value(id, name, shader.vf(2u8, x, y, 0.0f32, 0.0f32))
+}
+
+/// Sets a `vec3f` parameter.
+pub fn ShaderRegistry.set_vec3(
+    mut reg: ShaderRegistry,
+    id: ShaderId,
+    name: str,
+    x: f32,
+    y: f32,
+    z: f32,
+) -> bool needs {} {
+    reg.set_value(id, name, shader.vf(3u8, x, y, z, 0.0f32))
+}
+
+/// Sets a `vec4f` parameter.
+pub fn ShaderRegistry.set_vec4(
+    mut reg: ShaderRegistry,
+    id: ShaderId,
+    name: str,
+    x: f32,
+    y: f32,
+    z: f32,
+    w: f32,
+) -> bool needs {} {
+    reg.set_value(id, name, shader.vf(4u8, x, y, z, w))
+}
+
+/// Sets a `vec3f` or `vec4f` colour parameter from straight gamma-encoded RGBA8 channels.
+pub fn ShaderRegistry.set_color_rgba(
+    mut reg: ShaderRegistry,
+    id: ShaderId,
+    name: str,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+) -> bool needs {} {
+    if !reg.is_valid(id) {
+        return false
+    }
+    let idx: u64 = id.index.to_u64()
+    let found: Option<u64> = if reg.slots[idx].shader is .Some(sh) {
+        sh.schema().find(name)
+    } else {
+        .None
+    }
+    if found is .Some(param_idx) {
+        let current: shader.V = reg.slots[idx].vals[param_idx]
+        if current.k != shader.K_F || (current.n != 3u8 && current.n != 4u8) {
+            return false
+        }
+        let c: shader.V = shader.vf(
+            current.n,
+            r.to_f32() / 255.0f32,
+            g.to_f32() / 255.0f32,
+            b.to_f32() / 255.0f32,
+            a.to_f32() / 255.0f32,
+        )
+        reg.slots[idx].vals[param_idx] = c
+        true
+    } else {
+        false
+    }
+}
+
+/// Restores default parameter values for `id`.
+pub fn ShaderRegistry.reset_values(mut reg: ShaderRegistry, id: ShaderId) -> bool needs {} {
+    if !reg.is_valid(id) {
+        return false
+    }
+    let defaults: Vec<shader.V> = reg.default_values(id)
+    let idx: u64 = id.index.to_u64()
+    reg.slots[idx].vals = move defaults
+    true
+}
+
+/// Packs `Frame` (binding 0) and `Params` (binding 1) little-endian uniform bytes for `id`.
+pub fn ShaderRegistry.pack_uniforms(
+    reg: ShaderRegistry,
+    id: ShaderId,
+    width: u32,
+    height: u32,
+    time: f32,
+    dpr: f32,
+    ptr_x: f32,
+    ptr_y: f32,
+    seed: f32,
+) -> Option<PackedUniforms> needs {} {
+    if !reg.is_valid(id) {
+        return .None
+    }
+    let idx: u64 = id.index.to_u64()
+    let frame_vals: Vec<shader.V> = shader.frame_values(
+        width.to_u64(),
+        height.to_u64(),
+        time,
+        dpr,
+        ptr_x,
+        ptr_y,
+        seed,
+    )
+    let frame: Vec<u8> = shader.pack_frame(frame_vals.view_of())
+    if reg.slots[idx].shader is .Some(sh) {
+        let schema: shader.Schema = sh.schema().to_owned()
+        let vals: Vec<shader.V> = reg.slots[idx].vals.clone()
+        let params_size: u64 = schema.size()
+        let params: Vec<u8> = shader.pack_params(schema, vals.view_of())
+        .Some(PackedUniforms { frame, params, params_size })
+    } else {
+        .None
+    }
+}
+
+/// Renders `id` on the pure-Blood CPU interpreter into straight-alpha RGBA8 bytes.
+pub fn ShaderRegistry.render_rgba8(
+    reg: ShaderRegistry,
+    id: ShaderId,
+    width: u32,
+    height: u32,
+    time: f32,
+    dpr: f32,
+    ptr_x: f32,
+    ptr_y: f32,
+    seed: f32,
+) -> Vec<u8> needs {} fails { ShaderError } {
+    if !reg.is_valid(id) {
+        fail .InvalidShader {}
+    }
+    if width == 0u32 || height == 0u32 || width.to_u64() > shader.MAX_CPU_SIDE || height.to_u64() > shader.MAX_CPU_SIDE {
+        fail .RenderFailed { message: "render size ${width}x${height} is outside 1..${shader.MAX_CPU_SIDE}" }
+    }
+    let idx: u64 = id.index.to_u64()
+    if reg.slots[idx].shader is .Some(sh) {
+        let vals: Vec<shader.V> = reg.slots[idx].vals.clone()
+        let frame: Vec<shader.V> = shader.frame_values(
+            width.to_u64(),
+            height.to_u64(),
+            time,
+            dpr,
+            ptr_x,
+            ptr_y,
+            seed,
+        )
+        let out: Vec<u8> = Vec.with_capacity(width.to_u64() * height.to_u64() * 4u64)
+        try { sh.render_frame(vals, frame, mut out)? } catch {
+            e => fail .RenderFailed { message: shader.Error.text(e) }
+        }
+        out
+    } else {
+        fail .InvalidShader {}
+    }
+}
+
+/// Returns the complete assembled native WGSL module for `id`.
+pub fn ShaderRegistry.native_wgsl(reg: ShaderRegistry, id: ShaderId) -> str needs {} fails { ShaderError } {
+    if !reg.is_valid(id) {
+        fail .InvalidShader {}
+    }
+    let idx: u64 = id.index.to_u64()
+    if reg.slots[idx].shader is .Some(sh) {
+        sh.wgsl().clone()
+    } else {
+        fail .InvalidShader {}
+    }
+}
+
+/// Returns the pipeline cache key (FNV-1a of native WGSL) for `id`.
+pub fn ShaderRegistry.shader_key(reg: ShaderRegistry, id: ShaderId) -> Option<u64> needs {} {
+    if !reg.is_valid(id) {
+        return .None
+    }
+    if reg.slots[id.index.to_u64()].shader is .Some(sh) {
+        .Some(sh.key())
+    } else {
+        .None
+    }
+}
+
+/// Returns where `id` can run (`Anywhere` for interpreter-capable sources).
+pub fn ShaderRegistry.runs(reg: ShaderRegistry, id: ShaderId) -> Option<shader.Runs> needs {} {
+    if !reg.is_valid(id) {
+        return .None
+    }
+    if reg.slots[id.index.to_u64()].shader is .Some(sh) {
+        .Some(sh.runs())
+    } else {
+        .None
+    }
+}
+
+/// Returns the native MSL 3.x source emitted by Blood's `shader` package for `id`.
+pub fn ShaderRegistry.msl_source(reg: ShaderRegistry, id: ShaderId) -> str needs {} fails { ShaderError } {
+    if !reg.is_valid(id) {
+        fail .InvalidShader {}
+    }
+    let idx: u64 = id.index.to_u64()
+    if reg.slots[idx].shader is .Some(sh) {
+        try { sh.msl()? } catch {
+            e => fail .TranspileFailed { message: shader.Error.text(e) }
+        }
+    } else {
+        fail .InvalidShader {}
+    }
+}
+
+/// Transpiles `id` to `target`, returning native MSL for `.Msl` or translated target sources.
+pub fn ShaderRegistry.transpile(
+    reg: ShaderRegistry,
+    id: ShaderId,
+    target: ShaderTarget,
+) -> TranspiledShader needs {} fails { ShaderError } {
+    let msl: str = reg.msl_source(id)?
+    if target is .Msl {
+        return TranspiledShader { vertex: "", fragment: msl }
+    }
+    transpile_msl(msl, target)?
+}
+
+/// Packs a shader handle into a `ShaderMaterialBinding` keyed by sorted `instance_index`.
+pub fn ShaderRegistry.pack_binding(
+    id: ShaderId,
+    instance_index: u32,
+    flags: u32,
+) -> plasma.rhi.drawlist.ShaderMaterialBinding needs {} {
+    plasma.rhi.drawlist.ShaderMaterialBinding {
+        instance_index,
+        shader_slot: id.to_slot_code(),
+        shader_generation: id.generation,
+        flags,
+    }
+}
+
+/// Resolves a draw-list binding back to a live `ShaderId` in `reg`.
+pub fn ShaderRegistry.resolve_binding(
+    reg: ShaderRegistry,
+    binding: plasma.rhi.drawlist.ShaderMaterialBinding,
+) -> Option<ShaderId> needs {} {
+    let .Some(id) = ShaderId.from_slot_code(binding.shader_slot, binding.shader_generation) else {
+        return .None
+    }
+    if reg.is_valid(id) {
+        .Some(id)
+    } else {
+        .None
+    }
+}

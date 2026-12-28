@@ -1,0 +1,179 @@
+namespace examples.custom_shader_web
+
+// --- Demo Shader & Viewport Constants (`needs {}`) ---
+
+pub const VIEWPORT_WIDTH: u32 = 256u32
+pub const VIEWPORT_HEIGHT: u32 = 160u32
+pub const DEMO_TIME: f32 = 1.25f32
+pub const FRAME_BYTES: u32 = 32u32
+
+/// User WGSL fragment shader shared by the CPU golden test and the WebGPU presenter.
+pub const DEMO_SHADER_WGSL: str = """
+struct Params {
+  // @color default(#ff6b4a)
+  tint: vec4f,
+  // @range(0, 4) step(0.05) default(1.35)
+  gain: f32,
+  // @xy default(0.5, 0.5)
+  center: vec2f,
+}
+
+fn shade(uv: vec2f, px: vec2f) -> vec4f {
+  let d = length(uv - params.center);
+  let wave = 0.5 + 0.5 * sin(d * 18.0 - frame.time * 2.0);
+  let base = mix(vec3f(0.05, 0.1, 0.24), params.tint.rgb, clamp(wave * params.gain, 0.0, 1.0));
+  let glow = vec3f(0.12) * clamp(1.0 - d * 1.6, 0.0, 1.0);
+  return vec4f(base + glow, 1.0);
+}
+"""
+
+// --- Zero-Import WASM32 Host (`needs { WasmAlloc, std.Unsafe }`) ---
+
+extern service WasmAlloc {
+    fn alloc(bytes: std.ffi.CSize, align: std.ffi.CSize) -> std.ffi.MutPtr<u8> = "blood_alloc"
+    fn free(ptr: std.ffi.MutPtr<u8>, bytes: std.ffi.CSize) = "blood_free"
+}
+
+priv struct CustomShaderHost {
+    registry: plasma.render_shaders.ShaderRegistry
+    shader: plasma.render_shaders.ShaderId
+    export_ptr: std.ffi.MutPtr<u8>
+    export_bytes: u64
+    wgsl_len: u32
+    params_len: u32
+}
+
+priv fn sync_export(mut host: CustomShaderHost) -> bool needs { WasmAlloc, std.Unsafe } {
+    let wgsl_res: Result<str, plasma.render_shaders.ShaderError> = try host.registry.native_wgsl(host.shader)
+    let wgsl: str = match wgsl_res {
+        .Ok(s) => s,
+        .Err(_) => return false,
+    }
+    let packed: Option<plasma.render_shaders.PackedUniforms> = host.registry.pack_uniforms(
+        host.shader,
+        VIEWPORT_WIDTH,
+        VIEWPORT_HEIGHT,
+        DEMO_TIME,
+        1.0f32,
+        0.5f32,
+        0.5f32,
+        0.0f32,
+    )
+    if wgsl.len() == 0u64 {
+        return false
+    }
+    let .Some(p) = packed else {
+        return false
+    }
+    let needed: u64 = wgsl.len() + p.frame.len() + p.params.len()
+    if host.export_ptr.is_null() || host.export_bytes < needed {
+        if !host.export_ptr.is_null() {
+            WasmAlloc.free(host.export_ptr, std.ffi.CSize.from_u64(host.export_bytes))
+        }
+        let alloc_bytes: u64 = if needed < 4096u64 { 4096u64 } else { needed }
+        host.export_ptr = WasmAlloc.alloc(
+            std.ffi.CSize.from_u64(alloc_bytes),
+            std.ffi.CSize.from_u64(16u64),
+        )
+        host.export_bytes = if host.export_ptr.is_null() { 0u64 } else { alloc_bytes }
+    }
+    if host.export_ptr.is_null() {
+        return false
+    }
+    let base_addr: u64 = host.export_ptr.raw()
+    let dst: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(base_addr)
+    let wgsl_len_u64: u64 = wgsl.len()
+    for i in 0..wgsl_len_u64 {
+        dst.write_at(i, wgsl.byte(i))
+    }
+    let frame_off: u64 = wgsl_len_u64
+    for i in 0..p.frame.len() {
+        dst.write_at(frame_off + i, p.frame[i])
+    }
+    let params_off: u64 = frame_off + p.frame.len()
+    for i in 0..p.params.len() {
+        dst.write_at(params_off + i, p.params[i])
+    }
+    host.wgsl_len = wgsl_len_u64.to_u32()
+    host.params_len = p.params.len().to_u32()
+    true
+}
+
+@export("customshader_init")
+pub fn customshader_init() -> u64 {
+    provide { WasmAlloc, std.Unsafe } {
+        let registry: plasma.render_shaders.ShaderRegistry = plasma.render_shaders.ShaderRegistry.new()
+        let loaded: Result<plasma.render_shaders.ShaderId, plasma.render_shaders.ShaderError> = try registry.load_source(DEMO_SHADER_WGSL)
+        let shader: plasma.render_shaders.ShaderId = match loaded {
+            .Ok(id) => id,
+            .Err(_) => return 0u64,
+        }
+        let host: CustomShaderHost = CustomShaderHost {
+            registry,
+            shader,
+            export_ptr: std.ffi.MutPtr.null<u8>(),
+            export_bytes: 0u64,
+            wgsl_len: 0u32,
+            params_len: 0u32,
+        }
+        if !sync_export(mut host) {
+            return 0u64
+        }
+        std.hot.box_new(move host)
+    }
+}
+
+@export("customshader_ptr")
+pub fn customshader_ptr(handle: u64) -> u32 {
+    std.hot.with_box<CustomShaderHost, u32>(handle) { host =>
+        host.export_ptr.raw().to_u32()
+    }
+}
+
+@export("customshader_wgsl_len")
+pub fn customshader_wgsl_len(handle: u64) -> u32 {
+    std.hot.with_box<CustomShaderHost, u32>(handle) { host =>
+        host.wgsl_len
+    }
+}
+
+@export("customshader_frame_offset")
+pub fn customshader_frame_offset(handle: u64) -> u32 {
+    std.hot.with_box<CustomShaderHost, u32>(handle) { host =>
+        host.wgsl_len
+    }
+}
+
+@export("customshader_params_offset")
+pub fn customshader_params_offset(handle: u64) -> u32 {
+    std.hot.with_box<CustomShaderHost, u32>(handle) { host =>
+        host.wgsl_len + FRAME_BYTES
+    }
+}
+
+@export("customshader_params_len")
+pub fn customshader_params_len(handle: u64) -> u32 {
+    std.hot.with_box<CustomShaderHost, u32>(handle) { host =>
+        host.params_len
+    }
+}
+
+@export("customshader_width")
+pub fn customshader_width(_handle: u64) -> u32 {
+    VIEWPORT_WIDTH
+}
+
+@export("customshader_height")
+pub fn customshader_height(_handle: u64) -> u32 {
+    VIEWPORT_HEIGHT
+}
+
+@export("customshader_destroy")
+pub fn customshader_destroy(handle: u64) {
+    provide { WasmAlloc } {
+        let host: CustomShaderHost = std.hot.box_into_inner<CustomShaderHost>(handle)
+        if !host.export_ptr.is_null() {
+            WasmAlloc.free(host.export_ptr, std.ffi.CSize.from_u64(host.export_bytes))
+        }
+    }
+}

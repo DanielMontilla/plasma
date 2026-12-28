@@ -149,7 +149,7 @@ test "sys_collect_meshes and sys_build_draw_list_3d collect boxes and spheres an
 
     let e_sphere: plasma.entity.EntityId = alloc.spawn()?
     transforms.insert(e_sphere, sphere_tf)
-    meshes.insert(e_sphere, Mesh3D.new(.Sphere, Material3D { rgba: sphere_rgba, flags: 7u32, pbr: .None }))
+    meshes.insert(e_sphere, Mesh3D.new(.Sphere, Material3D { rgba: sphere_rgba, flags: 7u32, shader: .None, pbr: .None }))
 
     let list: DrawList3D = DrawList3D.new()
     let cam: Camera3D = Camera3D.new(1024u32, 768u32)
@@ -500,6 +500,139 @@ test "CameraController Free and FirstPerson movement, pitch clamping, and ECS sy
     let static_cam: view Camera3D = cameras.get(e_static)?
     assert moved_cam.position.z < static_cam.position.z
     assert static_cam.position == Camera3D.new(800u32, 600u32).position
+}
+
+test "custom shader Material3D emits bindings and 3D shader material section descriptors" {
+    let sid: plasma.render_shaders.ShaderId = plasma.render_shaders.ShaderId { index: 0u32, generation: 1u32 }
+    let base_mat: Material3D = Material3D.solid(plasma.rhi.pack_rgba(200u8, 120u8, 40u8, 255u8))
+    assert base_mat.shader == .None
+    let shader_mat: Material3D = Material3D.with_shader(base_mat, sid)
+    assert shader_mat.shader == .Some(sid)
+    assert shader_mat.without_shader().shader == .None
+    assert Material3D.solid(0u32).with_shader(sid).with_shader(sid).shader == .Some(sid)
+
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform3D> = plasma.storage.SparseSet.new()
+    let meshes: plasma.storage.SparseSet<Mesh3D> = plasma.storage.SparseSet.new()
+    let e0: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e0, plasma.math.Transform3D.identity())
+    meshes.insert(e0, Mesh3D.new(.Box, shader_mat))
+
+    let cam: Camera3D = Camera3D.new(160u32, 120u32)
+    let list: DrawList3D = DrawList3D.new()
+    sys_build_draw_list_3d(
+        transforms,
+        meshes,
+        cam,
+        plasma.math.Vec3.new(0.4f32, 0.8f32, 0.5f32),
+        0.0f32,
+        mut list,
+    )
+
+    let insts: [plasma.rhi.drawlist.Instance3D] = list.instances_view()
+    assert insts.len() == 1u64
+    assert (insts[0].material_flags & plasma.rhi.drawlist.MATERIAL_3D_FLAG_SHADER_MATERIAL) != 0u32
+    let bindings: [plasma.rhi.drawlist.ShaderMaterialBinding] = list.shader_bindings_view()
+    assert bindings.len() == 1u64
+    assert bindings[0].instance_index == 0u32
+    assert bindings[0].shader_slot == sid.to_slot_code()
+    assert bindings[0].shader_generation == sid.generation
+    let hdr: plasma.rhi.drawlist.DrawList3DHeader = list.header()
+    assert hdr.section_count == 1u32
+    assert hdr.section_table_offset_bytes > 0u32
+    assert hdr.section_table_offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert hdr.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    let secs: [plasma.rhi.drawlist.DrawListSectionDesc] = list.sections_view()
+    assert secs.len() == 1u64
+    assert secs[0].kind == plasma.rhi.drawlist.SECTION_KIND_SHADER_MATERIALS_3D
+    assert secs[0].count == 1u32
+    assert secs[0].stride_bytes == plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES
+    assert secs[0].offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert secs[0].offset_bytes > hdr.section_table_offset_bytes
+
+    // Registry-backed custom mesh with shader material emits mesh sections plus shader section 4.
+    let verts: Vec<plasma.rhi.drawlist.Vertex3D> = [
+        plasma.rhi.drawlist.Vertex3D {
+            pos_x: -0.5f32, pos_y: -0.5f32, pos_z: 0.0f32,
+            normal_x: 0.0f32, normal_y: 0.0f32, normal_z: 1.0f32,
+            uv_x: 0.0f32, uv_y: 1.0f32,
+            tangent_x: 1.0f32, tangent_y: 0.0f32, tangent_z: 0.0f32, tangent_w: 1.0f32,
+        },
+        plasma.rhi.drawlist.Vertex3D {
+            pos_x: 0.5f32, pos_y: -0.5f32, pos_z: 0.0f32,
+            normal_x: 0.0f32, normal_y: 0.0f32, normal_z: 1.0f32,
+            uv_x: 1.0f32, uv_y: 1.0f32,
+            tangent_x: 1.0f32, tangent_y: 0.0f32, tangent_z: 0.0f32, tangent_w: 1.0f32,
+        },
+        plasma.rhi.drawlist.Vertex3D {
+            pos_x: 0.0f32, pos_y: 0.5f32, pos_z: 0.0f32,
+            normal_x: 0.0f32, normal_y: 0.0f32, normal_z: 1.0f32,
+            uv_x: 0.5f32, uv_y: 0.0f32,
+            tangent_x: 1.0f32, tangent_y: 0.0f32, tangent_z: 0.0f32, tangent_w: 1.0f32,
+        },
+    ]
+    let idxs: Vec<u32> = [0u32, 1u32, 2u32]
+    let reg: MeshRegistry = MeshRegistry.new()
+    let mesh_id: MeshId = reg.register(MeshData.from_indexed(move verts, move idxs, false))
+
+    let transforms2: plasma.storage.SparseSet<plasma.math.Transform3D> = plasma.storage.SparseSet.new()
+    let meshes2: plasma.storage.SparseSet<Mesh3D> = plasma.storage.SparseSet.new()
+    let alloc2: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let e1: plasma.entity.EntityId = alloc2.spawn()?
+    transforms2.insert(e1, plasma.math.Transform3D.identity())
+    meshes2.insert(e1, Mesh3D.custom(mesh_id, shader_mat))
+
+    let list2: DrawList3D = DrawList3D.new()
+    sys_build_draw_list_3d_with_registry(
+        transforms2,
+        meshes2,
+        reg,
+        cam,
+        plasma.math.Vec3.new(0.4f32, 0.8f32, 0.5f32),
+        0.0f32,
+        RenderSettings3D.default(),
+        mut list2,
+    )
+    let hdr2: plasma.rhi.drawlist.DrawList3DHeader = list2.header()
+    assert hdr2.section_count == 4u32
+    assert hdr2.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    let secs2: [plasma.rhi.drawlist.DrawListSectionDesc] = list2.sections_view()
+    assert secs2.len() == 4u64
+    assert secs2[0].kind == plasma.rhi.drawlist.SECTION_KIND_MESH_DESCS_3D
+    assert secs2[1].kind == plasma.rhi.drawlist.SECTION_KIND_VERTICES_3D
+    assert secs2[2].kind == plasma.rhi.drawlist.SECTION_KIND_INDICES_3D
+    assert secs2[3].kind == plasma.rhi.drawlist.SECTION_KIND_SHADER_MATERIALS_3D
+    assert secs2[3].count == 1u32
+    assert secs2[3].stride_bytes == plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES
+    assert secs2[3].offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert secs2[3].offset_bytes >= secs2[2].offset_bytes
+    let bindings2: [plasma.rhi.drawlist.ShaderMaterialBinding] = list2.shader_bindings_view()
+    assert bindings2.len() == 1u64 && bindings2[0].instance_index == 0u32
+
+    // Explicit push_instance_with_shader preserves caller binding flags.
+    let list3: DrawList3D = DrawList3D.new()
+    list3.begin_frame(cam, plasma.math.Vec3.new(0.0f32, 1.0f32, 0.0f32), 0.0f32)
+    let ident: plasma.math.Mat4 = plasma.math.Mat4.identity()
+    list3.push_instance_with_shader(
+        move plasma.rhi.drawlist.Instance3D {
+            model: ident.m,
+            rgba: plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8),
+            mesh_kind: plasma.rhi.drawlist.MESH_KIND_BOX,
+            material_flags: 4u32,
+            mesh_id: 0u32,
+            material_id: plasma.rhi.drawlist.NO_MATERIAL_3D,
+            pad0: 0u32,
+            pad1: 0u32,
+            pad2: 0u32,
+        },
+        sid,
+        9u32,
+    )
+    list3.finish_frame()
+    let b3: [plasma.rhi.drawlist.ShaderMaterialBinding] = list3.shader_bindings_view()
+    assert b3.len() == 1u64 && b3[0].flags == 9u32 && b3[0].instance_index == 0u32
+    assert (list3.instances_view()[0].material_flags & 4u32) != 0u32
+    assert (list3.instances_view()[0].material_flags & plasma.rhi.drawlist.MATERIAL_3D_FLAG_SHADER_MATERIAL) != 0u32
 }
 
 test "PbrMaterial flags, ABI packing, and textures" {

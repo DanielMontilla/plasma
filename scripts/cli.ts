@@ -20,6 +20,8 @@ const WEB_TARGET_NAMES = [
   "paddle3d",
   "dino",
   "render2d",
+  "lines",
+  "custom-shader",
   "pong",
   "tetris-web",
   "pbr",
@@ -71,6 +73,18 @@ const TARGETS = {
     name: "render2d",
     packageDir: "engine/examples/render_2d_web",
     wasmOutput: "engine/examples/render_2d_web/web/render_2d_web.wasm",
+  },
+  lines: {
+    kind: "web",
+    name: "lines",
+    packageDir: "engine/examples/lines_showcase",
+    wasmOutput: "engine/examples/lines_showcase/web/lines_showcase.wasm",
+  },
+  "custom-shader": {
+    kind: "web",
+    name: "custom-shader",
+    packageDir: "engine/examples/custom_shader_web",
+    wasmOutput: "engine/examples/custom_shader_web/web/custom_shader_web.wasm",
   },
   pong: {
     kind: "web",

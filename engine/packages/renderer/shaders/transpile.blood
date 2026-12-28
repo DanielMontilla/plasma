@@ -1,0 +1,1036 @@
+namespace plasma.render_shaders
+
+// --- Deterministic MSL-To-Target Shader Translators (`needs {}`) ---
+//
+// The `shader` package exposes MSL as its only public lower-level text form, so the GLSL 450,
+// HLSL 5.0, and GLSL ES 3.00 emitters translate that deterministic, ABI-checked MSL module.
+
+priv const AXES: [str; 4] = ["x", "y", "z", "w"]
+priv const NUM_BASES: [str; 3] = ["float", "int", "uint"]
+priv const ALL_BASES: [str; 4] = ["float", "int", "uint", "bool"]
+
+priv struct MslField {
+    priv ty: str
+    priv name: str
+    priv offset: u64
+}
+
+priv struct MslFunc {
+    priv name: str
+    priv sig: str
+    priv body: str
+}
+
+priv struct ParsedMsl {
+    priv frame_fields: Vec<MslField>
+    priv param_fields: Vec<MslField>
+    priv params_size: u64
+    priv consts: Vec<str>
+    priv funcs: Vec<MslFunc>
+    priv entry_name: str
+    priv entry_uses_frame: bool
+    priv entry_uses_params: bool
+    priv entry_uses_budget: bool
+}
+
+priv fn is_digit_b(c: u8) -> bool needs {} {
+    c >= '0' && c <= '9'
+}
+
+priv fn is_alpha_b(c: u8) -> bool needs {} {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+priv fn is_ident_char(c: u8) -> bool needs {} {
+    is_alpha_b(c) || is_digit_b(c) || c >= 0x80u8
+}
+
+priv fn find_sub(s: str, needle: str) -> Option<u64> needs {} {
+    let n: u64 = needle.len()
+    if n == 0u64 {
+        return .Some(0u64)
+    }
+    if s.len() < n {
+        return .None
+    }
+    let limit: u64 = s.len() - n
+    let i: u64 = 0u64
+    while i <= limit {
+        let j: u64 = 0u64
+        let ok: bool = true
+        while j < n && ok {
+            if s.byte(i + j) != needle.byte(j) {
+                ok = false
+            }
+            j += 1u64
+        }
+        if ok {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn brace_delta(line: str) -> i64 needs {} {
+    let d: i64 = 0i64
+    for i in 0..line.len() {
+        let c: u8 = line.byte(i)
+        if c == '{' {
+            d += 1i64
+        } else if c == '}' {
+            d -= 1i64
+        }
+    }
+    d
+}
+
+priv fn parse_field_line(line: str) -> Option<MslField> needs {} {
+    let t: str = line.trim()
+    if !t.ends_with(";") {
+        return .None
+    }
+    let body: str = t[0..t.len() - 1u64].trim()
+    if body.starts_with("alignas(16) ") {
+        body = body[12..body.len()].trim()
+    }
+    let scan: u64 = body.len()
+    while scan > 0u64 {
+        if body.byte(scan - 1u64) == ' ' {
+            let ty: str = body[0..scan - 1u64].trim()
+            let name: str = body[scan..body.len()].trim()
+            if ty.len() == 0u64 || name.len() == 0u64 {
+                return .None
+            }
+            return .Some(MslField { ty, name, offset: 0u64 })
+        }
+        scan -= 1u64
+    }
+    .None
+}
+
+priv fn parse_number_after(line: str, marker: str) -> Option<u64> needs {} {
+    let .Some(pos) = find_sub(line, marker) else {
+        return .None
+    }
+    let start: u64 = pos + marker.len()
+    let end: u64 = start
+    while end < line.len() && is_digit_b(line.byte(end)) {
+        end += 1u64
+    }
+    if end == start {
+        return .None
+    }
+    .Some(std.num.parse_u64(line[start..end]) ?? 0u64)
+}
+
+priv fn parse_msl(msl: str) -> ParsedMsl needs {} fails { ShaderError } {
+    let lines: Vec<str> = msl.split("\n")
+    let frame_fields: Vec<MslField> = []
+    let param_fields: Vec<MslField> = []
+    let offsets: Vec<u64> = []
+    let params_size: u64 = 0u64
+    let consts: Vec<str> = []
+    let funcs: Vec<MslFunc> = []
+    let entry_name: str = ""
+    let mode: u8 = 0u8
+    let capturing: bool = false
+    let cur_sig: str = ""
+    let cur_name: str = ""
+    let cur_body: str = ""
+    let cur_depth: i64 = 0i64
+    let in_fs: bool = false
+
+    for li in 0..lines.len() {
+        let line: str = lines[li]
+        if capturing {
+            let delta: i64 = brace_delta(line)
+            if cur_depth + delta <= 0i64 {
+                funcs.push(MslFunc { name: cur_name.clone(), sig: cur_sig.clone(), body: cur_body.clone() })
+                capturing = false
+                cur_depth = 0i64
+                cur_sig = ""
+                cur_name = ""
+                cur_body = ""
+            } else {
+                if cur_body.len() > 0u64 {
+                    cur_body.push("\n")
+                }
+                cur_body.push(line)
+                cur_depth += delta
+            }
+            continue
+        }
+        if mode != 0u8 {
+            if line.starts_with("};") {
+                mode = 0u8
+            } else if line.trim().len() > 0u64 {
+                if parse_field_line(line) is .Some(f) {
+                    if mode == 1u8 {
+                        frame_fields.push(f)
+                    } else {
+                        param_fields.push(f)
+                    }
+                }
+            }
+            continue
+        }
+        if line.starts_with("struct alignas(16) Frame") {
+            mode = 1u8
+            continue
+        }
+        if line.starts_with("struct alignas(16) Params") {
+            mode = 2u8
+            continue
+        }
+        if line.starts_with("static_assert(__builtin_offsetof(Params, f_") {
+            if parse_number_after(line, " == ") is .Some(n) {
+                offsets.push(n)
+            }
+            continue
+        }
+        if line.starts_with("static_assert(sizeof(Params) == ") {
+            if parse_number_after(line, " == ") is .Some(n) {
+                params_size = n
+            }
+            continue
+        }
+        if line.starts_with("constant ") && line.trim_end().ends_with(";") {
+            consts.push(line.trim_end())
+            continue
+        }
+        if line.starts_with("fragment float4 shader_fs(") {
+            in_fs = true
+            continue
+        }
+        if in_fs {
+            if line == "}" {
+                in_fs = false
+                continue
+            }
+            if entry_name.len() == 0u64 {
+                if find_sub(line, "_sf_") is .Some(pos) {
+                    let dstart: u64 = pos + 4u64
+                    let dend: u64 = dstart
+                    while dend < line.len() && is_digit_b(line.byte(dend)) {
+                        dend += 1u64
+                    }
+                    if dend > dstart {
+                        entry_name = "_sf_${line[dstart..dend].clone()}"
+                    }
+                }
+            }
+            continue
+        }
+        if line.starts_with("static ") && line.contains("_sf_") && line.trim_end().ends_with("{") {
+            if find_sub(line, "_sf_") is .Some(pos) {
+                let k: u64 = pos + 4u64
+                while k < line.len() && (is_alpha_b(line.byte(k)) || is_digit_b(line.byte(k))) {
+                    k += 1u64
+                }
+                let sig_line: str = line.trim_end()
+                let trimmed_sig: str = sig_line[0..sig_line.len() - 1u64].trim_end()
+                cur_name = line[pos..k].clone()
+                cur_sig = trimmed_sig
+                cur_body = ""
+                cur_depth = brace_delta(line)
+                capturing = true
+            }
+            continue
+        }
+    }
+
+    if entry_name.len() == 0u64 {
+        fail .TranspileFailed { message: "MSL output has no shader_fs entry call" }
+    }
+    if frame_fields.len() == 0u64 {
+        fail .TranspileFailed { message: "MSL output has no Frame struct" }
+    }
+    if param_fields.len() == 0u64 {
+        fail .TranspileFailed { message: "MSL output has no Params struct" }
+    }
+    for i in 0..param_fields.len() {
+        if i < offsets.len() {
+            param_fields[i].offset = offsets[i]
+        }
+    }
+    let uses_frame: bool = false
+    let uses_params: bool = false
+    let uses_budget: bool = false
+    for fi in 0..funcs.len() {
+        if funcs[fi].name == entry_name {
+            uses_frame = funcs[fi].sig.contains("Frame &_f")
+            uses_params = funcs[fi].sig.contains("Params &_p")
+            uses_budget = funcs[fi].sig.contains("&_b")
+        }
+    }
+    ParsedMsl {
+        frame_fields,
+        param_fields,
+        params_size,
+        consts,
+        funcs,
+        entry_name,
+        entry_uses_frame: uses_frame,
+        entry_uses_params: uses_params,
+        entry_uses_budget: uses_budget,
+    }
+}
+
+priv fn strip_packed(ty: str) -> str needs {} {
+    if ty.starts_with("packed_") {
+        ty[7..ty.len()].clone()
+    } else {
+        ty.clone()
+    }
+}
+
+priv fn type_base(ty: str) -> Option<str> needs {} {
+    let t: str = strip_packed(ty)
+    if t == "float" || t == "int" || t == "uint" || t == "bool" || t == "void" {
+        return .Some(t.clone())
+    }
+    for b in ALL_BASES {
+        if t.starts_with(b) && t.len() == b.len() + 1u64 {
+            let c: u8 = t.byte(b.len())
+            if c >= '2' && c <= '4' {
+                return .Some(b.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn type_lanes(ty: str) -> Option<u64> needs {} {
+    let t: str = strip_packed(ty)
+    if t == "float" || t == "int" || t == "uint" || t == "bool" || t == "void" {
+        return .Some(1u64)
+    }
+    for b in ALL_BASES {
+        if t.starts_with(b) && t.len() == b.len() + 1u64 {
+            let c: u8 = t.byte(b.len())
+            if c >= '2' && c <= '4' {
+                return .Some((c - '0').to_u64())
+            }
+        }
+    }
+    .None
+}
+
+priv fn type_bytes(ty: str) -> u64 needs {} {
+    let lanes: u64 = type_lanes(ty) ?? 1u64
+    lanes * 4u64
+}
+
+priv fn glsl_vec(base: str, lanes: u64) -> str needs {} {
+    if base == "float" {
+        "vec${lanes}"
+    } else if base == "int" {
+        "ivec${lanes}"
+    } else if base == "uint" {
+        "uvec${lanes}"
+    } else {
+        "bvec${lanes}"
+    }
+}
+
+priv fn hlsl_vec(base: str, lanes: u64) -> str needs {} {
+    "${base}${lanes}"
+}
+
+priv fn target_vec(base: str, lanes: u64, target: ShaderTarget) -> str needs {} {
+    if lanes == 1u64 {
+        return base.clone()
+    }
+    if target is .Glsl450 || target is .GlslEs300 {
+        glsl_vec(base, lanes)
+    } else {
+        hlsl_vec(base, lanes)
+    }
+}
+
+priv fn map_type(ty: str, target: ShaderTarget) -> str needs {} fails { ShaderError } {
+    let t: str = strip_packed(ty)
+    if t == "void" {
+        return "void"
+    }
+    let lanes: Option<u64> = type_lanes(t)
+    if lanes is .None {
+        fail .TranspileFailed { message: "unsupported MSL type `$ty`" }
+    }
+    let n: u64 = lanes ?? 0u64
+    let base_opt: Option<str> = type_base(t)
+    if base_opt is .None {
+        fail .TranspileFailed { message: "unsupported MSL type `$ty`" }
+    }
+    let base: str = base_opt ?? "float"
+    if target is .Hlsl50 {
+        if n == 1u64 {
+            return base
+        }
+        return "${base}${n}"
+    }
+    if n == 1u64 {
+        return base
+    }
+    glsl_vec(base, n)
+}
+
+priv fn map_builtin(word: str, target: ShaderTarget) -> str needs {} {
+    if target is .Glsl450 || target is .GlslEs300 {
+        if word == "select" { return "_s_select" }
+        if word == "rint" { return "roundEven" }
+        if word == "rsqrt" { return "inversesqrt" }
+        if word == "fma" { return "_s_fma" }
+        if word == "popcount" { return "bitCount" }
+        if word == "reverse_bits" { return "bitfieldReverse" }
+        if word == "atan2" { return "atan" }
+        if word == "saturate" { return "_s_saturate" }
+        if word == "_s_sign" { return "sign" }
+        return word.clone()
+    }
+    if target is .Hlsl50 {
+        if word == "select" { return "_s_select" }
+        if word == "mix" { return "lerp" }
+        if word == "fract" { return "frac" }
+        if word == "rint" { return "round" }
+        if word == "fma" { return "mad" }
+        if word == "popcount" { return "countbits" }
+        if word == "reverse_bits" { return "reversebits" }
+        if word == "_s_sign" { return "sign" }
+        return word.clone()
+    }
+    word.clone()
+}
+
+priv fn is_type_word(word: str) -> bool needs {} {
+    if word == "float" || word == "int" || word == "uint" || word == "bool" || word == "void" || word == "constant" {
+        return true
+    }
+    if word.starts_with("packed_") {
+        return true
+    }
+    if word.len() == 2u64 && (word.starts_with("float") || word.starts_with("int")) {
+        return false
+    }
+    let prefixes: [str; 4] = ["float", "int", "uint", "bool"]
+    for p in prefixes {
+        if word.starts_with(p) && word.len() == p.len() + 1u64 {
+            let c: u8 = word.byte(word.len() - 1u64)
+            if c >= '2' && c <= '4' {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn glsl_bitcast_helper_name(mapped: str) -> str needs {} {
+    "_s_as_${mapped}"
+}
+
+priv fn hlsl_bitcast_fn(ty: str) -> str fails { ShaderError } {
+    let mapped: str = map_type(ty, .Hlsl50)?
+    if mapped.starts_with("float") {
+        return "asfloat"
+    }
+    if mapped.starts_with("int") {
+        return "asint"
+    }
+    if mapped.starts_with("uint") {
+        return "asuint"
+    }
+    fail .TranspileFailed { message: "unsupported bitcast target `$ty`" }
+}
+
+priv fn rewrite_code(text: str, target: ShaderTarget) -> str needs {} fails { ShaderError } {
+    let out: str = ""
+    let i: u64 = 0u64
+    let n: u64 = text.len()
+    while i < n {
+        let c: u8 = text.byte(i)
+        if is_alpha_b(c) || c >= 0x80u8 {
+            let j: u64 = i + 1u64
+            while j < n && is_ident_char(text.byte(j)) {
+                j += 1u64
+            }
+            let word: str = text[i..j].clone()
+            if word == "as_type" && j < n && text.byte(j) == '<' {
+                let k: u64 = j + 1u64
+                let close: u64 = k
+                while close < n && text.byte(close) != '>' {
+                    close += 1u64
+                }
+                if close >= n {
+                    fail .TranspileFailed { message: "unterminated as_type<...> in MSL" }
+                }
+                let raw_ty: str = text[k..close].trim()
+                let mapped: str = map_type(raw_ty, target)?
+                if target is .Hlsl50 {
+                    out.push(hlsl_bitcast_fn(raw_ty)?)
+                } else {
+                    out.push(glsl_bitcast_helper_name(mapped))
+                }
+                i = close + 1u64
+                continue
+            }
+            if is_type_word(word) {
+                if word == "constant" {
+                    if target is .Hlsl50 {
+                        out.push("static const")
+                    } else {
+                        out.push("const")
+                    }
+                } else {
+                    out.push(map_type(word, target)?)
+                }
+            } else {
+                out.push(map_builtin(word, target))
+            }
+            i = j
+            continue
+        }
+        if is_digit_b(c) || (c == '.' && i + 1u64 < n && is_digit_b(text.byte(i + 1u64))) {
+            let j: u64 = i
+            let is_hex: bool = c == '0' && i + 1u64 < n && (text.byte(i + 1u64) == 'x' || text.byte(i + 1u64) == 'X')
+            while j < n {
+                let ch: u8 = text.byte(j)
+                let prev: u8 = if j > i { text.byte(j - 1u64) } else { 0u8 }
+                if is_digit_b(ch) || ch == '.' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' {
+                    j += 1u64
+                } else if !is_hex && (ch == '+' || ch == '-') && (prev == 'e' || prev == 'E') {
+                    j += 1u64
+                } else {
+                    break
+                }
+            }
+            let mut_end: u64 = j
+            if (target is .Glsl450 || target is .GlslEs300) && !is_hex && mut_end > i {
+                let last: u8 = text.byte(mut_end - 1u64)
+                if last == 'f' || last == 'F' {
+                    mut_end -= 1u64
+                }
+            }
+            out.push(text[i..mut_end].clone())
+            i = j
+            continue
+        }
+        if c == '"' {
+            let j: u64 = i + 1u64
+            let closed: bool = false
+            while j < n && !closed {
+                if text.byte(j) == '\\' {
+                    j += 2u64
+                } else if text.byte(j) == '"' {
+                    j += 1u64
+                    closed = true
+                } else {
+                    j += 1u64
+                }
+            }
+            out.push(text[i..j].clone())
+            i = j
+            continue
+        }
+        out.push(text[i..i + 1u64].clone())
+        i += 1u64
+    }
+    out
+}
+
+priv fn emit_field_struct(name: str, fields: [MslField], target: ShaderTarget) -> str needs {} fails { ShaderError } {
+    let out: str = "struct $name {\n"
+    for i in 0..fields.len() {
+        let f: MslField = fields[i]
+        let ty: str = map_type(f.ty, target)?
+        out.push("  ${ty} ${f.name};\n")
+    }
+    out.push("};\n")
+    out
+}
+
+priv fn emit_hlsl_params(fields: [MslField], params_size: u64) -> str needs {} fails { ShaderError } {
+    let out: str = "struct Params {\n"
+    let cursor: u64 = 0u64
+    let pad_idx: u64 = 0u64
+    for i in 0..fields.len() {
+        let f: MslField = fields[i]
+        let ty: str = map_type(f.ty, .Hlsl50)?
+        let off: u64 = f.offset
+        if off < cursor {
+            fail .TranspileFailed { message: "overlapping Params field ${f.name}" }
+        }
+        while cursor % 16u64 == 0u64 && cursor + 16u64 <= off {
+            out.push("  float4 _pad${pad_idx};\n")
+            pad_idx += 1u64
+            cursor += 16u64
+        }
+        while cursor + 4u64 <= off {
+            out.push("  float _pad${pad_idx};\n")
+            pad_idx += 1u64
+            cursor += 4u64
+        }
+        if cursor != off {
+            fail .TranspileFailed { message: "unaligned Params layout before ${f.name}" }
+        }
+        out.push("  ${ty} ${f.name};\n")
+        cursor = off + type_bytes(f.ty)
+    }
+    if params_size > cursor {
+        while cursor % 16u64 == 0u64 && cursor + 16u64 <= params_size {
+            out.push("  float4 _pad${pad_idx};\n")
+            pad_idx += 1u64
+            cursor += 16u64
+        }
+        while cursor + 4u64 <= params_size {
+            out.push("  float _pad${pad_idx};\n")
+            pad_idx += 1u64
+            cursor += 4u64
+        }
+        if cursor != params_size {
+            fail .TranspileFailed { message: "Params padding cannot represent trailing size $params_size" }
+        }
+    }
+    out.push("};\n")
+    out
+}
+
+priv fn translate_func(f: MslFunc, target: ShaderTarget) -> (str, str) needs {} fails { ShaderError } {
+    let raw_sig: str = f.sig.trim()
+    if raw_sig.starts_with("static ") {
+        raw_sig = raw_sig[7..raw_sig.len()].trim_start()
+    }
+    raw_sig = raw_sig.replace("constant Frame &_f", "Frame _f")
+    raw_sig = raw_sig.replace("constant Params &_p", "Params _p")
+    raw_sig = raw_sig.replace("thread uint &_b", "inout uint _b")
+    let sig: str = rewrite_code(raw_sig, target)?
+    let rewritten_body: str = rewrite_code(f.body, target)?
+    let body: str = rewritten_body.replace("(void)", "")
+    (sig, body)
+}
+
+// --- Target Helper Preludes ---
+
+priv fn select_helpers(target: ShaderTarget) -> str needs {} {
+    let out: str = ""
+    for base in ALL_BASES {
+        let s: str = base.clone()
+        out.push("${s} _s_select(${s} a, ${s} b, bool c) { return c ? b : a; }\n")
+        for lanes in 2u64..5u64 {
+            let v: str = target_vec(s, lanes, target)
+            let bv: str = target_vec("bool", lanes, target)
+            out.push("${v} _s_select(${v} a, ${v} b, ${bv} c) { return ${v}(")
+            for li in 0..lanes {
+                if li > 0u64 {
+                    out.push(", ")
+                }
+                let ch: str = AXES[li].clone()
+                out.push("c.${ch} ? b.${ch} : a.${ch}")
+            }
+            out.push("); }\n")
+            out.push("${v} _s_select(${v} a, ${v} b, bool c) { return c ? b : a; }\n")
+        }
+    }
+    out
+}
+
+priv fn len_helpers(target: ShaderTarget) -> str needs {} {
+    let out: str = ""
+    let t1: str = target_vec("float", 1u64, target)
+    out.push("${t1} _s_len(${t1} x) { return abs(x); }\n")
+    for lanes in 2u64..5u64 {
+        let v: str = target_vec("float", lanes, target)
+        out.push("${v} _s_len(${v} x) { return length(x); }\n")
+    }
+    out
+}
+
+priv fn dist_helpers(target: ShaderTarget) -> str needs {} {
+    let out: str = ""
+    let t1: str = target_vec("float", 1u64, target)
+    out.push("${t1} _s_dist(${t1} a, ${t1} b) { return abs(a - b); }\n")
+    for lanes in 2u64..5u64 {
+        let v: str = target_vec("float", lanes, target)
+        out.push("${v} _s_dist(${v} a, ${v} b) { return distance(a, b); }\n")
+    }
+    out
+}
+
+priv fn float_mod_helpers(target: ShaderTarget) -> str needs {} {
+    let out: str = ""
+    let t1: str = target_vec("float", 1u64, target)
+    out.push("${t1} _s_mod(${t1} a, ${t1} b) { return a - b * trunc(a / b); }\n")
+    for lanes in 2u64..5u64 {
+        let v: str = target_vec("float", lanes, target)
+        out.push("${v} _s_mod(${v} a, ${v} b) { return a - b * trunc(a / b); }\n")
+        out.push("${v} _s_mod(${v} a, float b) { return a - ${v}(b) * trunc(a / ${v}(b)); }\n")
+        out.push("${v} _s_mod(float a, ${v} b) { return ${v}(a) - b * trunc(${v}(a) / b); }\n")
+    }
+    out
+}
+
+priv fn fma_helpers(target: ShaderTarget) -> str needs {} {
+    let out: str = ""
+    if target is .Glsl450 || target is .GlslEs300 {
+        out.push("float _s_fma(float a, float b, float c) { return a * b + c; }\n")
+        out.push("vec2 _s_fma(vec2 a, vec2 b, vec2 c) { return a * b + c; }\n")
+        out.push("vec3 _s_fma(vec3 a, vec3 b, vec3 c) { return a * b + c; }\n")
+        out.push("vec4 _s_fma(vec4 a, vec4 b, vec4 c) { return a * b + c; }\n")
+    }
+    out
+}
+
+priv fn saturate_helpers(target: ShaderTarget) -> str needs {} {
+    let out: str = ""
+    if target is .Glsl450 || target is .GlslEs300 {
+        out.push("float _s_saturate(float x) { return clamp(x, 0.0, 1.0); }\n")
+        out.push("vec2 _s_saturate(vec2 x) { return clamp(x, vec2(0.0), vec2(1.0)); }\n")
+        out.push("vec3 _s_saturate(vec3 x) { return clamp(x, vec3(0.0), vec3(1.0)); }\n")
+        out.push("vec4 _s_saturate(vec4 x) { return clamp(x, vec4(0.0), vec4(1.0)); }\n")
+    }
+    out
+}
+
+priv fn int_div_helpers(target: ShaderTarget) -> str needs {} {
+    let out: str = ""
+    for base in ["int", "uint"] {
+        let s: str = base.clone()
+        if s == "int" {
+            out.push("int _s_div(int a, int b) { int d = (b == 0 || (a == -2147483647 - 1 && b == -1)) ? 1 : b; return a / d; }\n")
+        } else {
+            out.push("uint _s_div(uint a, uint b) { uint d = b == 0u ? 1u : b; return a / d; }\n")
+        }
+        for lanes in 2u64..5u64 {
+            let v: str = target_vec(s, lanes, target)
+            out.push("${v} _s_div(${v} a, ${v} b) { return a / b; }\n")
+            out.push("${v} _s_div(${v} a, ${s} b) { return a / ${v}(b); }\n")
+            out.push("${v} _s_div(${s} a, ${v} b) { return ${v}(a) / b; }\n")
+        }
+    }
+    out
+}
+
+priv fn int_mod_helpers(target: ShaderTarget) -> str needs {} {
+    let out: str = ""
+    for base in ["int", "uint"] {
+        let s: str = base.clone()
+        if s == "int" {
+            out.push("int _s_mod(int a, int b) { int d = (b == 0 || (a == -2147483647 - 1 && b == -1)) ? 1 : b; return a - d * (a / d); }\n")
+        } else {
+            out.push("uint _s_mod(uint a, uint b) { uint d = b == 0u ? 1u : b; return a - d * (a / d); }\n")
+        }
+        for lanes in 2u64..5u64 {
+            let v: str = target_vec(s, lanes, target)
+            out.push("${v} _s_mod(${v} a, ${v} b) { return a - b * (a / b); }\n")
+            out.push("${v} _s_mod(${v} a, ${s} b) { return a - ${v}(b) * (a / ${v}(b)); }\n")
+            out.push("${v} _s_mod(${s} a, ${v} b) { return ${v}(a) - b * (${v}(a) / b); }\n")
+        }
+    }
+    out
+}
+
+priv fn int_wrap_helpers(op: str, sym: str, target: ShaderTarget) -> str needs {} {
+    let out: str = ""
+    let o: str = op.clone()
+    let y: str = sym.clone()
+    out.push("int _s_${o}(int a, int b) { return a $y b; }\n")
+    for lanes in 2u64..5u64 {
+        let v: str = target_vec("int", lanes, target)
+        out.push("${v} _s_${o}(${v} a, ${v} b) { return a $y b; }\n")
+        out.push("${v} _s_${o}(${v} a, int b) { return a $y ${v}(b); }\n")
+        out.push("${v} _s_${o}(int a, ${v} b) { return ${v}(a) $y b; }\n")
+    }
+    out
+}
+
+priv fn int_neg_helpers(target: ShaderTarget) -> str needs {} {
+    let out: str = "int _s_neg(int a) { return -a; }\n"
+    for lanes in 2u64..5u64 {
+        let v: str = target_vec("int", lanes, target)
+        out.push("${v} _s_neg(${v} a) { return -a; }\n")
+    }
+    out
+}
+
+priv fn int_dot_helpers(target: ShaderTarget) -> str needs {} {
+    let out: str = ""
+    for base in ["int", "uint"] {
+        let s: str = base.clone()
+        for lanes in 2u64..5u64 {
+            let v: str = target_vec(s, lanes, target)
+            out.push("${s} _s_dot(${v} a, ${v} b) { return ")
+            for li in 0..lanes {
+                if li > 0u64 {
+                    out.push(" + ")
+                }
+                let ch: str = AXES[li].clone()
+                out.push("a.${ch} * b.${ch}")
+            }
+            out.push("; }\n")
+        }
+    }
+    out
+}
+
+priv fn float_convert_helpers(target: ShaderTarget) -> str needs {} {
+    let out: str = ""
+    let f: str = "float"
+    out.push("int _s_i32(${f} x) { return isnan(x) ? 0 : (x >= 2147483648.0 ? 0x7fffff80 : (x <= -2147483648.0 ? -2147483647 - 1 : int(x))); }\n")
+    out.push("uint _s_u32(${f} x) { return (isnan(x) || x <= 0.0) ? 0u : (x >= 4294967296.0 ? 0xffffff00u : uint(x)); }\n")
+    for lanes in 2u64..5u64 {
+        let consumed: str = target_vec("float", lanes, target)
+        let out_i: str = target_vec("int", lanes, target)
+        let out_u: str = target_vec("uint", lanes, target)
+        out.push("${out_i} _s_i32(${consumed} x) { return ${out_i}(")
+        for li in 0..lanes {
+            if li > 0u64 { out.push(", ") }
+            out.push("_s_i32(x.${AXES[li].clone()})")
+        }
+        out.push("); }\n")
+        out.push("${out_u} _s_u32(${consumed} x) { return ${out_u}(")
+        for li in 0..lanes {
+            if li > 0u64 { out.push(", ") }
+            out.push("_s_u32(x.${AXES[li].clone()})")
+        }
+        out.push("); }\n")
+    }
+    out
+}
+
+priv fn first_leading_bit_helpers(target: ShaderTarget) -> str needs {} {
+    let out: str = ""
+    if target is .Glsl450 || target is .GlslEs300 {
+        out.push("int _s_flb(int x) { if (x == 0 || x == -1) { return -1; } uint y = x < 0 ? ~uint(x) : uint(x); return findMSB(y); }\n")
+        out.push("uint _s_flb(uint x) { return x == 0u ? 0xffffffffu : uint(findMSB(x)); }\n")
+    } else {
+        out.push("int _s_flb(int x) { return (x == 0 || x == -1) ? -1 : int(firstbithigh(x < 0 ? ~x : x)); }\n")
+        out.push("uint _s_flb(uint x) { return x == 0u ? 0xffffffffu : uint(firstbithigh(x)); }\n")
+    }
+    for base in ["int", "uint"] {
+        let s: str = base.clone()
+        for lanes in 2u64..5u64 {
+            let v: str = target_vec(s, lanes, target)
+            out.push("${v} _s_flb(${v} x) { return ${v}(")
+            for li in 0..lanes {
+                if li > 0u64 { out.push(", ") }
+                out.push("_s_flb(x.${AXES[li].clone()})")
+            }
+            out.push("); }\n")
+        }
+    }
+    out
+}
+
+priv fn glsl_bitcast_helpers(all_body: str) -> str needs {} {
+    let out: str = ""
+    for base in BUILTIN_NUMERIC_BASES {
+        let b: str = base.clone()
+        let scalar_ty: str = b.clone()
+        let scalar_helper: str = "_s_as_${scalar_ty}"
+        if all_body.contains("${scalar_helper}(") {
+            if b == "float" {
+                out.push("float _s_as_float(int x) { return intBitsToFloat(x); }\n")
+                out.push("float _s_as_float(uint x) { return uintBitsToFloat(x); }\n")
+            } else if b == "int" {
+                out.push("int _s_as_int(float x) { return floatBitsToInt(x); }\n")
+                out.push("int _s_as_int(uint x) { return int(x); }\n")
+            } else {
+                out.push("uint _s_as_uint(float x) { return floatBitsToUint(x); }\n")
+                out.push("uint _s_as_uint(int x) { return uint(x); }\n")
+            }
+        }
+        for lanes in 2u64..5u64 {
+            let target_ty: str = glsl_vec(b, lanes)
+            let helper: str = "_s_as_${target_ty}"
+            if !all_body.contains("${helper}(") {
+                continue
+            }
+            let fv: str = glsl_vec("float", lanes)
+            let iv: str = glsl_vec("int", lanes)
+            let uv: str = glsl_vec("uint", lanes)
+            if b == "float" {
+                out.push("${fv} _s_as_${fv}(${iv} x) { return intBitsToFloat(x); }\n")
+                out.push("${fv} _s_as_${fv}(${uv} x) { return uintBitsToFloat(x); }\n")
+            } else if b == "int" {
+                out.push("${iv} _s_as_${iv}(${fv} x) { return floatBitsToInt(x); }\n")
+                out.push("${iv} _s_as_${iv}(${uv} x) { return ${iv}(x); }\n")
+            } else {
+                out.push("${uv} _s_as_${uv}(${fv} x) { return floatBitsToUint(x); }\n")
+                out.push("${uv} _s_as_${uv}(${iv} x) { return ${uv}(x); }\n")
+            }
+        }
+    }
+    out
+}
+
+priv const BUILTIN_NUMERIC_BASES: [str; 3] = ["float", "int", "uint"]
+
+priv fn build_helpers(all_body: str, target: ShaderTarget) -> str needs {} {
+    let out: str = ""
+    if all_body.contains("_s_select(") { out.push(select_helpers(target)) }
+    if all_body.contains("_s_len(") { out.push(len_helpers(target)) }
+    if all_body.contains("_s_dist(") { out.push(dist_helpers(target)) }
+    if all_body.contains("_s_mod(") {
+        out.push(float_mod_helpers(target))
+        out.push(int_mod_helpers(target))
+    }
+    if all_body.contains("_s_div(") { out.push(int_div_helpers(target)) }
+    if all_body.contains("_s_add(") { out.push(int_wrap_helpers("add", "+", target)) }
+    if all_body.contains("_s_sub(") { out.push(int_wrap_helpers("sub", "-", target)) }
+    if all_body.contains("_s_mul(") { out.push(int_wrap_helpers("mul", "*", target)) }
+    if all_body.contains("_s_neg(") { out.push(int_neg_helpers(target)) }
+    if all_body.contains("_s_dot(") { out.push(int_dot_helpers(target)) }
+    if all_body.contains("_s_fma(") { out.push(fma_helpers(target)) }
+    if all_body.contains("_s_saturate(") { out.push(saturate_helpers(target)) }
+    if all_body.contains("_s_i32(") || all_body.contains("_s_u32(") {
+        out.push(float_convert_helpers(target))
+    }
+    if all_body.contains("_s_flb(") { out.push(first_leading_bit_helpers(target)) }
+    if target is .Glsl450 || target is .GlslEs300 {
+        out.push(glsl_bitcast_helpers(all_body))
+    }
+    out
+}
+
+priv fn build_entry_args(p: ParsedMsl) -> str needs {} {
+    let args: str = "px / _f.resolution, px"
+    if p.entry_uses_frame { args.push(", _f") }
+    if p.entry_uses_params { args.push(", _p") }
+    if p.entry_uses_budget { args.push(", _b") }
+    args
+}
+
+priv fn build_translated_parts(p: ParsedMsl, target: ShaderTarget) -> (str, str, str, str) needs {} fails { ShaderError } {
+    // Returns (structs, constants, forward_decls, function_defs).
+    let structs: str = ""
+    if target is .Hlsl50 {
+        structs.push(emit_field_struct("Frame", p.frame_fields.view_of(), target)?)
+        structs.push(emit_hlsl_params(p.param_fields.view_of(), p.params_size)?)
+    } else {
+        structs.push(emit_field_struct("Frame", p.frame_fields.view_of(), target)?)
+        structs.push(emit_field_struct("Params", p.param_fields.view_of(), target)?)
+    }
+    let consts: str = ""
+    for i in 0..p.consts.len() {
+        let line: str = p.consts[i]
+        let body: str = line[9..line.len()].trim()
+        let translated: str = rewrite_code(body, target)?
+        if target is .Hlsl50 {
+            consts.push("static const ${translated}\n")
+        } else {
+            consts.push("const ${translated}\n")
+        }
+    }
+    let forwards: str = ""
+    let defs: str = ""
+    for i in 0..p.funcs.len() {
+        let (sig, body) = translate_func(p.funcs[i], target)?
+        forwards.push("${sig};\n")
+        defs.push("${sig} {\n${body}\n}\n\n")
+    }
+    (structs, consts, forwards, defs)
+}
+
+priv fn validate_target_output(vertex: str, fragment: str, target: ShaderTarget) needs {} fails { ShaderError } {
+    let texts: [str; 2] = [vertex.clone(), fragment.clone()]
+    for txt in texts {
+        if txt.contains("#include") || txt.contains("metal_stdlib") || txt.contains("using namespace metal") || txt.contains("[[") || txt.contains("packed_") || txt.contains("as_type") || txt.contains("template<") || txt.contains("#define") || txt.contains("thread ") || txt.contains("constant ") {
+            fail .TranspileFailed { message: "transpiler left an MSL-only construct for target ${target}" }
+        }
+    }
+    if target is .Glsl450 {
+        if !fragment.starts_with("#version 450") {
+            fail .TranspileFailed { message: "GLSL 450 output missing #version 450" }
+        }
+    } else if target is .GlslEs300 {
+        if !vertex.starts_with("#version 300 es") || !fragment.starts_with("#version 300 es") {
+            fail .TranspileFailed { message: "GLSL ES 300 output missing #version 300 es" }
+        }
+    } else if target is .Hlsl50 {
+        if !fragment.contains("ps_main") || !fragment.contains("vs_main") {
+            fail .TranspileFailed { message: "HLSL 5.0 output missing entry points" }
+        }
+    }
+}
+
+/// Translates a deterministic MSL module into the requested target shader source pair.
+pub fn transpile_msl(msl: str, target: ShaderTarget) -> TranspiledShader needs {} fails { ShaderError } {
+    if target is .Msl {
+        return TranspiledShader { vertex: "", fragment: msl.clone() }
+    }
+    let p: ParsedMsl = parse_msl(msl)?
+    let (structs, consts, forwards, defs) = build_translated_parts(p, target)?
+    let args: str = build_entry_args(p)
+    let mut_body: str = if p.entry_uses_budget { "  uint _b = 0u;\n" } else { "" }
+
+    if target is .Glsl450 || target is .GlslEs300 {
+        let es: bool = target is .GlslEs300
+        let fragment: str = ""
+        if es {
+            fragment.push("#version 300 es\n")
+            fragment.push("precision highp float;\nprecision highp int;\n")
+        } else {
+            fragment.push("#version 450\n")
+        }
+        fragment.push(structs)
+        if es {
+            fragment.push("uniform UFrame { Frame _f; };\n")
+            fragment.push("uniform UParams { Params _p; };\n")
+        } else {
+            fragment.push("layout(set = 0, binding = 0, std140) uniform UFrame { Frame _f; };\n")
+            fragment.push("layout(set = 0, binding = 1, std140) uniform UParams { Params _p; };\n")
+        }
+        fragment.push("layout(location = 0) out vec4 o_color;\n")
+        let body_for_detect: str = "${consts}${defs}"
+        let helpers: str = build_helpers(body_for_detect, target)
+        fragment.push(helpers)
+        fragment.push(consts)
+        fragment.push(forwards)
+        fragment.push(defs)
+        fragment.push("void main() {\n")
+        fragment.push("  vec2 px = vec2(gl_FragCoord.x, _f.resolution.y - gl_FragCoord.y);\n")
+        if p.entry_uses_budget {
+            fragment.push(mut_body)
+        }
+        fragment.push("  vec4 color = clamp(${p.entry_name}(${args}), vec4(0.0), vec4(1.0));\n")
+        fragment.push("  o_color = color;\n}\n")
+
+        let vertex: str = ""
+        if es {
+            vertex.push("#version 300 es\n")
+            vertex.push("in vec2 a_pos;\n")
+            vertex.push("void main() {\n  gl_Position = vec4(a_pos, 0.0, 1.0);\n}\n")
+        } else {
+            vertex.push("#version 450\n")
+            vertex.push("void main() {\n")
+            vertex.push("  vec2 p = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));\n")
+            vertex.push("  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n}\n")
+        }
+        validate_target_output(vertex, fragment, target)?
+        return TranspiledShader { vertex, fragment }
+    }
+
+    // HLSL 5.0 single-file vertex + pixel entry points.
+    let hlsl: str = ""
+    hlsl.push(structs)
+    hlsl.push("cbuffer CBFrame : register(b0) { Frame _f; };\n")
+    hlsl.push("cbuffer CBParams : register(b1) { Params _p; };\n")
+    let body_for_detect: str = "${consts}${defs}"
+    let helpers: str = build_helpers(body_for_detect, target)
+    hlsl.push(helpers)
+    hlsl.push(consts)
+    hlsl.push(forwards)
+    hlsl.push(defs)
+    hlsl.push("float4 vs_main(uint i : SV_VertexID) : SV_Position {\n")
+    hlsl.push("  float2 p = float2(float((i << 1u) & 2u), float(i & 2u));\n")
+    hlsl.push("  return float4(p * 2.0f - 1.0f, 0.0f, 1.0f);\n}\n")
+    hlsl.push("float4 ps_main(float4 pos : SV_Position) : SV_Target0 {\n")
+    if p.entry_uses_budget {
+        hlsl.push("  uint _b = 0u;\n")
+    }
+    hlsl.push("  float2 px = pos.xy;\n")
+    hlsl.push("  float4 color = clamp(${p.entry_name}(${args}), float4(0.0f), float4(1.0f));\n")
+    hlsl.push("  return color;\n}\n")
+    validate_target_output("", hlsl, target)?
+    TranspiledShader { vertex: "", fragment: hlsl }
+}

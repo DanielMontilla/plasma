@@ -1,0 +1,229 @@
+namespace plasma.render_shaders
+
+priv const SAMPLE_SRC: str = "struct Params {\n  tint: vec4f,\n  speed: f32,\n  center: vec2f,\n}\nfn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let h = fract(sin(dot(uv, vec2f(12.9898, 78.233))) * 43758.5453);\n  let c = mix(params.tint.rgb, vec3f(0.1, 0.2, 0.4), clamp(uv.y * frame.time * params.speed, 0.0, 1.0));\n  let g = select(c, vec3f(0.9), vec3f(uv, 0.5) > vec3f(params.center, 0.25));\n  let w = params.speed % 1.0;\n  let k = fma(h, 0.1, w);\n  let ang = atan2(uv.y - 0.5, uv.x - 0.5) * 0.1;\n  let s = smoothstep(0.2, 0.8, length(uv - params.center));\n  var acc = 0.0;\n  for (var i = 0; i < 4; i++) { acc += f32(i) * 0.01; }\n  if (params.speed > 0.0) { acc = acc + 0.02; }\n  return vec4f(g * (s + acc + k + ang), 1.0);\n}\n"
+
+priv const NO_PARAMS_SRC: str = "fn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let q = vec2f(uv.x * 2.0 - 1.0, uv.y);\n  return vec4f(q.x * q.x, q.y, 0.25 + 0.5 * pow(uv.x, 2.0), 1.0);\n}\n"
+
+priv const SNAPSHOT_GLSL450_HASH: u64 = 11677409079682560504u64
+priv const SNAPSHOT_HLSL50_HASH: u64 = 7839650705547046778u64
+priv const SNAPSHOT_GLSL_ES300_HASH: u64 = 1261487414731346505u64
+priv const SNAPSHOT_SAMPLE_WGSL_HASH: u64 = 7778538476810662547u64
+
+test "registry generational lifecycle, schema values, and stale handle rejection" {
+    let reg: ShaderRegistry = ShaderRegistry.new()
+    assert reg.len() == 0u64 && reg.alive_count() == 0u64
+    let invalid: ShaderId = ShaderId.invalid()
+    assert !invalid.is_valid()
+    assert invalid.to_slot_code() == 0u32
+    assert ShaderId.from_slot_code(0u32, 1u32) == .None
+
+    let id: ShaderId = reg.load_source(SAMPLE_SRC)?
+    assert id.is_valid() && reg.is_valid(id)
+    assert reg.len() == 1u64 && reg.alive_count() == 1u64
+    assert id.to_slot_code() == 1u32
+    let raw: u64 = id.to_u64()
+    assert ShaderId.from_u64(raw) == id
+    let decoded: Option<ShaderId> = ShaderId.from_slot_code(id.to_slot_code(), id.generation)
+    assert decoded == .Some(id)
+    assert reg.source(id) == SAMPLE_SRC
+
+    let schema_opt: Option<shader.Schema> = reg.schema(id)
+    assert schema_opt.is_some()
+    if schema_opt is .Some(s) {
+        assert s.params().len() == 3u64
+        assert s.size() == 32u64
+        assert s.find("speed") == .Some(1u64)
+        assert s.find("missing") == .None
+    }
+    assert reg.values(id).is_some()
+    if reg.values(id) is .Some(vals0) {
+        assert vals0.len() == 3u64
+    }
+    assert reg.default_values(id).len() == 3u64
+
+    // Parameter setters validate names, kinds and lanes.
+    assert reg.set_f32(id, "speed", 0.25f32)
+    assert !reg.set_f32(id, "missing", 1.0f32)
+    assert !reg.set_f32(id, "center", 1.0f32)
+    assert reg.set_vec2(id, "center", 0.3f32, 0.7f32)
+    assert !reg.set_vec2(id, "speed", 0.3f32, 0.7f32)
+    assert !reg.set_vec2(id, "tint", 0.3f32, 0.7f32)
+    assert reg.set_vec4(id, "center", 0.3f32, 0.7f32, 0.1f32, 0.2f32) == false
+    assert reg.set_vec4(id, "tint", 0.2f32, 0.4f32, 0.6f32, 1.0f32)
+    assert reg.set_color_rgba(id, "tint", 255u8, 128u8, 0u8, 255u8)
+    assert !reg.set_color_rgba(id, "center", 255u8, 128u8, 0u8, 255u8)
+    assert !reg.set_color_rgba(id, "speed", 255u8, 128u8, 0u8, 255u8)
+    let after_set: Vec<shader.V> = reg.values(id) ?? []
+    let defaults: Vec<shader.V> = reg.default_values(id)
+    assert after_set.len() == 3u64 && defaults.len() == 3u64
+    let set_speed: shader.V = after_set[1u64]
+    let default_speed: shader.V = defaults[1u64]
+    assert set_speed.f0 == 0.25f32
+    assert default_speed.f0 != set_speed.f0
+    assert reg.reset_values(id)
+    let after_reset: Vec<shader.V> = reg.values(id) ?? []
+    let reset_speed: shader.V = after_reset[1u64]
+    assert reset_speed.f0 == default_speed.f0
+
+    // Uniform packing is deterministic and matches schema sizes.
+    let p1: Option<PackedUniforms> = reg.pack_uniforms(id, 64u32, 32u32, 1.25f32, 2.0f32, 0.25f32, 0.75f32, 3.0f32)
+    let p2: Option<PackedUniforms> = reg.pack_uniforms(id, 64u32, 32u32, 1.25f32, 2.0f32, 0.25f32, 0.75f32, 3.0f32)
+    assert p1.is_some() && p2.is_some()
+    if p1 is .Some(u1) {
+        assert u1.frame.len() == 32u64
+        assert u1.params.len() == 32u64 && u1.params_size == 32u64
+        if p2 is .Some(u2) {
+            assert u1.frame == u2.frame && u1.params == u2.params
+        }
+        assert reg.set_f32(id, "speed", 0.75f32)
+        if reg.pack_uniforms(id, 64u32, 32u32, 1.25f32, 2.0f32, 0.25f32, 0.75f32, 3.0f32) is .Some(u3) {
+            assert u3.params != u1.params
+        } else {
+            assert false
+        }
+    }
+
+    // CPU rendering is deterministic, validates dimensions, and responds to time.
+    let a: Vec<u8> = reg.render_rgba8(id, 16u32, 12u32, 0.0f32, 1.0f32, 0.5f32, 0.5f32, 0.0f32)?
+    let b: Vec<u8> = reg.render_rgba8(id, 16u32, 12u32, 0.0f32, 1.0f32, 0.5f32, 0.5f32, 0.0f32)?
+    let c: Vec<u8> = reg.render_rgba8(id, 16u32, 12u32, 1.5f32, 1.0f32, 0.5f32, 0.5f32, 0.0f32)?
+    assert a.len() == 16u64 * 12u64 * 4u64
+    assert a == b
+    assert a != c
+
+    let bad_size: Result<Vec<u8>, ShaderError> = try reg.render_rgba8(id, 0u32, 4u32, 0.0f32, 1.0f32, 0.5f32, 0.5f32, 0.0f32)
+    assert bad_size.is_err()
+    let huge: Result<Vec<u8>, ShaderError> = try reg.render_rgba8(id, 20000u32, 4u32, 0.0f32, 1.0f32, 0.5f32, 0.5f32, 0.0f32)
+    assert huge.is_err()
+
+    // Native WGSL and MSL exposure.
+    let wgsl: str = reg.native_wgsl(id)?
+    assert wgsl.contains("struct Frame") && wgsl.contains("fn pcg3d") && wgsl.contains("fn shade") && wgsl.contains("fn shader_fs") && wgsl.contains("fn shader_vs")
+    assert reg.shader_key(id) == .Some(std.hash.fnv1a(wgsl))
+    assert reg.runs(id) == .Some(shader.Runs.Anywhere)
+    let msl: str = reg.msl_source(id)?
+    assert msl.contains("#include <metal_stdlib>") && msl.contains("static_assert(sizeof(Params) == 32, \"\")") && msl.contains("vertex float4 shader_vs") && msl.contains("fragment float4 shader_fs")
+    let msl_tr: TranspiledShader = reg.transpile(id, .Msl)?
+    assert msl_tr.vertex == "" && msl_tr.fragment == msl
+
+    // Binding round-trip.
+    let binding: plasma.rhi.drawlist.ShaderMaterialBinding = ShaderRegistry.pack_binding(id, 7u32, 3u32)
+    assert binding.instance_index == 7u32 && binding.shader_slot == 1u32 && binding.flags == 3u32
+    assert reg.resolve_binding(binding) == .Some(id)
+
+    // Removal invalidates the generation and reload reuses the slot.
+    assert reg.remove(id)
+    assert !reg.remove(id)
+    assert reg.len() == 1u64 && reg.alive_count() == 0u64
+    assert !reg.is_valid(id) && reg.source(id) == ""
+    assert reg.schema(id).is_none() && reg.values(id).is_none() && reg.default_values(id).len() == 0u64
+    assert !reg.set_f32(id, "speed", 1.0f32) && !reg.reset_values(id)
+    assert reg.shader_key(id).is_none() && reg.runs(id).is_none()
+    assert reg.pack_uniforms(id, 1u32, 1u32, 0.0f32, 1.0f32, 0.5f32, 0.5f32, 0.0f32).is_none()
+    let stale_render: Result<Vec<u8>, ShaderError> = try reg.render_rgba8(id, 2u32, 2u32, 0.0f32, 1.0f32, 0.5f32, 0.5f32, 0.0f32)
+    match stale_render {
+        .Err(.InvalidShader) => {},
+        .Err(_) => assert false,
+        .Ok(_) => assert false,
+    }
+    let stale_wgsl: Result<str, ShaderError> = try reg.native_wgsl(id)
+    assert stale_wgsl.is_err()
+    let stale_msl: Result<str, ShaderError> = try reg.msl_source(id)
+    assert stale_msl.is_err()
+    assert reg.resolve_binding(binding) == .None
+
+    let reloaded: ShaderId = reg.load_source(NO_PARAMS_SRC)?
+    assert reloaded.index == id.index && reloaded.generation != id.generation
+    assert reg.is_valid(reloaded) && !reg.is_valid(id)
+    assert reg.alive_count() == 1u64
+}
+
+test "compile errors and library loading map into ShaderError" {
+    let reg: ShaderRegistry = ShaderRegistry.new()
+    let bad: Result<ShaderId, ShaderError> = try reg.load_source("fn not_shade(uv: vec2f) -> vec4f { return vec4f(1.0); }")
+    match bad {
+        .Err(.CompileFailed { message }) => assert message.len() > 0u64,
+        .Ok(_) => assert false,
+        .Err(_) => assert false,
+    }
+    let lib: ShaderId = reg.load_library("plasma")?
+    assert reg.is_valid(lib) && reg.source(lib).contains("shader")
+    assert reg.schema(lib).is_some()
+}
+
+test "no-Params shader transpiles and renders on every target" {
+    let reg: ShaderRegistry = ShaderRegistry.new()
+    let id: ShaderId = reg.load_source(NO_PARAMS_SRC)?
+    let schema_opt: Option<shader.Schema> = reg.schema(id)
+    assert schema_opt.is_some()
+    if schema_opt is .Some(schema) {
+        assert schema.params().len() == 0u64 && schema.size() == 16u64
+    }
+    let packed_opt: Option<PackedUniforms> = reg.pack_uniforms(id, 4u32, 3u32, 0.0f32, 1.0f32, 0.5f32, 0.5f32, 0.0f32)
+    if packed_opt is .Some(packed) {
+        assert packed.frame.len() == 32u64 && packed.params.len() == 16u64 && packed.params_size == 16u64
+    }
+    let px: Vec<u8> = reg.render_rgba8(id, 2u32, 2u32, 0.0f32, 1.0f32, 0.5f32, 0.5f32, 0.0f32)?
+    assert px.len() == 16u64
+    let wgsl: str = reg.native_wgsl(id)?
+    assert wgsl.contains("shaderPadding: vec4f")
+
+    let gl450: TranspiledShader = reg.transpile(id, .Glsl450)?
+    assert gl450.fragment.contains("struct Params") && gl450.fragment.contains("vec4 pad0;")
+    assert gl450.fragment.contains("_sf_")
+    let hlsl: TranspiledShader = reg.transpile(id, .Hlsl50)?
+    assert hlsl.vertex == "" && hlsl.fragment.contains("float4 ps_main") && hlsl.fragment.contains("float4 pad0;")
+    let es: TranspiledShader = reg.transpile(id, .GlslEs300)?
+    assert es.vertex.starts_with("#version 300 es") && es.fragment.contains("uniform UParams { Params _p; };")
+}
+
+test "transpiler snapshots: markers and FNV-1a hashes for GLSL 450, HLSL 50, and GLSL ES 300" {
+    let reg: ShaderRegistry = ShaderRegistry.new()
+    let id: ShaderId = reg.load_source(SAMPLE_SRC)?
+    let wgsl: str = reg.native_wgsl(id)?
+    let wgsl_hash: u64 = std.hash.fnv1a(wgsl)
+
+    let gl450: TranspiledShader = reg.transpile(id, .Glsl450)?
+    let gl450_again: TranspiledShader = reg.transpile(id, .Glsl450)?
+    assert gl450.fragment == gl450_again.fragment && gl450.vertex == gl450_again.vertex
+    assert gl450.vertex.starts_with("#version 450") && gl450.vertex.contains("gl_VertexIndex")
+    assert gl450.fragment.starts_with("#version 450")
+    assert gl450.fragment.contains("layout(set = 0, binding = 0, std140) uniform UFrame { Frame _f; };")
+    assert gl450.fragment.contains("layout(set = 0, binding = 1, std140) uniform UParams { Params _p; };")
+    assert gl450.fragment.contains("layout(location = 0) out vec4 o_color;")
+    assert gl450.fragment.contains("vec4 f_0;") && gl450.fragment.contains("float f_1;") && gl450.fragment.contains("vec2 f_2;")
+    assert gl450.fragment.contains("_s_select(") && gl450.fragment.contains("_s_fma(") && gl450.fragment.contains("_s_mod(")
+    assert gl450.fragment.contains("atan(") && gl450.fragment.contains("smoothstep(")
+    assert !gl450.fragment.contains("metal_stdlib") && !gl450.fragment.contains("[[") && !gl450.fragment.contains("as_type") && !gl450.fragment.contains("packed_") && !gl450.fragment.contains("thread ")
+    let gl450_hash: u64 = std.hash.fnv1a("${gl450.vertex}|${gl450.fragment}")
+    assert gl450_hash == SNAPSHOT_GLSL450_HASH
+
+    let hlsl: TranspiledShader = reg.transpile(id, .Hlsl50)?
+    let hlsl_again: TranspiledShader = reg.transpile(id, .Hlsl50)?
+    assert hlsl.fragment == hlsl_again.fragment && hlsl.vertex == ""
+    assert hlsl.fragment.contains("struct Frame") && hlsl.fragment.contains("struct Params")
+    assert hlsl.fragment.contains("cbuffer CBFrame : register(b0) { Frame _f; };")
+    assert hlsl.fragment.contains("cbuffer CBParams : register(b1) { Params _p; };")
+    assert hlsl.fragment.contains("float4 vs_main(uint i : SV_VertexID) : SV_Position")
+    assert hlsl.fragment.contains("float4 ps_main(float4 pos : SV_Position) : SV_Target0")
+    assert hlsl.fragment.contains("lerp(") && hlsl.fragment.contains("mad(") && hlsl.fragment.contains("_pad0;")
+    assert !hlsl.fragment.contains("metal_stdlib") && !hlsl.fragment.contains("[[") && !hlsl.fragment.contains("as_type") && !hlsl.fragment.contains("packed_")
+    let hlsl_hash: u64 = std.hash.fnv1a("${hlsl.vertex}|${hlsl.fragment}")
+    assert hlsl_hash == SNAPSHOT_HLSL50_HASH
+
+    let es: TranspiledShader = reg.transpile(id, .GlslEs300)?
+    let es_again: TranspiledShader = reg.transpile(id, .GlslEs300)?
+    assert es.vertex == es_again.vertex && es.fragment == es_again.fragment
+    assert es.vertex.starts_with("#version 300 es") && es.vertex.contains("in vec2 a_pos;")
+    assert es.vertex.contains("gl_Position = vec4(a_pos, 0.0, 1.0);")
+    assert es.fragment.starts_with("#version 300 es")
+    assert es.fragment.contains("precision highp float;") && es.fragment.contains("precision highp int;")
+    assert es.fragment.contains("uniform UFrame { Frame _f; };")
+    assert es.fragment.contains("uniform UParams { Params _p; };")
+    assert !es.fragment.contains("binding =")
+    assert es.fragment.contains("layout(location = 0) out vec4 o_color;")
+    assert !es.fragment.contains("metal_stdlib") && !es.fragment.contains("[[") && !es.fragment.contains("as_type") && !es.fragment.contains("packed_")
+    let es_hash: u64 = std.hash.fnv1a("${es.vertex}|${es.fragment}")
+    assert es_hash == SNAPSHOT_GLSL_ES300_HASH
+    assert wgsl_hash == SNAPSHOT_SAMPLE_WGSL_HASH
+}

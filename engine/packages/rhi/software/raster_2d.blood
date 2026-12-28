@@ -333,17 +333,28 @@ priv fn rasterize_2d_instance(
     atlases: [AtlasBinding],
     scale_x: f32,
     scale_y: f32,
+    material_index: i64,
+    materials: [MaterialLayer],
 ) needs {} {
-    if inst.half_w <= 0.0f32 || inst.half_h <= 0.0f32 {
+    if material_index == -1i64 {
+        return
+    }
+    let has_material: bool = material_index >= 0i64
+    let is_line: bool = inst.kind == INSTANCE_KIND_LINE
+    if is_line {
+        if inst.half_h <= 0.0f32 {
+            return
+        }
+    } else if inst.half_w <= 0.0f32 || inst.half_h <= 0.0f32 {
         return
     }
     let base_col: Rgba8 = Rgba8.from_packed(inst.rgba)
-    if base_col.a == 0u8 && fb.blend is .Alpha {
+    if !has_material && base_col.a == 0u8 && fb.blend is .Alpha {
         return
     }
 
     let aa: f32 = std.f32.max(0.75f32 / std.f32.max(frame.cam_zoom, 0.0001f32), 0.001f32)
-    let pad_w: f32 = inst.half_w + aa
+    let pad_w: f32 = if is_line { inst.half_w + inst.half_h + aa } else { inst.half_w + aa }
     let pad_h: f32 = inst.half_h + aa
 
     let c0_wx: f32 = inst.pos_x - pad_w * inst.cos_rot + pad_h * inst.sin_rot
@@ -389,7 +400,7 @@ priv fn rasterize_2d_instance(
 
     // Fast path: axis-aligned, unrounded, opaque solid rectangle using SIMD `blend_span`.
     let axis_aligned: bool = std.f32.abs(inst.sin_rot) < 1e-5f32 && std.f32.abs(frame.cam_sin) < 1e-5f32
-    if inst.kind == INSTANCE_KIND_RECT && inst.corner_radius <= 0.0f32 && axis_aligned && base_col.a == 255u8 {
+    if !has_material && inst.kind == INSTANCE_KIND_RECT && inst.corner_radius <= 0.0f32 && axis_aligned && base_col.a == 255u8 {
         let (cx, cy) = world_to_screen_2d(frame, inst.pos_x, inst.pos_y)
         let shw: f32 = inst.half_w * frame.cam_zoom * scale_x
         let shh: f32 = inst.half_h * frame.cam_zoom * scale_y
@@ -437,7 +448,26 @@ priv fn rasterize_2d_instance(
             let ly: f32 = -ox * inst.sin_rot + oy * inst.cos_rot
 
             if std.f32.abs(lx) <= pad_w && std.f32.abs(ly) <= pad_h {
-                if inst.kind == INSTANCE_KIND_RECT {
+                if has_material {
+                    if std.f32.abs(lx) <= inst.half_w && std.f32.abs(ly) <= inst.half_h {
+                        let local_u: f32 = lx * inv_w2 + 0.5f32
+                        let local_v: f32 = ly * inv_h2 + 0.5f32
+                        let u: f32 = inst.uv_x + local_u * inst.uv_w
+                        let v: f32 = inst.uv_y + local_v * inst.uv_h
+                        let mcol: Rgba8 = sample_material_layer(materials[material_index.to_u64()], u, v)
+                        if mcol.a > 0u8 {
+                            fb.set_pixel(px, py, mcol)
+                        }
+                    }
+                } else if inst.kind == INSTANCE_KIND_LINE {
+                    let dist: f32 = sd_segment(lx, ly, -inst.half_w, 0.0f32, inst.half_w, 0.0f32) - inst.half_h
+                    let cov: f32 = 1.0f32 - smoothstep_f32(-aa, aa, dist)
+                    let out_a: f32 = base_a_f * cov
+                    if out_a > 0.001f32 {
+                        let a_u8: u8 = plasma.math.clamp_f32(out_a * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+                        fb.set_pixel(px, py, Rgba8.new(base_col.r, base_col.g, base_col.b, a_u8))
+                    }
+                } else if inst.kind == INSTANCE_KIND_RECT {
                     let qx: f32 = std.f32.abs(lx) - (inst.half_w - corner_r)
                     let qy: f32 = std.f32.abs(ly) - (inst.half_h - corner_r)
                     let dist: f32 = std.f32.hypot(std.f32.max(qx, 0.0f32), std.f32.max(qy, 0.0f32))
@@ -493,6 +523,8 @@ priv fn rasterize_2d_frame_inner(
     textures: Option<view plasma.rhi.texture.TextureRegistry>,
     atlas: Option<SpriteAtlas>,
     atlases: [AtlasBinding],
+    material_by_instance: [i64],
+    materials: [MaterialLayer],
 ) needs {} {
     fb.clear(Rgba8.from_packed(frame.clear_rgba))
     if fb.width == 0u32 || fb.height == 0u32 {
@@ -504,7 +536,19 @@ priv fn rasterize_2d_frame_inner(
     let scale_y: f32 = fb.height.to_f32() / vh
 
     for i in 0..instances.len() {
-        rasterize_2d_instance(mut fb, frame, instances[i], textures, atlas, atlases, scale_x, scale_y)
+        let mat_index: i64 = if i < material_by_instance.len() { material_by_instance[i] } else { -2i64 }
+        rasterize_2d_instance(
+            mut fb,
+            frame,
+            instances[i],
+            textures,
+            atlas,
+            atlases,
+            scale_x,
+            scale_y,
+            mat_index,
+            materials,
+        )
     }
 }
 
@@ -516,7 +560,9 @@ pub fn rasterize_2d_frame_with_atlases(
     atlas: Option<SpriteAtlas>,
     atlases: [AtlasBinding],
 ) needs {} {
-    rasterize_2d_frame_inner(mut fb, frame, instances, .None, atlas, atlases)
+    let empty_map: Vec<i64> = []
+    let empty_materials: Vec<MaterialLayer> = []
+    rasterize_2d_frame_inner(mut fb, frame, instances, .None, atlas, atlases, empty_map.view_of(), empty_materials.view_of())
 }
 
 /// Internal 2D frame rasterizer operating on ABI-isolated `Frame2DInput` and `Instance2DInput`.
@@ -527,7 +573,9 @@ pub fn rasterize_2d_frame(
     atlas: Option<SpriteAtlas>,
 ) needs {} {
     let empty: Vec<AtlasBinding> = []
-    rasterize_2d_frame_inner(mut fb, frame, instances, .None, atlas, empty.view_of())
+    let empty_map: Vec<i64> = []
+    let empty_materials: Vec<MaterialLayer> = []
+    rasterize_2d_frame_inner(mut fb, frame, instances, .None, atlas, empty.view_of(), empty_map.view_of(), empty_materials.view_of())
 }
 
 /// Internal 2D frame rasterizer sampling registered textures by `atlas_id` with an optional
@@ -540,5 +588,40 @@ pub fn rasterize_2d_frame_with_textures(
     fallback_atlas: Option<SpriteAtlas>,
 ) needs {} {
     let empty: Vec<AtlasBinding> = []
-    rasterize_2d_frame_inner(mut fb, frame, instances, .Some(textures), fallback_atlas, empty.view_of())
+    let empty_map: Vec<i64> = []
+    let empty_materials: Vec<MaterialLayer> = []
+    rasterize_2d_frame_inner(
+        mut fb,
+        frame,
+        instances,
+        .Some(textures),
+        fallback_atlas,
+        empty.view_of(),
+        empty_map.view_of(),
+        empty_materials.view_of(),
+    )
+}
+
+/// Internal 2D frame rasterizer evaluating bound custom shaders at framebuffer resolution.
+pub fn rasterize_2d_frame_with_materials(
+    mut fb: Framebuffer,
+    frame: Frame2DInput,
+    instances: [Instance2DInput],
+    bindings: [plasma.rhi.drawlist.ShaderMaterialBinding],
+    shaders: plasma.render_shaders.ShaderRegistry,
+    atlas: Option<SpriteAtlas>,
+) needs {} {
+    let empty: Vec<AtlasBinding> = []
+    let layers: Vec<MaterialLayer> = build_material_layers(shaders, bindings, fb.width, fb.height, frame.time_sec)
+    let map: Vec<i64> = build_material_index_map(shaders, bindings, layers.view_of(), instances.len())
+    rasterize_2d_frame_inner(
+        mut fb,
+        frame,
+        instances,
+        .None,
+        atlas,
+        empty.view_of(),
+        map.view_of(),
+        layers.view_of(),
+    )
 }

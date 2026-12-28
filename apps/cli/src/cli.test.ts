@@ -340,8 +340,8 @@ describe("canonical web runtime 3D v2 ABI", () => {
     expect(webRuntime.SCENE_UNIFORMS_3D_BYTES).toBe(416)
     expect(webRuntime.INSTANCE_3D_BYTES).toBe(96)
     expect(webRuntime.PBR_MATERIAL_3D_BYTES).toBe(80)
-    expect(webRuntime.SECTION_KIND_PBR_MATERIALS_3D).toBe(4)
-    expect(webRuntime.SECTION_KIND_TEXTURE_UPLOADS_3D).toBe(5)
+    expect(webRuntime.SECTION_KIND_PBR_MATERIALS_3D).toBe(5)
+    expect(webRuntime.SECTION_KIND_TEXTURE_UPLOADS_3D).toBe(6)
     expect(webRuntime.MAX_PBR_TEXTURES_WEB).toBe(8)
     expect(webRuntime.buildUnitBoxVertices().length).toBe(36 * 12)
     expect(webRuntime.buildUnitSphereVertices(2, 3).length).toBe(2 * 3 * 6 * 12)
@@ -383,11 +383,11 @@ describe("canonical web runtime 3D v2 ABI", () => {
     u32[instBase + 20] = 0
 
     const secBase = (ptr + 1280) / 4
-    u32[secBase] = 4
+    u32[secBase] = 5
     u32[secBase + 1] = 1536
     u32[secBase + 2] = 1
     u32[secBase + 3] = 80
-    u32[secBase + 4] = 5
+    u32[secBase + 4] = 6
     u32[secBase + 5] = 1792
     u32[secBase + 6] = 1
     u32[secBase + 7] = 48

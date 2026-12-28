@@ -18,21 +18,30 @@ priv struct UnitTriangle {
     v2: UnitVertex
 }
 
+priv fn box_face_uv(n: plasma.math.Vec3, p: plasma.math.Vec3) -> (f32, f32) needs {} {
+    if std.f32.abs(n.z) > 0.5f32 {
+        (p.x + 0.5f32, p.y + 0.5f32)
+    } else if std.f32.abs(n.x) > 0.5f32 {
+        (p.z + 0.5f32, p.y + 0.5f32)
+    } else {
+        (p.x + 0.5f32, p.z + 0.5f32)
+    }
+}
+
 priv fn box_face_vertex(
     pos: plasma.math.Vec3,
     n: plasma.math.Vec3,
     t: plasma.math.Vec3,
-    b: plasma.math.Vec3,
+    tw: f32,
 ) -> UnitVertex needs {} {
-    let uv_x: f32 = plasma.math.Vec3.dot(pos, t) + 0.5f32
-    let uv_y: f32 = plasma.math.Vec3.dot(pos, b) + 0.5f32
+    let (uv_x, uv_y): (f32, f32) = box_face_uv(n, pos)
     UnitVertex {
         pos,
         normal: n,
         uv_x,
         uv_y,
         tangent: t,
-        tangent_w: 1.0f32,
+        tangent_w: tw,
     }
 }
 
@@ -44,17 +53,18 @@ priv fn push_box_face(
     c: plasma.math.Vec3,
     d: plasma.math.Vec3,
 ) needs {} {
-    let up: plasma.math.Vec3 = if std.f32.abs(n.y) > 0.9f32 {
+    let t: plasma.math.Vec3 = if std.f32.abs(n.z) > 0.5f32 {
+        plasma.math.Vec3.unit_x()
+    } else if std.f32.abs(n.x) > 0.5f32 {
         plasma.math.Vec3.unit_z()
     } else {
-        plasma.math.Vec3.unit_y()
+        plasma.math.Vec3.unit_x()
     }
-    let t: plasma.math.Vec3 = plasma.math.Vec3.normalize(plasma.math.Vec3.cross(up, n))
-    let b_tan: plasma.math.Vec3 = plasma.math.Vec3.cross(n, t)
-    let va: UnitVertex = box_face_vertex(a, n, t, b_tan)
-    let vb: UnitVertex = box_face_vertex(b, n, t, b_tan)
-    let vc: UnitVertex = box_face_vertex(c, n, t, b_tan)
-    let vd: UnitVertex = box_face_vertex(d, n, t, b_tan)
+    let tw: f32 = if std.f32.abs(n.z) > 0.5f32 { 1.0f32 } else { -1.0f32 }
+    let va: UnitVertex = box_face_vertex(a, n, t, tw)
+    let vb: UnitVertex = box_face_vertex(b, n, t, tw)
+    let vc: UnitVertex = box_face_vertex(c, n, t, tw)
+    let vd: UnitVertex = box_face_vertex(d, n, t, tw)
     tris.push(UnitTriangle { v0: va, v1: vb, v2: vc })
     tris.push(UnitTriangle { v0: va, v1: vc, v2: vd })
 }
@@ -721,6 +731,9 @@ priv fn rasterize_screen_tri_3d(
     inst: Instance3DInput,
     materials: [plasma.rhi.drawlist.PbrMaterial3D],
     textures: plasma.rhi.texture.TextureRegistry,
+    has_material: bool,
+    material_index: i64,
+    material_layers: [MaterialLayer],
 ) needs {} {
     let (base_r, base_g, base_b, base_af): (f32, f32, f32, f32) = plasma.rhi.unpack_rgba_f32(inst.rgba)
     let base_a: u8 = plasma.math.clamp_f32(base_af * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
@@ -790,48 +803,54 @@ priv fn rasterize_screen_tri_3d(
                 let d_idx: u64 = row_base + x.to_u64()
                 if z >= 0.0f32 && z <= 1.0f32 && d_idx < fb.depth.len() && z < fb.depth[d_idx] {
                     let denom: f32 = a.inv_w * b0 + b.inv_w * b1 + c.inv_w * b2
-                    if denom > 0.000000001f32 && base_a > 0u8 {
+                    if denom > 0.000000001f32 {
                         let inv_d: f32 = 1.0f32 / denom
                         let pc0: f32 = a.inv_w * b0 * inv_d
                         let pc1: f32 = b.inv_w * b1 * inv_d
                         let pc2: f32 = c.inv_w * b2 * inv_d
-                        let wp: plasma.math.Vec3 = plasma.math.Vec3.new(
-                            a.world_pos.x * pc0 + b.world_pos.x * pc1 + c.world_pos.x * pc2,
-                            a.world_pos.y * pc0 + b.world_pos.y * pc1 + c.world_pos.y * pc2,
-                            a.world_pos.z * pc0 + b.world_pos.z * pc1 + c.world_pos.z * pc2,
-                        )
-                        let wn: plasma.math.Vec3 = plasma.math.Vec3.new(
-                            a.world_normal.x * pc0 + b.world_normal.x * pc1 + c.world_normal.x * pc2,
-                            a.world_normal.y * pc0 + b.world_normal.y * pc1 + c.world_normal.y * pc2,
-                            a.world_normal.z * pc0 + b.world_normal.z * pc1 + c.world_normal.z * pc2,
-                        )
                         let uv_x: f32 = a.uv_x * pc0 + b.uv_x * pc1 + c.uv_x * pc2
                         let uv_y: f32 = a.uv_y * pc0 + b.uv_y * pc1 + c.uv_y * pc2
-                        let t_world: plasma.math.Vec3 = plasma.math.Vec3.new(
-                            a.world_tangent.x * pc0 + b.world_tangent.x * pc1 + c.world_tangent.x * pc2,
-                            a.world_tangent.y * pc0 + b.world_tangent.y * pc1 + c.world_tangent.y * pc2,
-                            a.world_tangent.z * pc0 + b.world_tangent.z * pc1 + c.world_tangent.z * pc2,
-                        )
-                        let t_w: f32 = a.tangent_w * pc0 + b.tangent_w * pc1 + c.tangent_w * pc2
-                        let col: Rgba8 = if pbr_active {
-                            let material: plasma.rhi.drawlist.PbrMaterial3D = materials[inst.material_id.to_u64()]
-                            shade_fragment_pbr(
-                                frame,
-                                wp,
-                                wn,
-                                uv_x,
-                                uv_y,
-                                t_world,
-                                t_w,
-                                inst.material_flags,
-                                material,
-                                textures,
+                        if has_material {
+                            let mcol: Rgba8 = sample_material_layer(material_layers[material_index.to_u64()], uv_x, uv_y)
+                            fb.depth[d_idx] = z
+                            fb.set_pixel(x, y, mcol)
+                        } else if base_a > 0u8 {
+                            let wp: plasma.math.Vec3 = plasma.math.Vec3.new(
+                                a.world_pos.x * pc0 + b.world_pos.x * pc1 + c.world_pos.x * pc2,
+                                a.world_pos.y * pc0 + b.world_pos.y * pc1 + c.world_pos.y * pc2,
+                                a.world_pos.z * pc0 + b.world_pos.z * pc1 + c.world_pos.z * pc2,
                             )
-                        } else {
-                            shade_fragment_3d(frame, wp, wn, base_r, base_g, base_b, base_a)
+                            let wn: plasma.math.Vec3 = plasma.math.Vec3.new(
+                                a.world_normal.x * pc0 + b.world_normal.x * pc1 + c.world_normal.x * pc2,
+                                a.world_normal.y * pc0 + b.world_normal.y * pc1 + c.world_normal.y * pc2,
+                                a.world_normal.z * pc0 + b.world_normal.z * pc1 + c.world_normal.z * pc2,
+                            )
+                            let t_world: plasma.math.Vec3 = plasma.math.Vec3.new(
+                                a.world_tangent.x * pc0 + b.world_tangent.x * pc1 + c.world_tangent.x * pc2,
+                                a.world_tangent.y * pc0 + b.world_tangent.y * pc1 + c.world_tangent.y * pc2,
+                                a.world_tangent.z * pc0 + b.world_tangent.z * pc1 + c.world_tangent.z * pc2,
+                            )
+                            let t_w: f32 = a.tangent_w * pc0 + b.tangent_w * pc1 + c.tangent_w * pc2
+                            let col: Rgba8 = if pbr_active {
+                                let material: plasma.rhi.drawlist.PbrMaterial3D = materials[inst.material_id.to_u64()]
+                                shade_fragment_pbr(
+                                    frame,
+                                    wp,
+                                    wn,
+                                    uv_x,
+                                    uv_y,
+                                    t_world,
+                                    t_w,
+                                    inst.material_flags,
+                                    material,
+                                    textures,
+                                )
+                            } else {
+                                shade_fragment_3d(frame, wp, wn, base_r, base_g, base_b, base_a)
+                            }
+                            fb.depth[d_idx] = z
+                            fb.set_pixel(x, y, col)
                         }
-                        fb.depth[d_idx] = z
-                        fb.set_pixel(x, y, col)
                     }
                 }
             }
@@ -871,10 +890,16 @@ priv fn rasterize_mesh_3d(
     tris: [UnitTriangle],
     materials: [plasma.rhi.drawlist.PbrMaterial3D],
     textures: plasma.rhi.texture.TextureRegistry,
+    material_index: i64,
+    material_layers: [MaterialLayer],
 ) needs {} {
+    if material_index == -1i64 {
+        return
+    }
+    let has_material: bool = material_index >= 0i64
     let (_base_r, _base_g, _base_b, base_af): (f32, f32, f32, f32) = plasma.rhi.unpack_rgba_f32(inst.rgba)
     let base_a: u8 = plasma.math.clamp_f32(base_af * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
-    if base_a == 0u8 {
+    if !has_material && base_a == 0u8 {
         return
     }
     let fw: f32 = fb.width.to_f32()
@@ -898,7 +923,7 @@ priv fn rasterize_mesh_3d(
                     for i in 1u64..(c3 - 1u64) {
                         let s1: ScreenVert3D = project_clip_vert_3d(p3[i], fw, fh)
                         let s2: ScreenVert3D = project_clip_vert_3d(p3[i + 1u64], fw, fh)
-                        rasterize_screen_tri_3d(mut fb, frame, s0, s1, s2, inst, materials, textures)
+                        rasterize_screen_tri_3d(mut fb, frame, s0, s1, s2, inst, materials, textures, has_material, material_index, material_layers)
                     }
                 }
             }
@@ -915,7 +940,13 @@ priv fn rasterize_custom_mesh_3d(
     indices: [u32],
     materials: [plasma.rhi.drawlist.PbrMaterial3D],
     textures: plasma.rhi.texture.TextureRegistry,
+    material_index: i64,
+    material_layers: [MaterialLayer],
 ) needs {} {
+    if material_index == -1i64 {
+        return
+    }
+    let has_material: bool = material_index >= 0i64
     let desc_idx: u64 = inst.mesh_id.to_u64()
     if desc_idx >= mesh_descs.len() {
         return
@@ -931,7 +962,7 @@ priv fn rasterize_custom_mesh_3d(
 
     let (_base_r, _base_g, _base_b, base_af): (f32, f32, f32, f32) = plasma.rhi.unpack_rgba_f32(inst.rgba)
     let base_a: u8 = plasma.math.clamp_f32(base_af * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
-    if base_a == 0u8 {
+    if !has_material && base_a == 0u8 {
         return
     }
     let fw: f32 = fb.width.to_f32()
@@ -989,7 +1020,7 @@ priv fn rasterize_custom_mesh_3d(
                     for i in 1u64..(c3 - 1u64) {
                         let s1: ScreenVert3D = project_clip_vert_3d(p3[i], fw, fh)
                         let s2: ScreenVert3D = project_clip_vert_3d(p3[i + 1u64], fw, fh)
-                        rasterize_screen_tri_3d(mut fb, frame, s0, s1, s2, inst, materials, textures)
+                        rasterize_screen_tri_3d(mut fb, frame, s0, s1, s2, inst, materials, textures, has_material, material_index, material_layers)
                     }
                 }
             }
@@ -1006,15 +1037,21 @@ priv fn rasterize_3d_pass(
     mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
     vertices: [plasma.rhi.drawlist.Vertex3D],
     indices: [u32],
+    material_by_instance: [i64],
+    material_layers: [MaterialLayer],
     materials: [plasma.rhi.drawlist.PbrMaterial3D],
     textures: plasma.rhi.texture.TextureRegistry,
 ) needs {} {
     fb.clear(Rgba8.from_packed(frame.clear_rgba))
     for i in 0..instances.len() {
+        let mat_index: i64 = if i < material_by_instance.len() { material_by_instance[i] } else { -2i64 }
+        if mat_index == -1i64 {
+            continue
+        }
         if instances[i].mesh_kind == MESH_KIND_BOX {
-            rasterize_mesh_3d(mut fb, frame, instances[i], box_tris, materials, textures)
+            rasterize_mesh_3d(mut fb, frame, instances[i], box_tris, materials, textures, mat_index, material_layers)
         } else if instances[i].mesh_kind == MESH_KIND_SPHERE {
-            rasterize_mesh_3d(mut fb, frame, instances[i], sphere_tris, materials, textures)
+            rasterize_mesh_3d(mut fb, frame, instances[i], sphere_tris, materials, textures, mat_index, material_layers)
         } else if instances[i].mesh_kind == MESH_KIND_CUSTOM {
             rasterize_custom_mesh_3d(
                 mut fb,
@@ -1025,8 +1062,74 @@ priv fn rasterize_3d_pass(
                 indices,
                 materials,
                 textures,
+                mat_index,
+                material_layers,
             )
         }
+    }
+}
+
+priv fn rasterize_3d_frame_core(
+    mut fb: Framebuffer,
+    frame: Frame3DInput,
+    instances: [Instance3DInput],
+    mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
+    vertices: [plasma.rhi.drawlist.Vertex3D],
+    indices: [u32],
+    material_by_instance: [i64],
+    material_layers: [MaterialLayer],
+    materials: [plasma.rhi.drawlist.PbrMaterial3D],
+    textures: plasma.rhi.texture.TextureRegistry,
+) needs {} {
+    if fb.width == 0u32 || fb.height == 0u32 {
+        return
+    }
+    let box_tris: Vec<UnitTriangle> = build_unit_box_triangles()
+    let sphere_tris: Vec<UnitTriangle> = build_unit_sphere_triangles(12u32, 16u32)
+
+    if frame.msaa_4x {
+        let msaa_fb: Framebuffer = Framebuffer.new(fb.width * 2u32, fb.height * 2u32)
+        msaa_fb.blend = fb.blend
+        rasterize_3d_pass(
+            mut msaa_fb,
+            frame,
+            instances,
+            box_tris.view_of(),
+            sphere_tris.view_of(),
+            mesh_descs,
+            vertices,
+            indices,
+            material_by_instance,
+            material_layers,
+            materials,
+            textures,
+        )
+        let resolved: Framebuffer = msaa_fb.resolve_msaa_2x()
+        for i in 0..fb.pixels.len() {
+            if i < resolved.pixels.len() {
+                fb.pixels[i] = resolved.pixels[i]
+            }
+        }
+        for i in 0..fb.depth.len() {
+            if i < resolved.depth.len() {
+                fb.depth[i] = resolved.depth[i]
+            }
+        }
+    } else {
+        rasterize_3d_pass(
+            mut fb,
+            frame,
+            instances,
+            box_tris.view_of(),
+            sphere_tris.view_of(),
+            mesh_descs,
+            vertices,
+            indices,
+            material_by_instance,
+            material_layers,
+            materials,
+            textures,
+        )
     }
 }
 
@@ -1083,50 +1186,73 @@ pub fn rasterize_3d_frame_with_scene(
     materials: [plasma.rhi.drawlist.PbrMaterial3D],
     textures: plasma.rhi.texture.TextureRegistry,
 ) needs {} {
+    let empty_map: Vec<i64> = []
+    let empty_layers: Vec<MaterialLayer> = []
+    rasterize_3d_frame_core(
+        mut fb,
+        frame,
+        instances,
+        mesh_descs,
+        vertices,
+        indices,
+        empty_map.view_of(),
+        empty_layers.view_of(),
+        materials,
+        textures,
+    )
+}
+
+/// Internal 3D frame rasterizer with custom shader material bindings for built-in meshes.
+pub fn rasterize_3d_frame_with_materials(
+    mut fb: Framebuffer,
+    frame: Frame3DInput,
+    instances: [Instance3DInput],
+    bindings: [plasma.rhi.drawlist.ShaderMaterialBinding],
+    shaders: plasma.render_shaders.ShaderRegistry,
+) needs {} {
+    let empty_descs: Vec<plasma.rhi.drawlist.MeshDesc3D> = Vec.new()
+    let empty_verts: Vec<plasma.rhi.drawlist.Vertex3D> = Vec.new()
+    let empty_indices: Vec<u32> = Vec.new()
+    rasterize_3d_frame_with_meshes_and_materials(
+        mut fb,
+        frame,
+        instances,
+        empty_descs.view_of(),
+        empty_verts.view_of(),
+        empty_indices.view_of(),
+        bindings,
+        shaders,
+    )
+}
+
+/// Internal 3D frame rasterizer with custom meshes and custom shader material bindings.
+pub fn rasterize_3d_frame_with_meshes_and_materials(
+    mut fb: Framebuffer,
+    frame: Frame3DInput,
+    instances: [Instance3DInput],
+    mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
+    vertices: [plasma.rhi.drawlist.Vertex3D],
+    indices: [u32],
+    bindings: [plasma.rhi.drawlist.ShaderMaterialBinding],
+    shaders: plasma.render_shaders.ShaderRegistry,
+) needs {} {
     if fb.width == 0u32 || fb.height == 0u32 {
         return
     }
-    let box_tris: Vec<UnitTriangle> = build_unit_box_triangles()
-    let sphere_tris: Vec<UnitTriangle> = build_unit_sphere_triangles(12u32, 16u32)
-
-    if frame.msaa_4x {
-        let msaa_fb: Framebuffer = Framebuffer.new(fb.width * 2u32, fb.height * 2u32)
-        msaa_fb.blend = fb.blend
-        rasterize_3d_pass(
-            mut msaa_fb,
-            frame,
-            instances,
-            box_tris.view_of(),
-            sphere_tris.view_of(),
-            mesh_descs,
-            vertices,
-            indices,
-            materials,
-            textures,
-        )
-        let resolved: Framebuffer = msaa_fb.resolve_msaa_2x()
-        for i in 0..fb.pixels.len() {
-            if i < resolved.pixels.len() {
-                fb.pixels[i] = resolved.pixels[i]
-            }
-        }
-        for i in 0..fb.depth.len() {
-            if i < resolved.depth.len() {
-                fb.depth[i] = resolved.depth[i]
-            }
-        }
-    } else {
-        rasterize_3d_pass(
-            mut fb,
-            frame,
-            instances,
-            box_tris.view_of(),
-            sphere_tris.view_of(),
-            mesh_descs,
-            vertices,
-            indices,
-            materials,
-            textures,
-        )
-    }
+    let layers: Vec<MaterialLayer> = build_material_layers(shaders, bindings, fb.width, fb.height, frame.time_sec)
+    let map: Vec<i64> = build_material_index_map(shaders, bindings, layers.view_of(), instances.len())
+    let empty_materials: Vec<plasma.rhi.drawlist.PbrMaterial3D> = Vec.new()
+    let empty_textures: plasma.rhi.texture.TextureRegistry = plasma.rhi.texture.TextureRegistry.new()
+    rasterize_3d_frame_core(
+        mut fb,
+        frame,
+        instances,
+        mesh_descs,
+        vertices,
+        indices,
+        map.view_of(),
+        layers.view_of(),
+        empty_materials.view_of(),
+        empty_textures,
+    )
 }

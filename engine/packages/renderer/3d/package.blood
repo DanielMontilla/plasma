@@ -10,5 +10,6 @@ Package {
         Dep { name: "plasma.rhi" }
         Dep { name: "plasma.rhi.drawlist" }
         Dep { name: "plasma.rhi.texture" }
+        Dep { name: "plasma.render_shaders" }
     ]
 }
