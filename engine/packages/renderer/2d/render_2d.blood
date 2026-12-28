@@ -89,7 +89,7 @@ pub fn Quad.with_layer(q: Quad, layer: i32) -> Quad needs {} {
     }
 }
 
-/// Pure 2D textured sprite component referencing normalized atlas UVs.
+/// Pure 2D textured sprite component referencing normalized atlas UVs and a `TextureId`.
 @derive(Copy, Eq, Show)
 pub struct Sprite {
     pub width: f32
@@ -99,11 +99,11 @@ pub struct Sprite {
     pub uv_w: f32
     pub uv_h: f32
     pub tint_rgba: u32
-    pub atlas_id: u32
+    pub texture: plasma.rhi.texture.TextureId
     pub layer: i32
 }
 
-/// Constructs a `Sprite` with explicit normalized UV rectangle and tint color.
+/// Constructs a `Sprite` with explicit normalized UV rectangle and tint color using the procedural atlas.
 pub fn Sprite.new(
     width: f32,
     height: f32,
@@ -121,7 +121,51 @@ pub fn Sprite.new(
         uv_w,
         uv_h,
         tint_rgba,
-        atlas_id: 0u32,
+        texture: plasma.rhi.texture.TextureId.procedural(),
+        layer: 0,
+    }
+}
+
+/// Constructs a `Sprite` bound to `texture` with full normalized UVs `(0, 0, 1, 1)` and tint color.
+pub fn Sprite.textured(
+    width: f32,
+    height: f32,
+    texture: plasma.rhi.texture.TextureId,
+    tint_rgba: u32,
+) -> Sprite needs {} {
+    Sprite {
+        width,
+        height,
+        uv_x: 0.0f32,
+        uv_y: 0.0f32,
+        uv_w: 1.0f32,
+        uv_h: 1.0f32,
+        tint_rgba,
+        texture,
+        layer: 0,
+    }
+}
+
+/// Constructs a `Sprite` bound to `texture` with explicit normalized UV sub-rectangle and tint color.
+pub fn Sprite.textured_region(
+    width: f32,
+    height: f32,
+    texture: plasma.rhi.texture.TextureId,
+    uv_x: f32,
+    uv_y: f32,
+    uv_w: f32,
+    uv_h: f32,
+    tint_rgba: u32,
+) -> Sprite needs {} {
+    Sprite {
+        width,
+        height,
+        uv_x,
+        uv_y,
+        uv_w,
+        uv_h,
+        tint_rgba,
+        texture,
         layer: 0,
     }
 }
@@ -147,6 +191,21 @@ pub fn Sprite.atlas_tile(
     Sprite.new(width, height, uv_x, uv_y, uv_w, uv_h, tint_rgba)
 }
 
+/// Returns a copy of `s` bound to `texture`.
+pub fn Sprite.with_texture(s: Sprite, texture: plasma.rhi.texture.TextureId) -> Sprite needs {} {
+    Sprite {
+        width: s.width,
+        height: s.height,
+        uv_x: s.uv_x,
+        uv_y: s.uv_y,
+        uv_w: s.uv_w,
+        uv_h: s.uv_h,
+        tint_rgba: s.tint_rgba,
+        texture,
+        layer: s.layer,
+    }
+}
+
 /// Returns a copy of `s` with its draw `layer` set.
 pub fn Sprite.with_layer(s: Sprite, layer: i32) -> Sprite needs {} {
     Sprite {
@@ -157,7 +216,7 @@ pub fn Sprite.with_layer(s: Sprite, layer: i32) -> Sprite needs {} {
         uv_w: s.uv_w,
         uv_h: s.uv_h,
         tint_rgba: s.tint_rgba,
-        atlas_id: s.atlas_id,
+        texture: s.texture,
         layer,
     }
 }
@@ -255,6 +314,10 @@ pub struct DrawList2D {
     priv pending: Vec<TaggedInstance>
     priv instances: Vec<plasma.rhi.drawlist.Instance2D>
     priv culled_count: u32
+    priv sections: Vec<plasma.rhi.drawlist.DrawListSection>
+    priv texture_uploads: Vec<plasma.rhi.drawlist.TextureUploadDesc>
+    priv texture_pixels: Vec<plasma.rhi.texture.Texel>
+    priv texture_pixel_starts: Vec<u64>
 }
 
 priv fn default_header() -> plasma.rhi.drawlist.DrawListHeader needs {} {
@@ -312,14 +375,22 @@ pub fn DrawList2D.with_capacity(cap: u64) -> DrawList2D needs {} {
         pending: Vec.with_capacity(cap),
         instances: Vec.with_capacity(cap),
         culled_count: 0u32,
+        sections: [],
+        texture_uploads: [],
+        texture_pixels: [],
+        texture_pixel_starts: [],
     }
 }
 
-/// Begins a new frame, clearing queued instances while retaining buffer capacity and updating camera uniforms.
+/// Begins a new frame, clearing queued instances and staged uploads while retaining buffer capacity.
 pub fn DrawList2D.begin_frame(mut list: DrawList2D, camera: Camera2D, time_sec: f32) needs {} {
     list.pending.clear()
     list.instances.clear()
     list.culled_count = 0u32
+    list.sections.clear()
+    list.texture_uploads.clear()
+    list.texture_pixels.clear()
+    list.texture_pixel_starts.clear()
 
     let (cam_sin, cam_cos): (f32, f32) = std.f32.sin_cos(camera.rotation)
     let (clear_r, clear_g, clear_b, clear_a): (f32, f32, f32, f32) = plasma.rhi.unpack_rgba_f32(camera.clear_rgba)
@@ -330,6 +401,8 @@ pub fn DrawList2D.begin_frame(mut list: DrawList2D, camera: Camera2D, time_sec: 
     list.header.instance_count = 0u32
     list.header.culled_count = 0u32
     list.header.total_bytes = plasma.rhi.drawlist.INSTANCE_OFFSET_BYTES
+    list.header.pad0 = 0u32
+    list.header.pad1 = 0u32
 
     list.uniforms.viewport_w = camera.viewport_width.to_f32()
     list.uniforms.viewport_h = camera.viewport_height.to_f32()
@@ -357,8 +430,62 @@ pub fn DrawList2D.record_culled(mut list: DrawList2D) needs {} {
     list.culled_count += 1u32
 }
 
+/// Stages pending texture uploads and removals from `reg` into the current frame's optional section payload.
+pub fn DrawList2D.stage_texture_uploads(mut list: DrawList2D, reg: plasma.rhi.texture.TextureRegistry) needs {} {
+    let entries: [plasma.rhi.texture.TextureUploadEntry] = reg.pending_uploads_view()
+    for i in 0..entries.len() {
+        let entry: plasma.rhi.texture.TextureUploadEntry = entries[i]
+        match entry.kind {
+            .Upload => {
+                if reg.meta(entry.id) is .Some(meta) {
+                    if reg.pixels_view(entry.id) is .Some(pixels) {
+                        let start: u64 = list.texture_pixels.len()
+                        for p in 0..pixels.len() {
+                            list.texture_pixels.push(pixels[p])
+                        }
+                        list.texture_pixel_starts.push(start)
+                        list.texture_uploads.push(plasma.rhi.drawlist.TextureUploadDesc {
+                            texture_slot: entry.id.to_atlas_id(),
+                            generation: entry.id.generation,
+                            width: meta.width,
+                            height: meta.height,
+                            format: meta.color_space.to_abi(),
+                            filter_mode: meta.sampler.filter.to_abi(),
+                            wrap_u: meta.sampler.wrap_u.to_abi(),
+                            wrap_v: meta.sampler.wrap_v.to_abi(),
+                            data_offset_bytes: 0u32,
+                            data_bytes: meta.width * meta.height * 4u32,
+                            revision: entry.revision,
+                            flags: 0u32,
+                        })
+                    }
+                }
+            }
+            .Remove => {
+                let start: u64 = list.texture_pixels.len()
+                list.texture_pixel_starts.push(start)
+                list.texture_uploads.push(plasma.rhi.drawlist.TextureUploadDesc {
+                    texture_slot: entry.id.to_atlas_id(),
+                    generation: entry.id.generation,
+                    width: 0u32,
+                    height: 0u32,
+                    format: 0u32,
+                    filter_mode: 0u32,
+                    wrap_u: 0u32,
+                    wrap_v: 0u32,
+                    data_offset_bytes: 0u32,
+                    data_bytes: 0u32,
+                    revision: entry.revision,
+                    flags: plasma.rhi.drawlist.TEX_UPLOAD_FLAG_REMOVE,
+                })
+            }
+        }
+    }
+}
+
 /// Stably sorts queued instances by `(layer, order)` ascending, populates `instances`,
-/// aligns `total_bytes` to `plasma.rhi.WEBGPU_ROW_ALIGN`, and increments `revision`.
+/// computes optional texture upload section offsets when staged, aligns `total_bytes`
+/// to `plasma.rhi.WEBGPU_ROW_ALIGN`, and increments `revision`.
 pub fn DrawList2D.finish_frame(mut list: DrawList2D) needs {} {
     list.pending.sort_by { a, b =>
         if a.layer < b.layer {
@@ -381,8 +508,42 @@ pub fn DrawList2D.finish_frame(mut list: DrawList2D) needs {} {
     }
 
     let count: u32 = list.instances.len().to_u32()
-    let raw_bytes: u32 = plasma.rhi.drawlist.INSTANCE_OFFSET_BYTES + count * plasma.rhi.drawlist.INSTANCE_2D_BYTES
-    let aligned_bytes: u32 = plasma.rhi.align_up_u32(raw_bytes, plasma.rhi.WEBGPU_ROW_ALIGN) ?? raw_bytes
+    let instances_end: u32 = plasma.rhi.drawlist.INSTANCE_OFFSET_BYTES + count * plasma.rhi.drawlist.INSTANCE_2D_BYTES
+    list.sections.clear()
+
+    let upload_len: u64 = list.texture_uploads.len()
+    if upload_len == 0u64 {
+        list.header.pad0 = 0u32
+        list.header.pad1 = 0u32
+        list.header.total_bytes = plasma.rhi.align_up_u32(instances_end, plasma.rhi.WEBGPU_ROW_ALIGN) ?? instances_end
+    } else {
+        let upload_count: u32 = upload_len.to_u32()
+        let section_table_offset: u32 = plasma.rhi.align_up_u32(instances_end, plasma.rhi.WEBGPU_ROW_ALIGN) ?? instances_end
+        let after_section_table: u32 = section_table_offset + plasma.rhi.drawlist.DRAW_LIST_SECTION_BYTES
+        let desc_offset: u32 = plasma.rhi.align_up_u32(after_section_table, plasma.rhi.WEBGPU_ROW_ALIGN) ?? after_section_table
+        let cursor: u32 = desc_offset + upload_count * plasma.rhi.drawlist.TEXTURE_UPLOAD_DESC_BYTES
+
+        for i in 0..upload_len {
+            let desc: plasma.rhi.drawlist.TextureUploadDesc = list.texture_uploads[i]
+            if desc.data_bytes > 0u32 {
+                list.texture_uploads[i].data_offset_bytes = cursor
+                cursor += desc.data_bytes
+            } else {
+                list.texture_uploads[i].data_offset_bytes = 0u32
+            }
+        }
+
+        let section_bytes: u32 = cursor - desc_offset
+        list.sections.push(plasma.rhi.drawlist.DrawListSection {
+            kind: plasma.rhi.drawlist.DRAW_LIST_SECTION_TEXTURE_UPLOADS,
+            offset_bytes: desc_offset,
+            byte_length: section_bytes,
+            count: upload_count,
+        })
+        list.header.pad0 = section_table_offset
+        list.header.pad1 = 1u32
+        list.header.total_bytes = plasma.rhi.align_up_u32(cursor, plasma.rhi.WEBGPU_ROW_ALIGN) ?? cursor
+    }
 
     list.header.magic = plasma.rhi.drawlist.DRAW_LIST_MAGIC
     list.header.version = plasma.rhi.drawlist.DRAW_LIST_VERSION
@@ -393,7 +554,6 @@ pub fn DrawList2D.finish_frame(mut list: DrawList2D) needs {} {
     list.header.instance_count = count
     list.header.instance_stride_bytes = plasma.rhi.drawlist.INSTANCE_2D_BYTES
     list.header.culled_count = list.culled_count
-    list.header.total_bytes = aligned_bytes
 
     list.uniforms.instance_count = count
     list.uniforms.revision = list.header.revision
@@ -412,6 +572,30 @@ pub fn DrawList2D.uniforms(list: DrawList2D) -> plasma.rhi.drawlist.SceneUniform
 /// Borrows the sorted contiguous `Instance2D` slice for the finalized frame.
 pub fn DrawList2D.instances_view(list: DrawList2D) -> [plasma.rhi.drawlist.Instance2D] needs {} {
     list.instances.view_of()
+}
+
+/// Borrows the finalized optional `DrawListSection` descriptors for the frame.
+pub fn DrawList2D.sections_view(list: DrawList2D) -> [plasma.rhi.drawlist.DrawListSection] needs {} {
+    list.sections.view_of()
+}
+
+/// Borrows the finalized `TextureUploadDesc` slice for the frame.
+pub fn DrawList2D.texture_uploads_view(list: DrawList2D) -> [plasma.rhi.drawlist.TextureUploadDesc] needs {} {
+    list.texture_uploads.view_of()
+}
+
+/// Borrows the concatenated RGBA8 `Texel` payload for all staged texture uploads.
+pub fn DrawList2D.texture_pixels_view(list: DrawList2D) -> [plasma.rhi.texture.Texel] needs {} {
+    list.texture_pixels.view_of()
+}
+
+/// Returns the starting index into `texture_pixels_view()` for `upload_index`.
+pub fn DrawList2D.texture_upload_pixel_start(list: DrawList2D, upload_index: u64) -> u64 needs {} {
+    if upload_index < list.texture_pixel_starts.len() {
+        list.texture_pixel_starts[upload_index]
+    } else {
+        list.texture_pixels.len()
+    }
 }
 
 /// Returns the total aligned byte size of the serialized draw-list buffer.
@@ -499,7 +683,7 @@ pub fn sys_collect_sprites(
                         uv_h: s.uv_h,
                         rgba: s.tint_rgba,
                         kind: plasma.rhi.drawlist.INSTANCE_KIND_SPRITE,
-                        atlas_id: s.atlas_id,
+                        atlas_id: s.texture.to_atlas_id(),
                         flags: 0u32,
                     },
                 )
@@ -520,5 +704,22 @@ pub fn sys_build_draw_list(
     list.begin_frame(camera, time_sec)
     sys_collect_quads(transforms, quads, camera, mut list)
     sys_collect_sprites(transforms, sprites, camera, mut list)
+    list.finish_frame()
+}
+
+/// Pure ECS system (`needs {}`): builds a z-sorted, frustum-culled `DrawList2D` with pending texture uploads staged.
+pub fn sys_build_draw_list_with_textures(
+    transforms: plasma.storage.SparseSet<plasma.math.Transform2D>,
+    quads: plasma.storage.SparseSet<Quad>,
+    sprites: plasma.storage.SparseSet<Sprite>,
+    camera: Camera2D,
+    time_sec: f32,
+    textures: plasma.rhi.texture.TextureRegistry,
+    mut list: DrawList2D,
+) needs {} {
+    list.begin_frame(camera, time_sec)
+    sys_collect_quads(transforms, quads, camera, mut list)
+    sys_collect_sprites(transforms, sprites, camera, mut list)
+    list.stage_texture_uploads(textures)
     list.finish_frame()
 }

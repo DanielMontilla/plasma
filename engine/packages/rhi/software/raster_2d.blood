@@ -306,10 +306,29 @@ priv fn world_to_screen_2d(frame: Frame2DInput, wx: f32, wy: f32) -> (f32, f32) 
     (sx, sy)
 }
 
+priv fn sample_sprite_texel(
+    atlas_id: u32,
+    u: f32,
+    v: f32,
+    textures: Option<view plasma.rhi.texture.TextureRegistry>,
+    atlas: Option<SpriteAtlas>,
+    atlases: [AtlasBinding],
+) -> Rgba8 needs {} {
+    if atlas_id != plasma.rhi.drawlist.TEXTURE_ID_PROCEDURAL_ATLAS {
+        if textures is .Some(reg) {
+            if reg.sample_slot(atlas_id, u, v) is .Some(t) {
+                return Rgba8.new(t.r, t.g, t.b, t.a)
+            }
+        }
+    }
+    sample_bound_atlas(atlas, atlases, atlas_id, u, v)
+}
+
 priv fn rasterize_2d_instance(
     mut fb: Framebuffer,
     frame: Frame2DInput,
     inst: Instance2DInput,
+    textures: Option<view plasma.rhi.texture.TextureRegistry>,
     atlas: Option<SpriteAtlas>,
     atlases: [AtlasBinding],
     scale_x: f32,
@@ -451,7 +470,7 @@ priv fn rasterize_2d_instance(
                     let local_v: f32 = ly * inv_h2 + 0.5f32
                     let u: f32 = inst.uv_x + local_u * inst.uv_w
                     let v: f32 = inst.uv_y + local_v * inst.uv_h
-                    let tex: Rgba8 = sample_bound_atlas(atlas, atlases, inst.atlas_id, u, v)
+                    let tex: Rgba8 = sample_sprite_texel(inst.atlas_id, u, v, textures, atlas, atlases)
                     let tr: u8 = ((base_col.r.to_u64() * tex.r.to_u64() + 127u64) / 255u64).to_u8()
                     let tg: u8 = ((base_col.g.to_u64() * tex.g.to_u64() + 127u64) / 255u64).to_u8()
                     let tb: u8 = ((base_col.b.to_u64() * tex.b.to_u64() + 127u64) / 255u64).to_u8()
@@ -467,22 +486,11 @@ priv fn rasterize_2d_instance(
     }
 }
 
-/// Internal 2D frame rasterizer operating on ABI-isolated `Frame2DInput` and `Instance2DInput`.
-pub fn rasterize_2d_frame(
+priv fn rasterize_2d_frame_inner(
     mut fb: Framebuffer,
     frame: Frame2DInput,
     instances: [Instance2DInput],
-    atlas: Option<SpriteAtlas>,
-) needs {} {
-    let empty: Vec<AtlasBinding> = []
-    rasterize_2d_frame_with_atlases(mut fb, frame, instances, atlas, empty.view_of())
-}
-
-/// Internal 2D frame rasterizer resolving per-instance `atlas_id` against `atlases` (falling back to `atlas`).
-pub fn rasterize_2d_frame_with_atlases(
-    mut fb: Framebuffer,
-    frame: Frame2DInput,
-    instances: [Instance2DInput],
+    textures: Option<view plasma.rhi.texture.TextureRegistry>,
     atlas: Option<SpriteAtlas>,
     atlases: [AtlasBinding],
 ) needs {} {
@@ -496,6 +504,41 @@ pub fn rasterize_2d_frame_with_atlases(
     let scale_y: f32 = fb.height.to_f32() / vh
 
     for i in 0..instances.len() {
-        rasterize_2d_instance(mut fb, frame, instances[i], atlas, atlases, scale_x, scale_y)
+        rasterize_2d_instance(mut fb, frame, instances[i], textures, atlas, atlases, scale_x, scale_y)
     }
+}
+
+/// Internal 2D frame rasterizer resolving per-instance `atlas_id` against `atlases` (falling back to `atlas`).
+pub fn rasterize_2d_frame_with_atlases(
+    mut fb: Framebuffer,
+    frame: Frame2DInput,
+    instances: [Instance2DInput],
+    atlas: Option<SpriteAtlas>,
+    atlases: [AtlasBinding],
+) needs {} {
+    rasterize_2d_frame_inner(mut fb, frame, instances, .None, atlas, atlases)
+}
+
+/// Internal 2D frame rasterizer operating on ABI-isolated `Frame2DInput` and `Instance2DInput`.
+pub fn rasterize_2d_frame(
+    mut fb: Framebuffer,
+    frame: Frame2DInput,
+    instances: [Instance2DInput],
+    atlas: Option<SpriteAtlas>,
+) needs {} {
+    let empty: Vec<AtlasBinding> = []
+    rasterize_2d_frame_inner(mut fb, frame, instances, .None, atlas, empty.view_of())
+}
+
+/// Internal 2D frame rasterizer sampling registered textures by `atlas_id` with an optional
+/// procedural fallback atlas for `atlas_id == 0`.
+pub fn rasterize_2d_frame_with_textures(
+    mut fb: Framebuffer,
+    frame: Frame2DInput,
+    instances: [Instance2DInput],
+    textures: plasma.rhi.texture.TextureRegistry,
+    fallback_atlas: Option<SpriteAtlas>,
+) needs {} {
+    let empty: Vec<AtlasBinding> = []
+    rasterize_2d_frame_inner(mut fb, frame, instances, .Some(textures), fallback_atlas, empty.view_of())
 }

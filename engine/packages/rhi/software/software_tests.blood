@@ -752,3 +752,339 @@ test "golden frame: custom GLB model renders deterministically with 4x MSAA and 
         assert png.len() > 100u64 && png[0] == 0x89u8 && png[1] == 0x50u8
     }
 }
+
+// --- TextureRegistry Image-Backed Sprite Rasterization Tests ---
+
+priv fn make_test_2d_frame(
+    width: u32,
+    height: u32,
+    clear_rgba: u32,
+    instance_count: u32,
+) -> (plasma.rhi.drawlist.DrawListHeader, plasma.rhi.drawlist.SceneUniforms) needs {} {
+    let (cr, cg, cb, ca): (f32, f32, f32, f32) = plasma.rhi.unpack_rgba_f32(clear_rgba)
+    let header: plasma.rhi.drawlist.DrawListHeader = plasma.rhi.drawlist.DrawListHeader {
+        magic: plasma.rhi.drawlist.DRAW_LIST_MAGIC,
+        version: plasma.rhi.drawlist.DRAW_LIST_VERSION,
+        revision: 1u32,
+        flags: 0u32,
+        viewport_width: width,
+        viewport_height: height,
+        clear_rgba,
+        uniform_offset_bytes: plasma.rhi.drawlist.UNIFORM_OFFSET_BYTES,
+        uniform_bytes: plasma.rhi.drawlist.SCENE_UNIFORMS_BYTES,
+        instance_offset_bytes: plasma.rhi.drawlist.INSTANCE_OFFSET_BYTES,
+        instance_count,
+        instance_stride_bytes: plasma.rhi.drawlist.INSTANCE_2D_BYTES,
+        culled_count: 0u32,
+        total_bytes: plasma.rhi.drawlist.INSTANCE_OFFSET_BYTES + instance_count * plasma.rhi.drawlist.INSTANCE_2D_BYTES,
+        pad0: 0u32,
+        pad1: 0u32,
+    }
+    let uniforms: plasma.rhi.drawlist.SceneUniforms = plasma.rhi.drawlist.SceneUniforms {
+        viewport_w: width.to_f32(),
+        viewport_h: height.to_f32(),
+        cam_x: 0.0f32,
+        cam_y: 0.0f32,
+        cam_zoom: 1.0f32,
+        cam_cos: 1.0f32,
+        cam_sin: 0.0f32,
+        time_sec: 0.0f32,
+        clear_r: cr,
+        clear_g: cg,
+        clear_b: cb,
+        clear_a: ca,
+        instance_count,
+        revision: 1u32,
+        pad0: 0u32,
+        pad1: 0u32,
+    }
+    (header, uniforms)
+}
+
+priv fn make_test_sprite_instance(
+    pos_x: f32,
+    pos_y: f32,
+    w: f32,
+    h: f32,
+    uv_x: f32,
+    uv_y: f32,
+    uv_w: f32,
+    uv_h: f32,
+    rgba: u32,
+    atlas_id: u32,
+) -> plasma.rhi.drawlist.Instance2D needs {} {
+    plasma.rhi.drawlist.Instance2D {
+        pos_x,
+        pos_y,
+        half_w: w * 0.5f32,
+        half_h: h * 0.5f32,
+        cos_rot: 1.0f32,
+        sin_rot: 0.0f32,
+        corner_radius: 0.0f32,
+        stroke_width: 0.0f32,
+        uv_x,
+        uv_y,
+        uv_w,
+        uv_h,
+        rgba,
+        kind: INSTANCE_KIND_SPRITE,
+        atlas_id,
+        flags: 0u32,
+    }
+}
+
+test "rasterize_2d_with_textures decodes real PNG bytes and produces deterministic golden output" {
+    let raw: Vec<u8> = [
+        255u8, 0u8, 0u8, 255u8,
+        0u8, 255u8, 0u8, 255u8,
+        0u8, 0u8, 255u8, 255u8,
+        255u8, 255u8, 0u8, 255u8,
+    ]
+    let src_img: image.Image = image.Image { w: 2u32, h: 2u32, pixels: move raw }
+    let png_opt: Option<Vec<u8>> = (try image.png_encode(src_img)).ok()
+    assert png_opt.is_some()
+    let .Some(png_bytes) = png_opt else { return }
+
+    let reg: plasma.rhi.texture.TextureRegistry = plasma.rhi.texture.TextureRegistry.new()
+    let id_opt: Option<plasma.rhi.texture.TextureId> = (try reg.decode_bytes(
+        png_bytes.view_of(),
+        .Srgb,
+        plasma.rhi.texture.TextureSampler.nearest_clamp(),
+    )).ok()
+    assert id_opt.is_some()
+    let .Some(tex_id) = id_opt else { return }
+
+    let bg_packed: u32 = plasma.rhi.pack_rgba(12u8, 16u8, 24u8, 255u8)
+    let bg: Rgba8 = Rgba8.from_packed(bg_packed)
+    let white: u32 = plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8)
+    let (header, uniforms) = make_test_2d_frame(32u32, 32u32, bg_packed, 1u32)
+    let instances: Vec<plasma.rhi.drawlist.Instance2D> = [
+        make_test_sprite_instance(
+            0.0f32,
+            0.0f32,
+            16.0f32,
+            16.0f32,
+            0.0f32,
+            0.0f32,
+            1.0f32,
+            1.0f32,
+            white,
+            tex_id.to_atlas_id(),
+        ),
+    ]
+
+    let fb1: Framebuffer = Framebuffer.new(32u32, 32u32)
+    rasterize_2d_with_textures(mut fb1, header, uniforms, instances.view_of(), reg, .None)
+
+    // Verify exact quadrant colors inside the 16x16 sprite [8..24, 8..24] and background outside.
+    assert fb1.get_pixel(0u32, 0u32) == bg
+    assert fb1.get_pixel(10u32, 10u32) == Rgba8.new(255u8, 0u8, 0u8, 255u8)
+    assert fb1.get_pixel(21u32, 10u32) == Rgba8.new(0u8, 255u8, 0u8, 255u8)
+    assert fb1.get_pixel(10u32, 21u32) == Rgba8.new(0u8, 0u8, 255u8, 255u8)
+    assert fb1.get_pixel(21u32, 21u32) == Rgba8.new(255u8, 255u8, 0u8, 255u8)
+
+    // Verify determinism via `verify_golden` and valid PNG via `encode_golden_png`.
+    let fb2: Framebuffer = Framebuffer.new(32u32, 32u32)
+    rasterize_2d_with_textures(mut fb2, header, uniforms, instances.view_of(), reg, .None)
+    let expected: GoldenExpectation = GoldenExpectation {
+        width: 32u32,
+        height: 32u32,
+        checksum: fb1.checksum(),
+    }
+    let report: GoldenResult = verify_golden(fb2, expected)
+    assert report.matched
+    assert report.non_bg_pixels == 256u64
+
+    let out_png_opt: Option<Vec<u8>> = (try encode_golden_png(fb1)).ok()
+    assert out_png_opt.is_some()
+    if out_png_opt is .Some(out_png) {
+        assert out_png.len() > 8u64
+        assert out_png[0] == 0x89u8 && out_png[1] == 0x50u8 && out_png[2] == 0x4Eu8 && out_png[3] == 0x47u8
+    }
+}
+
+test "rasterize_2d_with_textures distinguishes Nearest vs Linear filtering" {
+    let reg: plasma.rhi.texture.TextureRegistry = plasma.rhi.texture.TextureRegistry.new()
+    let texels_nearest: Vec<plasma.rhi.texture.Texel> = [
+        plasma.rhi.texture.Texel.new(0u8, 0u8, 0u8, 255u8),
+        plasma.rhi.texture.Texel.new(255u8, 255u8, 255u8, 255u8),
+    ]
+    let texels_linear: Vec<plasma.rhi.texture.Texel> = [
+        plasma.rhi.texture.Texel.new(0u8, 0u8, 0u8, 255u8),
+        plasma.rhi.texture.Texel.new(255u8, 255u8, 255u8, 255u8),
+    ]
+    let nearest_opt: Option<plasma.rhi.texture.TextureId> = (try reg.create_rgba(
+        2u32,
+        1u32,
+        move texels_nearest,
+        .Linear,
+        plasma.rhi.texture.TextureSampler.nearest_clamp(),
+    )).ok()
+    let linear_opt: Option<plasma.rhi.texture.TextureId> = (try reg.create_rgba(
+        2u32,
+        1u32,
+        move texels_linear,
+        .Linear,
+        plasma.rhi.texture.TextureSampler.linear_clamp(),
+    )).ok()
+    let .Some(id_nearest) = nearest_opt else { assert false; return }
+    let .Some(id_linear) = linear_opt else { assert false; return }
+
+    let bg: u32 = plasma.rhi.pack_rgba(0u8, 0u8, 0u8, 255u8)
+    let white: u32 = plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8)
+    let (header, uniforms) = make_test_2d_frame(16u32, 4u32, bg, 1u32)
+
+    let inst_nearest: Vec<plasma.rhi.drawlist.Instance2D> = [
+        make_test_sprite_instance(0.0f32, 0.0f32, 16.0f32, 4.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, white, id_nearest.to_atlas_id()),
+    ]
+    let inst_linear: Vec<plasma.rhi.drawlist.Instance2D> = [
+        make_test_sprite_instance(0.0f32, 0.0f32, 16.0f32, 4.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, white, id_linear.to_atlas_id()),
+    ]
+
+    let fb_nearest: Framebuffer = Framebuffer.new(16u32, 4u32)
+    let fb_linear: Framebuffer = Framebuffer.new(16u32, 4u32)
+    rasterize_2d_with_textures(mut fb_nearest, header, uniforms, inst_nearest.view_of(), reg, .None)
+    rasterize_2d_with_textures(mut fb_linear, header, uniforms, inst_linear.view_of(), reg, .None)
+
+    // Nearest produces a hard step (pure black on left half, pure white on right half).
+    assert fb_nearest.get_pixel(7u32, 2u32) == Rgba8.new(0u8, 0u8, 0u8, 255u8)
+    assert fb_nearest.get_pixel(8u32, 2u32) == Rgba8.new(255u8, 255u8, 255u8, 255u8)
+
+    // Linear smoothly interpolates intermediate gray values across the center boundary.
+    let mid_left: Rgba8 = fb_linear.get_pixel(7u32, 2u32)
+    let mid_right: Rgba8 = fb_linear.get_pixel(8u32, 2u32)
+    assert mid_left.r > 40u8 && mid_left.r < 215u8
+    assert mid_right.r > 40u8 && mid_right.r < 215u8
+    assert mid_left.r < mid_right.r
+    assert fb_nearest.checksum() != fb_linear.checksum()
+}
+
+test "rasterize_2d_with_textures distinguishes Repeat vs ClampToEdge wrapping beyond [0, 1]" {
+    let reg: plasma.rhi.texture.TextureRegistry = plasma.rhi.texture.TextureRegistry.new()
+    let texels_clamp: Vec<plasma.rhi.texture.Texel> = [
+        plasma.rhi.texture.Texel.new(255u8, 0u8, 0u8, 255u8),
+        plasma.rhi.texture.Texel.new(0u8, 0u8, 255u8, 255u8),
+    ]
+    let texels_repeat: Vec<plasma.rhi.texture.Texel> = [
+        plasma.rhi.texture.Texel.new(255u8, 0u8, 0u8, 255u8),
+        plasma.rhi.texture.Texel.new(0u8, 0u8, 255u8, 255u8),
+    ]
+    let clamp_opt: Option<plasma.rhi.texture.TextureId> = (try reg.create_rgba(
+        2u32,
+        1u32,
+        move texels_clamp,
+        .Linear,
+        plasma.rhi.texture.TextureSampler.nearest_clamp(),
+    )).ok()
+    let repeat_opt: Option<plasma.rhi.texture.TextureId> = (try reg.create_rgba(
+        2u32,
+        1u32,
+        move texels_repeat,
+        .Linear,
+        plasma.rhi.texture.TextureSampler.nearest_repeat(),
+    )).ok()
+    let .Some(id_clamp) = clamp_opt else { assert false; return }
+    let .Some(id_repeat) = repeat_opt else { assert false; return }
+
+    let bg: u32 = plasma.rhi.pack_rgba(0u8, 0u8, 0u8, 255u8)
+    let white: u32 = plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8)
+    let (header, uniforms) = make_test_2d_frame(16u32, 4u32, bg, 1u32)
+
+    // U spans [0.0, 2.0] across 16 pixels.
+    let inst_clamp: Vec<plasma.rhi.drawlist.Instance2D> = [
+        make_test_sprite_instance(0.0f32, 0.0f32, 16.0f32, 4.0f32, 0.0f32, 0.0f32, 2.0f32, 1.0f32, white, id_clamp.to_atlas_id()),
+    ]
+    let inst_repeat: Vec<plasma.rhi.drawlist.Instance2D> = [
+        make_test_sprite_instance(0.0f32, 0.0f32, 16.0f32, 4.0f32, 0.0f32, 0.0f32, 2.0f32, 1.0f32, white, id_repeat.to_atlas_id()),
+    ]
+
+    let fb_clamp: Framebuffer = Framebuffer.new(16u32, 4u32)
+    let fb_repeat: Framebuffer = Framebuffer.new(16u32, 4u32)
+    rasterize_2d_with_textures(mut fb_clamp, header, uniforms, inst_clamp.view_of(), reg, .None)
+    rasterize_2d_with_textures(mut fb_repeat, header, uniforms, inst_repeat.view_of(), reg, .None)
+
+    let red: Rgba8 = Rgba8.new(255u8, 0u8, 0u8, 255u8)
+    let blue: Rgba8 = Rgba8.new(0u8, 0u8, 255u8, 255u8)
+
+    // First tile [0..8): both modes produce red then blue.
+    assert fb_clamp.get_pixel(2u32, 2u32) == red
+    assert fb_clamp.get_pixel(6u32, 2u32) == blue
+    assert fb_repeat.get_pixel(2u32, 2u32) == red
+    assert fb_repeat.get_pixel(6u32, 2u32) == blue
+
+    // Second tile [8..16) where u in [1.0, 2.0]: ClampToEdge stays blue, Repeat wraps back to red then blue.
+    assert fb_clamp.get_pixel(10u32, 2u32) == blue
+    assert fb_clamp.get_pixel(14u32, 2u32) == blue
+    assert fb_repeat.get_pixel(10u32, 2u32) == red
+    assert fb_repeat.get_pixel(14u32, 2u32) == blue
+    assert fb_clamp.checksum() != fb_repeat.checksum()
+}
+
+test "rasterize_2d_with_textures renders procedural fallback atlas alongside PNG-backed sprite" {
+    let raw: Vec<u8> = [
+        0u8, 220u8, 60u8, 255u8,
+        0u8, 220u8, 60u8, 255u8,
+        0u8, 220u8, 60u8, 255u8,
+        0u8, 220u8, 60u8, 255u8,
+    ]
+    let src_img: image.Image = image.Image { w: 2u32, h: 2u32, pixels: move raw }
+    let png_opt: Option<Vec<u8>> = (try image.png_encode(src_img)).ok()
+    let .Some(png_bytes) = png_opt else { assert false; return }
+
+    let reg: plasma.rhi.texture.TextureRegistry = plasma.rhi.texture.TextureRegistry.new()
+    let id_opt: Option<plasma.rhi.texture.TextureId> = (try reg.decode_bytes(
+        png_bytes.view_of(),
+        .Srgb,
+        plasma.rhi.texture.TextureSampler.nearest_clamp(),
+    )).ok()
+    let .Some(tex_id) = id_opt else { assert false; return }
+
+    let bg_packed: u32 = plasma.rhi.pack_rgba(10u8, 12u8, 18u8, 255u8)
+    let bg: Rgba8 = Rgba8.from_packed(bg_packed)
+    let magenta: u32 = plasma.rhi.pack_rgba(240u8, 90u8, 220u8, 255u8)
+    let white: u32 = plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8)
+    let (header, uniforms) = make_test_2d_frame(64u32, 32u32, bg_packed, 2u32)
+
+    let instances: Vec<plasma.rhi.drawlist.Instance2D> = [
+        // Left sprite: procedural 4x4 atlas tile (0, 0) = 5-point star (`atlas_id == 0`).
+        make_test_sprite_instance(
+            -16.0f32,
+            0.0f32,
+            24.0f32,
+            24.0f32,
+            0.0f32,
+            0.0f32,
+            0.25f32,
+            0.25f32,
+            magenta,
+            plasma.rhi.drawlist.TEXTURE_ID_PROCEDURAL_ATLAS,
+        ),
+        // Right sprite: real PNG-backed green texture (`atlas_id == tex_id.to_atlas_id()`).
+        make_test_sprite_instance(
+            16.0f32,
+            0.0f32,
+            24.0f32,
+            24.0f32,
+            0.0f32,
+            0.0f32,
+            1.0f32,
+            1.0f32,
+            white,
+            tex_id.to_atlas_id(),
+        ),
+    ]
+
+    let atlas: SpriteAtlas = SpriteAtlas.procedural_4x4(64u32)
+    let fb: Framebuffer = Framebuffer.new(64u32, 32u32)
+    rasterize_2d_with_textures(mut fb, header, uniforms, instances.view_of(), reg, .Some(atlas))
+
+    // Left sprite center (16, 16) is magenta-tinted procedural star; its corner (5, 5) is transparent (bg).
+    let star_center: Rgba8 = fb.get_pixel(16u32, 16u32)
+    assert star_center.r > 200u8 && star_center.b > 180u8
+    assert fb.get_pixel(5u32, 5u32) == bg
+
+    // Right sprite center (48, 16) and corner (37, 5) are exact PNG green.
+    let green: Rgba8 = Rgba8.new(0u8, 220u8, 60u8, 255u8)
+    assert fb.get_pixel(48u32, 16u32) == green
+    assert fb.get_pixel(37u32, 5u32) == green
+}
