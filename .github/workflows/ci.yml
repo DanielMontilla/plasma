@@ -31,7 +31,7 @@ jobs:
           curl -fsSL "$base/$archive" -o "/tmp/$archive"
           curl -fsSL "$base/SHA256SUMS.txt" -o /tmp/SHA256SUMS.txt
           grep "  $archive\$" /tmp/SHA256SUMS.txt > /tmp/archive.sha256
-          sha256sum -c /tmp/archive.sha256
+          (cd /tmp && sha256sum -c archive.sha256)
           mkdir -p "$HOME/.blood/toolchains/v${version}" "$HOME/.blood/bin" /tmp/blood-extract
           tar -xzf "/tmp/$archive" -C /tmp/blood-extract
           if [ -f /tmp/blood-extract/blood ]; then
@@ -85,7 +85,7 @@ jobs:
           curl -fsSL "$base/$archive" -o "/tmp/$archive"
           curl -fsSL "$base/SHA256SUMS.txt" -o /tmp/SHA256SUMS.txt
           grep "  $archive\$" /tmp/SHA256SUMS.txt > /tmp/archive.sha256
-          shasum -a 256 -c /tmp/archive.sha256
+          (cd /tmp && shasum -a 256 -c archive.sha256)
           mkdir -p "$HOME/.blood/toolchains/v${version}" "$HOME/.blood/bin" /tmp/blood-extract
           tar -xzf "/tmp/$archive" -C /tmp/blood-extract
           if [ -f /tmp/blood-extract/blood ]; then
