@@ -71,6 +71,7 @@ typedef int32_t VkResult;
 #define VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO 22u
 #define VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO 23u
 #define VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO 24u
+#define VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO 25u
 #define VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO 26u
 #define VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO 27u
 #define VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO 28u
@@ -91,6 +92,7 @@ typedef int32_t VkResult;
 /* VkImageLayout */
 #define VK_IMAGE_LAYOUT_UNDEFINED 0u
 #define VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL 2u
+#define VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL 3u
 #define VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL 5u
 #define VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL 6u
 #define VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL 7u
@@ -98,6 +100,8 @@ typedef int32_t VkResult;
 /* VkFormat */
 #define VK_FORMAT_R8G8B8A8_UNORM 37u
 #define VK_FORMAT_R8G8B8A8_SRGB 43u
+#define VK_FORMAT_R32G32B32_SFLOAT 106u
+#define VK_FORMAT_D32_SFLOAT 126u
 
 /* VkImageType / tiling / view type / samples */
 #define VK_IMAGE_TYPE_2D 1u
@@ -110,9 +114,11 @@ typedef int32_t VkResult;
 #define VK_IMAGE_USAGE_TRANSFER_DST_BIT 0x00000002u
 #define VK_IMAGE_USAGE_SAMPLED_BIT 0x00000004u
 #define VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT 0x00000010u
+#define VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT 0x00000020u
 
 /* VkImageAspectFlagBits */
 #define VK_IMAGE_ASPECT_COLOR_BIT 0x00000001u
+#define VK_IMAGE_ASPECT_DEPTH_BIT 0x00000002u
 
 /* VkSharingMode */
 #define VK_SHARING_MODE_EXCLUSIVE 0u
@@ -129,12 +135,16 @@ typedef int32_t VkResult;
 /* VkPipelineStageFlagBits */
 #define VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT 0x00000001u
 #define VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT 0x00000080u
+#define VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT 0x00000100u
+#define VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT 0x00000200u
 #define VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT 0x00000400u
 #define VK_PIPELINE_STAGE_TRANSFER_BIT 0x00001000u
 
 /* VkAccessFlagBits */
 #define VK_ACCESS_SHADER_READ_BIT 0x00000020u
 #define VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT 0x00000100u
+#define VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT 0x00000200u
+#define VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT 0x00000400u
 #define VK_ACCESS_TRANSFER_READ_BIT 0x00000800u
 #define VK_ACCESS_TRANSFER_WRITE_BIT 0x00001000u
 
@@ -142,6 +152,7 @@ typedef int32_t VkResult;
 #define VK_BUFFER_USAGE_TRANSFER_SRC_BIT 0x00000001u
 #define VK_BUFFER_USAGE_TRANSFER_DST_BIT 0x00000002u
 #define VK_BUFFER_USAGE_STORAGE_BUFFER_BIT 0x00000020u
+#define VK_BUFFER_USAGE_VERTEX_BUFFER_BIT 0x00000080u
 
 /* VkMemoryPropertyFlagBits */
 #define VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT 0x00000001u
@@ -151,7 +162,22 @@ typedef int32_t VkResult;
 /* Rasterization */
 #define VK_POLYGON_MODE_FILL 0u
 #define VK_CULL_MODE_NONE 0u
+#define VK_CULL_MODE_BACK_BIT 0x00000002u
 #define VK_FRONT_FACE_COUNTER_CLOCKWISE 0u
+#define VK_FRONT_FACE_CLOCKWISE 1u
+
+/* Depth/stencil */
+#define VK_COMPARE_OP_NEVER 0u
+#define VK_COMPARE_OP_LESS 1u
+#define VK_COMPARE_OP_EQUAL 2u
+#define VK_COMPARE_OP_LESS_OR_EQUAL 3u
+#define VK_COMPARE_OP_GREATER 4u
+#define VK_COMPARE_OP_NOT_EQUAL 5u
+#define VK_COMPARE_OP_GREATER_OR_EQUAL 6u
+#define VK_COMPARE_OP_ALWAYS 7u
+
+/* Vertex input */
+#define VK_VERTEX_INPUT_RATE_VERTEX 0u
 
 /* Blending */
 #define VK_BLEND_FACTOR_ZERO 0u
@@ -173,7 +199,9 @@ typedef int32_t VkResult;
 
 /* Load/store ops */
 #define VK_ATTACHMENT_LOAD_OP_CLEAR 1u
+#define VK_ATTACHMENT_LOAD_OP_DONT_CARE 2u
 #define VK_ATTACHMENT_STORE_OP_STORE 0u
+#define VK_ATTACHMENT_STORE_OP_DONT_CARE 1u
 
 /* Descriptor types */
 #define VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER 1u
@@ -426,6 +454,10 @@ typedef struct VkCommandBufferBeginInfo {
 
 typedef union VkClearValue {
     float color[4];
+    struct {
+        float depth;
+        uint32_t stencil;
+    } depthStencil;
     uint32_t raw[4];
 } VkClearValue;
 
@@ -456,6 +488,19 @@ typedef struct VkPipelineShaderStageCreateInfo {
     const char *pName;
     const void *pSpecializationInfo;
 } VkPipelineShaderStageCreateInfo;
+
+typedef struct VkVertexInputBindingDescription {
+    uint32_t binding;
+    uint32_t stride;
+    uint32_t inputRate;
+} VkVertexInputBindingDescription;
+
+typedef struct VkVertexInputAttributeDescription {
+    uint32_t location;
+    uint32_t binding;
+    uint32_t format;
+    uint32_t offset;
+} VkVertexInputAttributeDescription;
 
 typedef struct VkPipelineVertexInputStateCreateInfo {
     uint32_t sType;
@@ -542,6 +587,31 @@ typedef struct VkPipelineDynamicStateCreateInfo {
     uint32_t dynamicStateCount;
     const uint32_t *pDynamicStates;
 } VkPipelineDynamicStateCreateInfo;
+
+typedef struct VkStencilOpState {
+    uint32_t failOp;
+    uint32_t passOp;
+    uint32_t depthFailOp;
+    uint32_t compareOp;
+    uint32_t compareMask;
+    uint32_t writeMask;
+    uint32_t reference;
+} VkStencilOpState;
+
+typedef struct VkPipelineDepthStencilStateCreateInfo {
+    uint32_t sType;
+    const void *pNext;
+    uint32_t flags;
+    uint32_t depthTestEnable;
+    uint32_t depthWriteEnable;
+    uint32_t depthCompareOp;
+    uint32_t depthBoundsTestEnable;
+    uint32_t stencilTestEnable;
+    VkStencilOpState front;
+    VkStencilOpState back;
+    float minDepthBounds;
+    float maxDepthBounds;
+} VkPipelineDepthStencilStateCreateInfo;
 
 typedef struct VkGraphicsPipelineCreateInfo {
     uint32_t sType;
@@ -784,6 +854,8 @@ static_assert(offsetof(VkRenderPassBeginInfo, pClearValues) == 56, "VkRenderPass
 static_assert(sizeof(VkShaderModuleCreateInfo) == 40, "VkShaderModuleCreateInfo");
 static_assert(offsetof(VkShaderModuleCreateInfo, pCode) == 32, "VkShaderModuleCreateInfo.pCode");
 static_assert(sizeof(VkPipelineShaderStageCreateInfo) == 48, "VkPipelineShaderStageCreateInfo");
+static_assert(sizeof(VkVertexInputBindingDescription) == 12, "VkVertexInputBindingDescription");
+static_assert(sizeof(VkVertexInputAttributeDescription) == 16, "VkVertexInputAttributeDescription");
 static_assert(sizeof(VkPipelineVertexInputStateCreateInfo) == 48, "VkPipelineVertexInputStateCreateInfo");
 static_assert(sizeof(VkPipelineInputAssemblyStateCreateInfo) == 32, "VkPipelineInputAssemblyStateCreateInfo");
 static_assert(sizeof(VkPipelineViewportStateCreateInfo) == 48, "VkPipelineViewportStateCreateInfo");
@@ -796,6 +868,10 @@ static_assert(sizeof(VkPipelineColorBlendStateCreateInfo) == 56, "VkPipelineColo
 static_assert(offsetof(VkPipelineColorBlendStateCreateInfo, pAttachments) == 32, "blend.pAttachments");
 static_assert(offsetof(VkPipelineColorBlendStateCreateInfo, blendConstants) == 40, "blend.blendConstants");
 static_assert(sizeof(VkPipelineDynamicStateCreateInfo) == 32, "VkPipelineDynamicStateCreateInfo");
+static_assert(sizeof(VkStencilOpState) == 28, "VkStencilOpState");
+static_assert(sizeof(VkPipelineDepthStencilStateCreateInfo) == 104, "VkPipelineDepthStencilStateCreateInfo");
+static_assert(offsetof(VkPipelineDepthStencilStateCreateInfo, front) == 40, "depthStencil.front");
+static_assert(offsetof(VkPipelineDepthStencilStateCreateInfo, minDepthBounds) == 96, "depthStencil.minDepthBounds");
 static_assert(sizeof(VkGraphicsPipelineCreateInfo) == 144, "VkGraphicsPipelineCreateInfo");
 static_assert(offsetof(VkGraphicsPipelineCreateInfo, pViewportState) == 56, "graphics.pViewportState");
 static_assert(offsetof(VkGraphicsPipelineCreateInfo, pColorBlendState) == 88, "graphics.pColorBlendState");

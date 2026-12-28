@@ -23,5 +23,6 @@ Package {
         Dep { name: "plasma.rhi" }
         Dep { name: "plasma.rhi.software" }
         Dep { name: "plasma.render_2d" }
+        Dep { name: "plasma.render_3d" }
     ]
 }
