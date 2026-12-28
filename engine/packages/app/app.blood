@@ -364,6 +364,11 @@ pub struct App {
     pub transforms_2d: plasma.storage.SparseSet<plasma.math.Transform2D>
     pub quads: plasma.storage.SparseSet<plasma.render_2d.Quad>
     pub sprites: plasma.storage.SparseSet<plasma.render_2d.Sprite>
+    pub lines_2d: plasma.storage.SparseSet<plasma.render_2d.Line2D>
+    pub polylines_2d: plasma.storage.SparseSet<plasma.render_2d.Polyline2D>
+    pub beziers_2d: plasma.storage.SparseSet<plasma.render_2d.Bezier2D>
+    pub splines_2d: plasma.storage.SparseSet<plasma.render_2d.Spline2D>
+    pub debug_draw: plasma.render_2d.DebugDraw2D
     pub transforms_3d: plasma.storage.SparseSet<plasma.math.Transform3D>
     pub meshes_3d: plasma.storage.SparseSet<plasma.render_3d.Mesh3D>
     pub mesh_registry: plasma.render_3d.MeshRegistry
@@ -397,6 +402,11 @@ pub fn App.new(move config: AppConfig) -> App needs {} {
         transforms_2d: plasma.storage.SparseSet.new(),
         quads: plasma.storage.SparseSet.new(),
         sprites: plasma.storage.SparseSet.new(),
+        lines_2d: plasma.storage.SparseSet.new(),
+        polylines_2d: plasma.storage.SparseSet.new(),
+        beziers_2d: plasma.storage.SparseSet.new(),
+        splines_2d: plasma.storage.SparseSet.new(),
+        debug_draw: plasma.render_2d.DebugDraw2D.new(),
         transforms_3d: plasma.storage.SparseSet.new(),
         meshes_3d: plasma.storage.SparseSet.new(),
         mesh_registry: plasma.render_3d.MeshRegistry.new(),
@@ -632,14 +642,15 @@ pub fn App.render_frame(
             let .Some(cam_2d) = cam.to_camera_2d(vw, vh) else {
                 fail .NoActiveCamera
             }
-            plasma.render_2d.sys_build_draw_list(
-                app.transforms_2d,
-                app.quads,
-                app.sprites,
-                cam_2d,
-                app.sim_time_sec,
-                mut app.draw_list_2d,
-            )
+            app.draw_list_2d.begin_frame(cam_2d, app.sim_time_sec)
+            plasma.render_2d.sys_collect_quads(app.transforms_2d, app.quads, cam_2d, mut app.draw_list_2d)
+            plasma.render_2d.sys_collect_sprites(app.transforms_2d, app.sprites, cam_2d, mut app.draw_list_2d)
+            plasma.render_2d.sys_collect_lines(app.transforms_2d, app.lines_2d, cam_2d, mut app.draw_list_2d)
+            plasma.render_2d.sys_collect_polylines(app.transforms_2d, app.polylines_2d, cam_2d, mut app.draw_list_2d)
+            plasma.render_2d.sys_collect_beziers(app.transforms_2d, app.beziers_2d, cam_2d, mut app.draw_list_2d)
+            plasma.render_2d.sys_collect_splines(app.transforms_2d, app.splines_2d, cam_2d, mut app.draw_list_2d)
+            plasma.render_2d.sys_collect_debug_draw(mut app.debug_draw, mut app.draw_list_2d)
+            app.draw_list_2d.finish_frame()
             app.active_draw_mode = .Mode2D
             app.dirty = false
             .Mode2D
@@ -671,6 +682,11 @@ pub fn App.reset_world(mut app: App) needs {} {
     app.transforms_2d.clear()
     app.quads.clear()
     app.sprites.clear()
+    app.lines_2d.clear()
+    app.polylines_2d.clear()
+    app.beziers_2d.clear()
+    app.splines_2d.clear()
+    app.debug_draw.clear()
     app.transforms_3d.clear()
     app.meshes_3d.clear()
     app.mesh_registry.clear()

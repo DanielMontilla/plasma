@@ -39,6 +39,11 @@ pub struct Render2DSession {
     pub transforms: plasma.storage.SparseSet<plasma.math.Transform2D>
     pub quads: plasma.storage.SparseSet<plasma.render_2d.Quad>
     pub sprites: plasma.storage.SparseSet<plasma.render_2d.Sprite>
+    pub lines: plasma.storage.SparseSet<plasma.render_2d.Line2D>
+    pub polylines: plasma.storage.SparseSet<plasma.render_2d.Polyline2D>
+    pub beziers: plasma.storage.SparseSet<plasma.render_2d.Bezier2D>
+    pub splines: plasma.storage.SparseSet<plasma.render_2d.Spline2D>
+    pub debug_draw: plasma.render_2d.DebugDraw2D
     pub orbiters: plasma.storage.SparseSet<Orbiter>
     pub camera: plasma.render_2d.Camera2D
     pub textures: plasma.rhi.texture.TextureRegistry
@@ -348,6 +353,10 @@ priv fn populate_initial_scene(mut s: Render2DSession) needs {} {
     s.transforms.clear()
     s.quads.clear()
     s.sprites.clear()
+    s.lines.clear()
+    s.polylines.clear()
+    s.beziers.clear()
+    s.splines.clear()
     s.orbiters.clear()
     s.paused = false
     s.sim_time_sec = 0.0f32
@@ -355,6 +364,76 @@ priv fn populate_initial_scene(mut s: Render2DSession) needs {} {
     s.rng_state = if s.seed == 0u64 { 0x51A5_2D00_CAFE_BABEu64 } else { s.seed }
 
     let white: u32 = plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8)
+
+    // --- Layer -5: Line, polyline, Bézier, and Catmull-Rom spline primitives ---
+    let curve_rgba: u32 = plasma.rhi.pack_rgba(252u8, 188u8, 64u8, 235u8)
+    let poly_rgba: u32 = plasma.rhi.pack_rgba(244u8, 92u8, 188u8, 210u8)
+    let spline_rgba: u32 = plasma.rhi.pack_rgba(62u8, 228u8, 154u8, 230u8)
+    let dash_rgba: u32 = plasma.rhi.pack_rgba(96u8, 148u8, 214u8, 170u8)
+
+    // Dashed diagonal Line2D across the arena.
+    if spawn_entity(mut s) is .Some(ent) {
+        s.transforms.insert(ent, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+        s.lines.insert(
+            ent,
+            plasma.render_2d.Line2D.new(-560.0f32, -340.0f32, 560.0f32, 340.0f32, 3.0f32, dash_rgba)
+                .with_dash(18.0f32, 14.0f32)
+                .with_layer(-5),
+        )
+    }
+
+    // Closed octagonal Polyline2D guide around the arena.
+    let octagon: Vec<plasma.math.Vec2> = Vec.with_capacity(8u64)
+    for oi in 0..8u64 {
+        let angle: f32 = (oi.to_f32() / 8.0f32) * TAU + (plasma.math.PI / 8.0f32)
+        let (sa, ca): (f32, f32) = std.f32.sin_cos(angle)
+        octagon.push(plasma.math.Vec2.new(ca * 430.0f32, sa * 310.0f32))
+    }
+    if spawn_entity(mut s) is .Some(ent) {
+        s.transforms.insert(ent, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+        s.polylines.insert(
+            ent,
+            plasma.render_2d.Polyline2D.closed_loop(octagon.view_of(), 4.0f32, poly_rgba).with_layer(-5),
+        )
+    }
+
+    // Cubic Bézier arc sweeping across the upper arena.
+    if spawn_entity(mut s) is .Some(ent) {
+        s.transforms.insert(ent, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+        s.beziers.insert(
+            ent,
+            plasma.render_2d.Bezier2D.from_xy(
+                -540.0f32,
+                120.0f32,
+                -260.0f32,
+                -360.0f32,
+                260.0f32,
+                360.0f32,
+                540.0f32,
+                -120.0f32,
+                6.0f32,
+                curve_rgba,
+            ).with_segments(24u32).with_layer(-5),
+        )
+    }
+
+    // Catmull-Rom Spline2D wave passing through control points.
+    let wave: Vec<plasma.math.Vec2> = [
+        plasma.math.Vec2.new(-560.0f32, 180.0f32),
+        plasma.math.Vec2.new(-280.0f32, 260.0f32),
+        plasma.math.Vec2.new(0.0f32, 160.0f32),
+        plasma.math.Vec2.new(280.0f32, 260.0f32),
+        plasma.math.Vec2.new(560.0f32, 180.0f32),
+    ]
+    if spawn_entity(mut s) is .Some(ent) {
+        s.transforms.insert(ent, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+        s.splines.insert(
+            ent,
+            plasma.render_2d.Spline2D.new(wave.view_of(), 5.0f32, spline_rgba)
+                .with_segments_per_span(12u32)
+                .with_layer(-5),
+        )
+    }
 
     // --- Layer -20: Arena background board & grid lines ---
     let board_rgba: u32 = plasma.rhi.pack_rgba(18u8, 24u8, 38u8, 255u8)
@@ -686,16 +765,27 @@ priv fn spawn_click_entity(mut s: Render2DSession, world_x: f32, world_y: f32) n
     }
 }
 
+priv fn populate_debug_draw(mut s: Render2DSession) needs {} {
+    s.debug_draw.clear()
+    let frame_rgba: u32 = plasma.rhi.pack_rgba(82u8, 228u8, 248u8, 110u8)
+    let cross_rgba: u32 = plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 170u8)
+    s.debug_draw.rect_outline(-620.0f32, -380.0f32, 1240.0f32, 760.0f32, 1.5f32, frame_rgba)
+    s.debug_draw.gizmo(-580.0f32, 320.0f32, 72.0f32)
+    s.debug_draw.cross(0.0f32, 0.0f32, 28.0f32, 2.0f32, cross_rgba)
+}
+
 priv fn rebuild_draw_list(mut s: Render2DSession) needs {} {
-    plasma.render_2d.sys_build_draw_list_with_textures(
-        s.transforms,
-        s.quads,
-        s.sprites,
-        s.camera,
-        s.sim_time_sec,
-        s.textures,
-        mut s.draw_list,
-    )
+    populate_debug_draw(mut s)
+    s.draw_list.begin_frame(s.camera, s.sim_time_sec)
+    plasma.render_2d.sys_collect_lines(s.transforms, s.lines, s.camera, mut s.draw_list)
+    plasma.render_2d.sys_collect_polylines(s.transforms, s.polylines, s.camera, mut s.draw_list)
+    plasma.render_2d.sys_collect_beziers(s.transforms, s.beziers, s.camera, mut s.draw_list)
+    plasma.render_2d.sys_collect_splines(s.transforms, s.splines, s.camera, mut s.draw_list)
+    plasma.render_2d.sys_collect_quads(s.transforms, s.quads, s.camera, mut s.draw_list)
+    plasma.render_2d.sys_collect_sprites(s.transforms, s.sprites, s.camera, mut s.draw_list)
+    plasma.render_2d.sys_collect_debug_draw(mut s.debug_draw, mut s.draw_list)
+    s.draw_list.stage_texture_uploads(s.textures)
+    s.draw_list.finish_frame()
 }
 
 // --- Pure ECS Session Lifecycle & Systems (`needs {}`) ---
@@ -726,6 +816,11 @@ pub fn Render2DSession.new(width_px: u32, height_px: u32, seed: u64) -> Render2D
         transforms: plasma.storage.SparseSet.with_capacity(128),
         quads: plasma.storage.SparseSet.with_capacity(128),
         sprites: plasma.storage.SparseSet.with_capacity(64),
+        lines: plasma.storage.SparseSet.with_capacity(16),
+        polylines: plasma.storage.SparseSet.with_capacity(16),
+        beziers: plasma.storage.SparseSet.with_capacity(8),
+        splines: plasma.storage.SparseSet.with_capacity(8),
+        debug_draw: plasma.render_2d.DebugDraw2D.with_capacity(128u64),
         orbiters: plasma.storage.SparseSet.with_capacity(64),
         camera: plasma.render_2d.Camera2D.new(w, h),
         textures,

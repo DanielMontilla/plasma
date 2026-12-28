@@ -256,6 +256,105 @@ test "advance_clock and end_tick step deterministically and clear keyboard edges
     assert app.is_dirty()
 }
 
+test "render_frame collects 2d lines, polylines, curves, and DebugDraw2D from plasma.app" {
+    let app: App = App.new(AppConfig.default().with_viewport(640u32, 480u32))
+    let .Some(_) = app.spawn_camera(Camera.orthographic_2d(0.0f32, 0.0f32, 1.0f32)) else {
+        assert false
+        return
+    }
+
+    let rgba: u32 = plasma.rhi.pack_rgba(200u8, 120u8, 80u8, 255u8)
+
+    // 1 Line2D segment.
+    let .Some(e_line) = app.spawn_entity() else {
+        assert false
+        return
+    }
+    app.transforms_2d.insert(e_line, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+    app.lines_2d.insert(e_line, plasma.render_2d.Line2D.new(-40.0f32, 0.0f32, 40.0f32, 0.0f32, 3.0f32, rgba))
+
+    // 1 Polyline2D segment (2 points).
+    let .Some(e_poly) = app.spawn_entity() else {
+        assert false
+        return
+    }
+    let two_pts: [plasma.math.Vec2; 2] = [
+        plasma.math.Vec2.new(-20.0f32, -20.0f32),
+        plasma.math.Vec2.new(20.0f32, -20.0f32),
+    ]
+    app.transforms_2d.insert(e_poly, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+    app.polylines_2d.insert(e_poly, plasma.render_2d.Polyline2D.new(two_pts, 2.0f32, rgba))
+
+    // 4 Bezier2D segments.
+    let .Some(e_bez) = app.spawn_entity() else {
+        assert false
+        return
+    }
+    app.transforms_2d.insert(e_bez, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+    app.beziers_2d.insert(
+        e_bez,
+        plasma.render_2d.Bezier2D.from_xy(-40.0f32, 20.0f32, -20.0f32, 0.0f32, 20.0f32, 0.0f32, 40.0f32, 20.0f32, 2.0f32, rgba)
+            .with_segments(4u32),
+    )
+
+    // 4 Spline2D segments: 3 points, 2 spans, 2 subdivisions per span.
+    let .Some(e_spline) = app.spawn_entity() else {
+        assert false
+        return
+    }
+    let three_pts: [plasma.math.Vec2; 3] = [
+        plasma.math.Vec2.new(-30.0f32, 30.0f32),
+        plasma.math.Vec2.new(0.0f32, 10.0f32),
+        plasma.math.Vec2.new(30.0f32, 30.0f32),
+    ]
+    app.transforms_2d.insert(e_spline, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+    app.splines_2d.insert(
+        e_spline,
+        plasma.render_2d.Spline2D.new(three_pts, 2.0f32, rgba).with_segments_per_span(2u32),
+    )
+
+    // Immediate-mode debug draw: 1 explicit line + gizmo (2 arrows * 3 segments) = 7 segments.
+    app.debug_draw.line(-10.0f32, -10.0f32, 10.0f32, 10.0f32, 1.0f32, rgba)
+    app.debug_draw.gizmo(-60.0f32, 40.0f32, 20.0f32)
+    assert app.debug_draw.segment_count() == 7u64
+
+    let mode: CameraMode = app.render_frame(.Web, .WebGpu) catch {
+        _ => {
+            assert false
+            .Mode3D
+        },
+    }
+    assert mode == .Mode2D
+    // 1 + 1 + 4 + 4 entity segments + 7 debug segments = 17 line instances.
+    let insts: [plasma.rhi.drawlist.Instance2D] = app.draw_list_2d.instances_view()
+    assert insts.len() == 17u64
+    assert app.draw_list_2d.header().instance_count == 17u32
+    for i in 0..insts.len() {
+        assert insts[i].kind == plasma.rhi.drawlist.INSTANCE_KIND_LINE
+    }
+    // Queue is consumed and cleared once collected into the frame draw list.
+    assert app.debug_draw.segment_count() == 0u64
+
+    // Re-rendering without new debug commands emits only the 10 ECS entity segments.
+    let mode2: CameraMode = app.render_frame(.Web, .Canvas2D) catch {
+        _ => {
+            assert false
+            .Mode3D
+        },
+    }
+    assert mode2 == .Mode2D
+    assert app.draw_list_2d.instances_view().len() == 10u64
+
+    // reset_world clears 2D primitive columns and queued debug draw.
+    app.debug_draw.line(0.0f32, 0.0f32, 5.0f32, 0.0f32, 1.0f32, rgba)
+    app.reset_world()
+    assert app.lines_2d.len() == 0u32
+    assert app.polylines_2d.len() == 0u32
+    assert app.beziers_2d.len() == 0u32
+    assert app.splines_2d.len() == 0u32
+    assert app.debug_draw.segment_count() == 0u64
+}
+
 test "App.ingest_mouse, step_active_camera_controller, sys_update_app_cameras, and 3D frustum culling" {
     let app: App = App.new(AppConfig.default().with_viewport(800u32, 800u32))
 

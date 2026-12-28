@@ -334,7 +334,12 @@ priv fn rasterize_2d_instance(
     scale_x: f32,
     scale_y: f32,
 ) needs {} {
-    if inst.half_w <= 0.0f32 || inst.half_h <= 0.0f32 {
+    let is_line: bool = inst.kind == INSTANCE_KIND_LINE
+    if is_line {
+        if inst.half_h <= 0.0f32 {
+            return
+        }
+    } else if inst.half_w <= 0.0f32 || inst.half_h <= 0.0f32 {
         return
     }
     let base_col: Rgba8 = Rgba8.from_packed(inst.rgba)
@@ -343,7 +348,7 @@ priv fn rasterize_2d_instance(
     }
 
     let aa: f32 = std.f32.max(0.75f32 / std.f32.max(frame.cam_zoom, 0.0001f32), 0.001f32)
-    let pad_w: f32 = inst.half_w + aa
+    let pad_w: f32 = if is_line { inst.half_w + inst.half_h + aa } else { inst.half_w + aa }
     let pad_h: f32 = inst.half_h + aa
 
     let c0_wx: f32 = inst.pos_x - pad_w * inst.cos_rot + pad_h * inst.sin_rot
@@ -437,7 +442,15 @@ priv fn rasterize_2d_instance(
             let ly: f32 = -ox * inst.sin_rot + oy * inst.cos_rot
 
             if std.f32.abs(lx) <= pad_w && std.f32.abs(ly) <= pad_h {
-                if inst.kind == INSTANCE_KIND_RECT {
+                if inst.kind == INSTANCE_KIND_LINE {
+                    let dist: f32 = sd_segment(lx, ly, -inst.half_w, 0.0f32, inst.half_w, 0.0f32) - inst.half_h
+                    let cov: f32 = 1.0f32 - smoothstep_f32(-aa, aa, dist)
+                    let out_a: f32 = base_a_f * cov
+                    if out_a > 0.001f32 {
+                        let a_u8: u8 = plasma.math.clamp_f32(out_a * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
+                        fb.set_pixel(px, py, Rgba8.new(base_col.r, base_col.g, base_col.b, a_u8))
+                    }
+                } else if inst.kind == INSTANCE_KIND_RECT {
                     let qx: f32 = std.f32.abs(lx) - (inst.half_w - corner_r)
                     let qy: f32 = std.f32.abs(ly) - (inst.half_h - corner_r)
                     let dist: f32 = std.f32.hypot(std.f32.max(qx, 0.0f32), std.f32.max(qy, 0.0f32))

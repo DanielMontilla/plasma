@@ -1,0 +1,361 @@
+namespace plasma.render_2d
+
+priv fn lines_approx_eq(a: f32, b: f32, eps: f32) -> bool needs {} {
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn instance_segment_start(inst: plasma.rhi.drawlist.Instance2D) -> plasma.math.Vec2 needs {} {
+    plasma.math.Vec2.new(
+        inst.pos_x - inst.cos_rot * inst.half_w,
+        inst.pos_y - inst.sin_rot * inst.half_w,
+    )
+}
+
+priv fn instance_segment_end(inst: plasma.rhi.drawlist.Instance2D) -> plasma.math.Vec2 needs {} {
+    plasma.math.Vec2.new(
+        inst.pos_x + inst.cos_rot * inst.half_w,
+        inst.pos_y + inst.sin_rot * inst.half_w,
+    )
+}
+
+test "Line2D transformed segment emits midpoint, half length, half thickness, and direction" {
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.new()
+    let lines: plasma.storage.SparseSet<Line2D> = plasma.storage.SparseSet.new()
+
+    let e: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e, plasma.math.Transform2D.from_xy_rot_scale(5.0f32, 7.0f32, std.f32.HALF_PI, 2.0f32, 2.0f32))
+    let line: Line2D = Line2D.new(-5.0f32, 0.0f32, 5.0f32, 0.0f32, 4.0f32, plasma.rhi.pack_rgba(255u8, 0u8, 0u8, 255u8)).with_layer(3)
+    lines.insert(e, line)
+
+    let list: DrawList2D = DrawList2D.new()
+    let cam: Camera2D = Camera2D.new(640u32, 480u32)
+    list.begin_frame(cam, 0.0f32)
+    sys_collect_lines(transforms, lines, cam, mut list)
+    list.finish_frame()
+
+    assert list.header().instance_count == 1u32
+    assert list.instances_view().len() == 1u64
+    let inst: plasma.rhi.drawlist.Instance2D = list.instances_view()[0]
+    assert inst.kind == plasma.rhi.drawlist.INSTANCE_KIND_LINE
+    assert lines_approx_eq(inst.pos_x, 5.0f32, 0.001f32)
+    assert lines_approx_eq(inst.pos_y, 7.0f32, 0.001f32)
+    assert lines_approx_eq(inst.half_w, 10.0f32, 0.001f32)
+    assert lines_approx_eq(inst.half_h, 2.0f32, 0.001f32)
+    assert lines_approx_eq(inst.cos_rot, 0.0f32, 0.001f32)
+    assert lines_approx_eq(std.f32.abs(inst.sin_rot), 1.0f32, 0.001f32)
+    assert lines_approx_eq(inst.stroke_width, 0.0f32, 0.001f32)
+    assert inst.rgba == plasma.rhi.pack_rgba(255u8, 0u8, 0u8, 255u8)
+
+    // Builder fields and layer preservation.
+    let dashed: Line2D = Line2D.from_points(plasma.math.Vec2.new(1.0f32, 2.0f32), plasma.math.Vec2.new(3.0f32, 4.0f32), 2.0f32, 99u32)
+        .with_dash(5.0f32, 2.0f32)
+        .with_layer(-4)
+    assert dashed.dash_length == 5.0f32
+    assert dashed.gap_length == 2.0f32
+    assert dashed.layer == -4
+    assert dashed.start.x == 1.0f32 && dashed.end.y == 4.0f32
+
+    // Zero width or offscreen lines are skipped/culled.
+    let lines_offscreen: plasma.storage.SparseSet<Line2D> = plasma.storage.SparseSet.new()
+    let e2: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e2, plasma.math.Transform2D.new(10000.0f32, 10000.0f32))
+    lines_offscreen.insert(e2, Line2D.new(-5.0f32, 0.0f32, 5.0f32, 0.0f32, 4.0f32, 1u32))
+    list.begin_frame(cam, 1.0f32)
+    sys_collect_lines(transforms, lines_offscreen, cam, mut list)
+    list.finish_frame()
+    assert list.header().instance_count == 0u32
+    assert list.header().culled_count == 1u32
+}
+
+test "Polyline2D emits open and closed segments, clamps vertex capacity, and respects layers" {
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.new()
+    let polylines: plasma.storage.SparseSet<Polyline2D> = plasma.storage.SparseSet.new()
+
+    let pts: [plasma.math.Vec2; 3] = [
+        plasma.math.Vec2.new(0.0f32, 0.0f32),
+        plasma.math.Vec2.new(10.0f32, 0.0f32),
+        plasma.math.Vec2.new(10.0f32, 10.0f32),
+    ]
+    let open: Polyline2D = Polyline2D.new(pts, 2.0f32, 11u32).with_layer(2)
+    let closed: Polyline2D = Polyline2D.closed_loop(pts, 2.0f32, 22u32).with_layer(-2).with_closed(true)
+    assert open.point_count == 3u32
+    assert !open.closed
+    assert closed.closed
+
+    let e_open: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e_open, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+    polylines.insert(e_open, open)
+
+    let e_closed: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e_closed, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+    polylines.insert(e_closed, closed)
+
+    let list: DrawList2D = DrawList2D.new()
+    let cam: Camera2D = Camera2D.new(640u32, 480u32)
+    list.begin_frame(cam, 0.0f32)
+    sys_collect_polylines(transforms, polylines, cam, mut list)
+    list.finish_frame()
+
+    // Closed polyline layer -2 sorts before open polyline layer 2: 3 segments then 2 segments.
+    let insts: [plasma.rhi.drawlist.Instance2D] = list.instances_view()
+    assert insts.len() == 5u64
+    assert insts[0].rgba == 22u32
+    assert insts[1].rgba == 22u32
+    assert insts[2].rgba == 22u32
+    assert insts[3].rgba == 11u32
+    assert insts[4].rgba == 11u32
+    for i in 0..insts.len() {
+        assert insts[i].kind == plasma.rhi.drawlist.INSTANCE_KIND_LINE
+        assert lines_approx_eq(insts[i].half_h, 1.0f32, 0.001f32)
+    }
+    // The closing segment runs from (10, 10) back to (0, 0).
+    let close_start: plasma.math.Vec2 = instance_segment_start(insts[2])
+    let close_end: plasma.math.Vec2 = instance_segment_end(insts[2])
+    assert lines_approx_eq(insts[0].pos_x, 5.0f32, 0.001f32)
+    assert lines_approx_eq(close_start.x, 10.0f32, 0.001f32)
+    assert lines_approx_eq(close_start.y, 10.0f32, 0.001f32)
+    assert lines_approx_eq(close_end.x, 0.0f32, 0.001f32)
+    assert lines_approx_eq(close_end.y, 0.0f32, 0.001f32)
+
+    // More than 16 vertices are clamped to MAX_POLYLINE_POINTS.
+    let many: Vec<plasma.math.Vec2> = Vec.with_capacity(20u64)
+    for i in 0..20u64 {
+        many.push(plasma.math.Vec2.new(i.to_f32(), 0.0f32))
+    }
+    let clamped: Polyline2D = Polyline2D.new(many.view_of(), 1.0f32, 1u32)
+    assert clamped.point_count == 16u32
+    assert clamped.point_count.to_u64() == MAX_POLYLINE_POINTS
+}
+
+test "Bezier2D tessellates endpoints, clamps segment counts, and emits line instances" {
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.new()
+    let beziers: plasma.storage.SparseSet<Bezier2D> = plasma.storage.SparseSet.new()
+
+    let e: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+    beziers.insert(
+        e,
+        Bezier2D.from_xy(0.0f32, 0.0f32, 0.0f32, 10.0f32, 10.0f32, 10.0f32, 10.0f32, 0.0f32, 2.0f32, 77u32)
+            .with_segments(8u32)
+            .with_layer(4),
+    )
+
+    let list: DrawList2D = DrawList2D.new()
+    let cam: Camera2D = Camera2D.new(640u32, 480u32)
+    list.begin_frame(cam, 0.0f32)
+    sys_collect_beziers(transforms, beziers, cam, mut list)
+    list.finish_frame()
+
+    let insts: [plasma.rhi.drawlist.Instance2D] = list.instances_view()
+    assert insts.len() == 8u64
+    let first_start: plasma.math.Vec2 = instance_segment_start(insts[0])
+    let last_end: plasma.math.Vec2 = instance_segment_end(insts[7])
+    assert lines_approx_eq(first_start.x, 0.0f32, 0.001f32)
+    assert lines_approx_eq(first_start.y, 0.0f32, 0.001f32)
+    assert lines_approx_eq(last_end.x, 10.0f32, 0.001f32)
+    assert lines_approx_eq(last_end.y, 0.0f32, 0.001f32)
+    // Symmetric arch peaks at (5, 7.5) halfway through the 8 segments.
+    let mid_a: plasma.math.Vec2 = instance_segment_end(insts[3])
+    let mid_b: plasma.math.Vec2 = instance_segment_start(insts[4])
+    assert lines_approx_eq(mid_a.x, 5.0f32, 0.001f32)
+    assert lines_approx_eq(mid_a.y, 7.5f32, 0.001f32)
+    assert lines_approx_eq(mid_b.x, 5.0f32, 0.001f32)
+    assert lines_approx_eq(mid_b.y, 7.5f32, 0.001f32)
+
+    // Degenerate segment requests clamp to 1 and 64.
+    let beziers_clamped: plasma.storage.SparseSet<Bezier2D> = plasma.storage.SparseSet.new()
+    beziers_clamped.insert(e, Bezier2D.from_xy(0.0f32, 0.0f32, 2.0f32, 4.0f32, 4.0f32, 4.0f32, 6.0f32, 0.0f32, 2.0f32, 1u32).with_segments(0u32))
+    list.begin_frame(cam, 1.0f32)
+    sys_collect_beziers(transforms, beziers_clamped, cam, mut list)
+    list.finish_frame()
+    assert list.instances_view().len() == 1u64
+
+    beziers_clamped.insert(e, Bezier2D.from_xy(0.0f32, 0.0f32, 2.0f32, 4.0f32, 4.0f32, 4.0f32, 6.0f32, 0.0f32, 2.0f32, 1u32).with_segments(1000u32))
+    list.begin_frame(cam, 2.0f32)
+    sys_collect_beziers(transforms, beziers_clamped, cam, mut list)
+    list.finish_frame()
+    assert list.instances_view().len() == MAX_CURVE_SEGMENTS.to_u64()
+}
+
+test "Spline2D Catmull-Rom passes through control points, closes loops, and clamps points" {
+    let pts: [plasma.math.Vec2; 3] = [
+        plasma.math.Vec2.new(0.0f32, 0.0f32),
+        plasma.math.Vec2.new(10.0f32, 0.0f32),
+        plasma.math.Vec2.new(20.0f32, 10.0f32),
+    ]
+    let open: Spline2D = Spline2D.new(pts, 2.0f32, 5u32).with_segments_per_span(4u32).with_layer(1)
+    assert open.point_count == 3u32
+    assert open.segments_per_span == 4u32
+
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.new()
+    let splines: plasma.storage.SparseSet<Spline2D> = plasma.storage.SparseSet.new()
+    let e: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+    splines.insert(e, open)
+
+    let list: DrawList2D = DrawList2D.new()
+    let cam: Camera2D = Camera2D.new(640u32, 480u32)
+    list.begin_frame(cam, 0.0f32)
+    sys_collect_splines(transforms, splines, cam, mut list)
+    list.finish_frame()
+
+    let insts: [plasma.rhi.drawlist.Instance2D] = list.instances_view()
+    // 2 spans * 4 subdivisions -> 9 vertices -> 8 segments.
+    assert insts.len() == 8u64
+    let p_start: plasma.math.Vec2 = instance_segment_start(insts[0])
+    let p_mid: plasma.math.Vec2 = instance_segment_start(insts[4])
+    let p_end: plasma.math.Vec2 = instance_segment_end(insts[7])
+    assert lines_approx_eq(p_start.x, 0.0f32, 0.001f32)
+    assert lines_approx_eq(p_start.y, 0.0f32, 0.001f32)
+    assert lines_approx_eq(p_mid.x, 10.0f32, 0.001f32)
+    assert lines_approx_eq(p_mid.y, 0.001f32, 0.001f32)
+    assert lines_approx_eq(p_end.x, 20.0f32, 0.001f32)
+    assert lines_approx_eq(p_end.y, 10.0f32, 0.001f32)
+
+    // Closed loop adds one span and returns to the first control point.
+    let closed: Spline2D = Spline2D.closed_loop(pts, 2.0f32, 6u32).with_segments_per_span(4u32)
+    assert closed.closed
+    splines.insert(e, closed)
+    list.begin_frame(cam, 1.0f32)
+    sys_collect_splines(transforms, splines, cam, mut list)
+    list.finish_frame()
+    let insts_closed: [plasma.rhi.drawlist.Instance2D] = list.instances_view()
+    assert insts_closed.len() == 12u64
+    let loop_end: plasma.math.Vec2 = instance_segment_end(insts_closed[11])
+    assert lines_approx_eq(loop_end.x, 0.0f32, 0.001f32)
+    assert lines_approx_eq(loop_end.y, 0.0f32, 0.001f32)
+
+    // Spline vertex capacity clamps at 16 control points.
+    let many: Vec<plasma.math.Vec2> = Vec.with_capacity(20u64)
+    for i in 0..20u64 {
+        many.push(plasma.math.Vec2.new(i.to_f32(), 0.0f32))
+    }
+    let clamped: Spline2D = Spline2D.new(many.view_of(), 1.0f32, 1u32)
+    assert clamped.point_count == 16u32
+    assert clamped.point_count.to_u64() == MAX_SPLINE_POINTS
+}
+
+test "dashed lines and polylines carry dash phase continuously across vertices" {
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.new()
+    let lines: plasma.storage.SparseSet<Line2D> = plasma.storage.SparseSet.new()
+    let polylines: plasma.storage.SparseSet<Polyline2D> = plasma.storage.SparseSet.new()
+
+    let e_line: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e_line, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+    lines.insert(e_line, Line2D.new(0.0f32, 0.0f32, 100.0f32, 0.0f32, 2.0f32, 1u32).with_dash(10.0f32, 10.0f32))
+
+    let list: DrawList2D = DrawList2D.new()
+    let cam: Camera2D = Camera2D.new(640u32, 480u32)
+    list.begin_frame(cam, 0.0f32)
+    sys_collect_lines(transforms, lines, cam, mut list)
+    list.finish_frame()
+    let insts: [plasma.rhi.drawlist.Instance2D] = list.instances_view()
+    assert insts.len() == 5u64
+    for i in 0..5u64 {
+        assert lines_approx_eq(insts[i].half_w, 5.0f32, 0.001f32)
+        assert lines_approx_eq(insts[i].pos_x, 5.0f32 + i.to_f32() * 20.0f32, 0.001f32)
+    }
+
+    // Polyline segments of length 10 with dash 8 / gap 4 (period 12) carry phase across the vertex:
+    // dashes occupy [0, 8] and [12, 20] instead of restarting at x = 10.
+    let poly_pts: [plasma.math.Vec2; 3] = [
+        plasma.math.Vec2.new(0.0f32, 0.0f32),
+        plasma.math.Vec2.new(10.0f32, 0.0f32),
+        plasma.math.Vec2.new(20.0f32, 0.0f32),
+    ]
+    let e_poly: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e_poly, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+    polylines.insert(e_poly, Polyline2D.new(poly_pts, 2.0f32, 2u32).with_dash(8.0f32, 4.0f32))
+
+    list.begin_frame(cam, 1.0f32)
+    sys_collect_polylines(transforms, polylines, cam, mut list)
+    list.finish_frame()
+    let dashed: [plasma.rhi.drawlist.Instance2D] = list.instances_view()
+    assert dashed.len() == 2u64
+    assert lines_approx_eq(dashed[0].pos_x, 4.0f32, 0.001f32)
+    assert lines_approx_eq(dashed[1].pos_x, 16.0f32, 0.001f32)
+    assert lines_approx_eq(dashed[0].half_w, 4.0f32, 0.001f32)
+}
+
+test "DebugDraw2D queues typed segments, respects enable/layer, and collects then clears" {
+    let debug: DebugDraw2D = DebugDraw2D.new()
+    assert debug.is_enabled()
+    assert debug.layer() == DEBUG_DRAW_DEFAULT_LAYER
+    assert debug.segment_count() == 0u64
+
+    // Disabled queue drops commands until re-enabled.
+    debug.set_enabled(false)
+    debug.line(0.0f32, 0.0f32, 10.0f32, 0.0f32, 2.0f32, 7u32)
+    assert debug.segment_count() == 0u64
+    debug.set_enabled(true)
+
+    debug.line(0.0f32, 0.0f32, 10.0f32, 0.0f32, 2.0f32, 7u32)
+    debug.rect_outline(-5.0f32, -5.0f32, 10.0f32, 10.0f32, 1.0f32, 8u32)
+    debug.rect_outline_rotated(0.0f32, 0.0f32, 4.0f32, 2.0f32, 0.5f32, 1.0f32, 9u32)
+    debug.circle_outline(0.0f32, 0.0f32, 10.0f32, 8u32, 1.0f32, 10u32)
+    debug.cross(0.0f32, 0.0f32, 5.0f32, 1.0f32, 11u32)
+    debug.arrow(0.0f32, 0.0f32, 20.0f32, 0.0f32, 4.0f32, 1.0f32, 12u32)
+    debug.gizmo(0.0f32, 0.0f32, 40.0f32)
+
+    // 1 line + 4 rect + 4 rotated rect + 8 circle + 2 cross + 3 arrow + 6 gizmo = 28.
+    assert debug.segment_count() == 28u64
+    assert debug.segments_view().len() == 28u64
+    assert debug.segments_view()[0].rgba == 7u32
+    assert debug.segments_view()[0].ax == 0.0f32 && debug.segments_view()[0].bx == 10.0f32
+
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.new()
+    let quads: plasma.storage.SparseSet<Quad> = plasma.storage.SparseSet.new()
+    let e: plasma.entity.EntityId = alloc.spawn()?
+    transforms.insert(e, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+    quads.insert(e, Quad.with_layer(Quad.rect(10.0f32, 10.0f32, 555u32), 1001))
+
+    let list: DrawList2D = DrawList2D.new()
+    let cam: Camera2D = Camera2D.new(640u32, 480u32)
+    list.begin_frame(cam, 0.0f32)
+    sys_collect_quads(transforms, quads, cam, mut list)
+    sys_collect_debug_draw(mut debug, mut list)
+    list.finish_frame()
+
+    // Debug queue is consumed and cleared.
+    assert debug.segment_count() == 0u64
+
+    // Default debug layer 1000 sorts before the quad at layer 1001.
+    let insts: [plasma.rhi.drawlist.Instance2D] = list.instances_view()
+    assert insts.len() == 29u64
+    assert insts[0].kind == plasma.rhi.drawlist.INSTANCE_KIND_LINE
+    assert insts[27].kind == plasma.rhi.drawlist.INSTANCE_KIND_LINE
+    assert insts[28].kind == plasma.rhi.drawlist.INSTANCE_KIND_RECT
+    assert insts[28].rgba == 555u32
+
+    // Custom layer below the quad reverses ordering.
+    debug.set_layer(999)
+    debug.line(0.0f32, 0.0f32, 5.0f32, 0.0f32, 1.0f32, 42u32)
+    list.begin_frame(cam, 1.0f32)
+    sys_collect_quads(transforms, quads, cam, mut list)
+    sys_collect_debug_draw(mut debug, mut list)
+    list.finish_frame()
+    assert debug.segment_count() == 0u64
+    assert list.instances_view().len() == 2u64
+    assert list.instances_view()[0].kind == plasma.rhi.drawlist.INSTANCE_KIND_LINE
+    assert list.instances_view()[0].rgba == 42u32
+    assert list.instances_view()[1].rgba == 555u32
+
+    // Disabled debug draw clears queued content without emitting anything.
+    debug.set_layer(DEBUG_DRAW_DEFAULT_LAYER)
+    debug.set_enabled(false)
+    debug.line(0.0f32, 0.0f32, 5.0f32, 0.0f32, 1.0f32, 42u32)
+    debug.set_enabled(true)
+    debug.line(0.0f32, 0.0f32, 5.0f32, 0.0f32, 1.0f32, 43u32)
+    debug.set_enabled(false)
+    list.begin_frame(cam, 2.0f32)
+    sys_collect_debug_draw(mut debug, mut list)
+    list.finish_frame()
+    assert list.instances_view().len() == 0u64
+    assert debug.segment_count() == 0u64
+}
