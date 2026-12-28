@@ -1,0 +1,10 @@
+/// `plasma.rhi.texture`: pure Blood generational texture registry, sampler state, and software sampling (`caps: []`).
+Package {
+    name: "plasma.rhi.texture"
+    caps: []
+    deps: [
+        Dep { name: "plasma.rhi" }
+        Dep { name: "plasma.rhi.drawlist" }
+        Dep { name: "image", source: .Blood }
+    ]
+}

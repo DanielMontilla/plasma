@@ -1,0 +1,740 @@
+namespace plasma.rhi.texture
+
+// --- Generational Texture Handle (`needs {}`) ---
+
+/// Generational handle identifying a live or historical texture slot in a `TextureRegistry`.
+///
+/// `generation == 0u32` is reserved for the procedural fallback atlas (`TextureId.procedural()`).
+/// All real allocated textures have `generation >= 1u32`.
+@derive(Copy, Eq, Hash, Show)
+pub struct TextureId {
+    pub index: u32
+    pub generation: u32
+}
+
+/// Returns the reserved handle referencing the procedural fallback atlas (`atlas_id == 0`).
+pub fn TextureId.procedural() -> TextureId needs {} {
+    TextureId { index: 0u32, generation: 0u32 }
+}
+
+/// Returns `true` if `id` refers to the procedural fallback atlas (`generation == 0`).
+pub fn TextureId.is_procedural(id: TextureId) -> bool needs {} {
+    id.generation == 0u32
+}
+
+/// Converts `id` into the 1-based draw-list `atlas_id` (`0u32` for procedural, `index + 1u32` for registered textures).
+pub fn TextureId.to_atlas_id(id: TextureId) -> u32 needs {} {
+    if id.generation == 0u32 {
+        plasma.rhi.drawlist.TEXTURE_ID_PROCEDURAL_ATLAS
+    } else {
+        id.index + 1u32
+    }
+}
+
+/// Packs `id` into a `u64` with `generation` in the high 32 bits and `index` in the low 32 bits.
+pub fn TextureId.to_u64(id: TextureId) -> u64 needs {} {
+    (id.generation.to_u64() << 32) | id.index.to_u64()
+}
+
+/// Unpacks a `u64` produced by `TextureId.to_u64` back into a `TextureId`.
+pub fn TextureId.from_u64(v: u64) -> TextureId needs {} {
+    let index: u32 = (v & 0xFFFF_FFFFu64).to_u32()
+    let generation: u32 = (v >> 32).to_u32()
+    TextureId { index, generation }
+}
+
+// --- Typed Sampler & Color Space Enums (`needs {}`) ---
+
+/// Texture minification and magnification filter mode.
+@derive(Copy, Eq, Hash, Show)
+pub enum TextureFilter {
+    Nearest
+    Linear
+}
+
+/// Converts `TextureFilter` into the draw-list ABI constant (`TEX_FILTER_*`).
+pub fn TextureFilter.to_abi(filter: TextureFilter) -> u32 needs {} {
+    match filter {
+        .Nearest => plasma.rhi.drawlist.TEX_FILTER_NEAREST
+        .Linear => plasma.rhi.drawlist.TEX_FILTER_LINEAR
+    }
+}
+
+/// Decodes a draw-list ABI filter constant (`TEX_FILTER_*`), defaulting unknown values to `.Nearest`.
+pub fn TextureFilter.from_abi(raw: u32) -> TextureFilter needs {} {
+    if raw == plasma.rhi.drawlist.TEX_FILTER_LINEAR {
+        .Linear
+    } else {
+        .Nearest
+    }
+}
+
+/// Texture coordinate address / wrap mode.
+@derive(Copy, Eq, Hash, Show)
+pub enum TextureWrap {
+    ClampToEdge
+    Repeat
+    MirroredRepeat
+}
+
+/// Converts `TextureWrap` into the draw-list ABI constant (`TEX_WRAP_*`).
+pub fn TextureWrap.to_abi(wrap: TextureWrap) -> u32 needs {} {
+    match wrap {
+        .ClampToEdge => plasma.rhi.drawlist.TEX_WRAP_CLAMP_TO_EDGE
+        .Repeat => plasma.rhi.drawlist.TEX_WRAP_REPEAT
+        .MirroredRepeat => plasma.rhi.drawlist.TEX_WRAP_MIRRORED_REPEAT
+    }
+}
+
+/// Decodes a draw-list ABI wrap constant (`TEX_WRAP_*`), defaulting unknown values to `.ClampToEdge`.
+pub fn TextureWrap.from_abi(raw: u32) -> TextureWrap needs {} {
+    if raw == plasma.rhi.drawlist.TEX_WRAP_REPEAT {
+        .Repeat
+    } else if raw == plasma.rhi.drawlist.TEX_WRAP_MIRRORED_REPEAT {
+        .MirroredRepeat
+    } else {
+        .ClampToEdge
+    }
+}
+
+/// Color space of stored RGBA8 texels.
+@derive(Copy, Eq, Hash, Show)
+pub enum TextureColorSpace {
+    Linear
+    Srgb
+}
+
+/// Converts `TextureColorSpace` into the draw-list ABI pixel format constant (`TEX_FORMAT_*`).
+pub fn TextureColorSpace.to_abi(cs: TextureColorSpace) -> u32 needs {} {
+    match cs {
+        .Linear => plasma.rhi.drawlist.TEX_FORMAT_RGBA8_UNORM
+        .Srgb => plasma.rhi.drawlist.TEX_FORMAT_RGBA8_SRGB
+    }
+}
+
+/// Decodes a draw-list ABI pixel format constant (`TEX_FORMAT_*`), defaulting unknown values to `.Linear`.
+pub fn TextureColorSpace.from_abi(raw: u32) -> TextureColorSpace needs {} {
+    if raw == plasma.rhi.drawlist.TEX_FORMAT_RGBA8_SRGB {
+        .Srgb
+    } else {
+        .Linear
+    }
+}
+
+/// Sampler state controlling texture filtering and UV wrapping.
+@derive(Copy, Eq, Hash, Show)
+pub struct TextureSampler {
+    pub filter: TextureFilter
+    pub wrap_u: TextureWrap
+    pub wrap_v: TextureWrap
+}
+
+/// Bilinear filtering with clamp-to-edge wrapping on both axes.
+pub fn TextureSampler.linear_clamp() -> TextureSampler needs {} {
+    TextureSampler {
+        filter: .Linear,
+        wrap_u: .ClampToEdge,
+        wrap_v: .ClampToEdge,
+    }
+}
+
+/// Nearest-neighbor filtering with clamp-to-edge wrapping on both axes.
+pub fn TextureSampler.nearest_clamp() -> TextureSampler needs {} {
+    TextureSampler {
+        filter: .Nearest,
+        wrap_u: .ClampToEdge,
+        wrap_v: .ClampToEdge,
+    }
+}
+
+/// Bilinear filtering with repeat wrapping on both axes.
+pub fn TextureSampler.linear_repeat() -> TextureSampler needs {} {
+    TextureSampler {
+        filter: .Linear,
+        wrap_u: .Repeat,
+        wrap_v: .Repeat,
+    }
+}
+
+/// Nearest-neighbor filtering with repeat wrapping on both axes.
+pub fn TextureSampler.nearest_repeat() -> TextureSampler needs {} {
+    TextureSampler {
+        filter: .Nearest,
+        wrap_u: .Repeat,
+        wrap_v: .Repeat,
+    }
+}
+
+/// Crisp pixel-art sampler (nearest-neighbor filtering, clamp-to-edge wrapping).
+pub fn TextureSampler.pixel_art() -> TextureSampler needs {} {
+    TextureSampler.nearest_clamp()
+}
+
+// --- Pure sRGB Conversion Helpers (`needs {}`) ---
+
+/// Converts an 8-bit sRGB channel `[0, 255]` into linear `[0.0, 1.0]` using the IEC 61966-2-1 curve.
+pub fn srgb_u8_to_linear(v: u8) -> f32 needs {} {
+    let c: f32 = v.to_f32() / 255.0f32
+    if c <= 0.04045f32 {
+        c / 12.92f32
+    } else {
+        std.f32.pow((c + 0.055f32) / 1.055f32, 2.4f32)
+    }
+}
+
+/// Converts a linear `[0.0, 1.0]` channel into an 8-bit sRGB byte `[0, 255]` using the IEC 61966-2-1 curve.
+pub fn linear_to_srgb_u8(v: f32) -> u8 needs {} {
+    if !(v > 0.0f32) {
+        return 0u8
+    }
+    if v >= 1.0f32 {
+        return 255u8
+    }
+    let s: f32 = if v <= 0.0031308f32 {
+        v * 12.92f32
+    } else {
+        1.055f32 * std.f32.pow(v, 1.0f32 / 2.4f32) - 0.055f32
+    }
+    let scaled: f32 = std.f32.clamp(std.f32.round(s * 255.0f32), 0.0f32, 255.0f32)
+    scaled.to_u8()
+}
+
+// --- Typed Pixel Storage (`needs {}`) ---
+
+/// Strongly typed 4-channel 8-bit RGBA texel stored in `TextureRegistry` pixel columns.
+@repr(C)
+@derive(Copy, Eq, Hash, Show)
+pub struct Texel {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8
+}
+
+/// Constructs a `Texel` from explicit `(r, g, b, a)` bytes.
+pub fn Texel.new(r: u8, g: u8, b: u8, a: u8) -> Texel needs {} {
+    Texel { r, g, b, a }
+}
+
+/// Unpacks a big-endian `0xRRGGBBAA` word into a `Texel`.
+pub fn Texel.from_packed(rgba: u32) -> Texel needs {} {
+    Texel {
+        r: ((rgba >> 24) & 0xFFu32).to_u8(),
+        g: ((rgba >> 16) & 0xFFu32).to_u8(),
+        b: ((rgba >> 8) & 0xFFu32).to_u8(),
+        a: (rgba & 0xFFu32).to_u8(),
+    }
+}
+
+/// Packs `t` into a big-endian `0xRRGGBBAA` word matching `plasma.rhi.pack_rgba`.
+pub fn Texel.to_packed(t: Texel) -> u32 needs {} {
+    plasma.rhi.pack_rgba(t.r, t.g, t.b, t.a)
+}
+
+// --- Texture Metadata, Upload Queue, and Errors ---
+
+/// Metadata describing a live texture stored in a `TextureRegistry`.
+@derive(Copy, Eq, Hash, Show)
+pub struct TextureMeta {
+    pub width: u32
+    pub height: u32
+    pub color_space: TextureColorSpace
+    pub sampler: TextureSampler
+    pub revision: u32
+}
+
+/// Kind of pending backend synchronization action for a texture slot.
+@derive(Copy, Eq, Hash, Show)
+pub enum TextureUploadKind {
+    Upload
+    Remove
+}
+
+/// Pending upload or removal event recorded by `TextureRegistry` for backend synchronization.
+@derive(Copy, Eq, Hash, Show)
+pub struct TextureUploadEntry {
+    pub id: TextureId
+    pub kind: TextureUploadKind
+    pub revision: u32
+}
+
+/// Errors raised by `TextureRegistry` operations.
+@derive(Copy, Eq, Show)
+pub enum TextureError {
+    InvalidIndex
+    StaleGeneration
+    RegistryExhausted
+    InvalidDimensions
+    PixelCountMismatch
+    DecodeFailed { cause: image.Error }
+}
+
+// --- Generational Texture Registry ---
+
+priv struct TextureSlot {
+    generation: u32
+    alive: bool
+    meta: TextureMeta
+    pixels: Vec<Texel>
+}
+
+priv fn empty_meta() -> TextureMeta needs {} {
+    TextureMeta {
+        width: 0u32,
+        height: 0u32,
+        color_space: .Linear,
+        sampler: TextureSampler.nearest_clamp(),
+        revision: 0u32,
+    }
+}
+
+/// Generational slot-map storing strongly typed RGBA8 textures and pending GPU upload events.
+///
+/// Allocated textures start at `generation == 1u32` so `generation == 0u32` remains reserved for
+/// `TextureId.procedural()`. Slots reaching `max_generation` are retired permanently without wrap.
+pub struct TextureRegistry {
+    priv slots: Vec<TextureSlot>
+    priv free_list: Vec<u32>
+    priv pending_uploads: Vec<TextureUploadEntry>
+    priv alive: u32
+    priv max_slots: u32
+    priv max_generation: u32
+}
+
+/// Creates an empty `TextureRegistry` with default `u32` slot and generation limits.
+pub fn TextureRegistry.new() -> TextureRegistry needs {} {
+    TextureRegistry.with_limits(std.u32.MAX - 1u32, std.u32.MAX)
+}
+
+/// Creates an empty `TextureRegistry` bounded to at most `max_slots` slots and `max_generation` generations.
+pub fn TextureRegistry.with_limits(max_slots: u32, max_generation: u32) -> TextureRegistry needs {} {
+    let clamped_slots: u32 = if max_slots == std.u32.MAX {
+        std.u32.MAX - 1u32
+    } else {
+        max_slots
+    }
+    TextureRegistry {
+        slots: [],
+        free_list: [],
+        pending_uploads: [],
+        alive: 0u32,
+        max_slots: clamped_slots,
+        max_generation,
+    }
+}
+
+/// Registers a new RGBA8 texture from a strongly typed `Vec<Texel>` pixel buffer.
+pub fn TextureRegistry.create_rgba(
+    mut reg: TextureRegistry,
+    width: u32,
+    height: u32,
+    move pixels: Vec<Texel>,
+    color_space: TextureColorSpace,
+    sampler: TextureSampler,
+) -> TextureId needs {} fails { TextureError } {
+    if width == 0u32 || height == 0u32 {
+        fail .InvalidDimensions
+    }
+    let expected: u64 = width.to_u64() * height.to_u64()
+    if pixels.len() != expected {
+        fail .PixelCountMismatch
+    }
+    if reg.max_generation == 0u32 {
+        fail .RegistryExhausted
+    }
+
+    let meta: TextureMeta = TextureMeta {
+        width,
+        height,
+        color_space,
+        sampler,
+        revision: 1u32,
+    }
+
+    if !reg.free_list.is_empty() {
+        let index: u32 = reg.free_list.pop() catch {
+            NotFound => fail .RegistryExhausted
+        }
+        let gen: u32 = reg.slots[index.to_u64()].generation
+        reg.slots[index.to_u64()] = TextureSlot {
+            generation: gen,
+            alive: true,
+            meta,
+            pixels: move pixels,
+        }
+        reg.alive += 1u32
+        let id: TextureId = TextureId { index, generation: gen }
+        reg.pending_uploads.push(TextureUploadEntry {
+            id,
+            kind: .Upload,
+            revision: 1u32,
+        })
+        return id
+    }
+
+    let length: u64 = reg.slots.len()
+    if length >= reg.max_slots.to_u64() {
+        fail .RegistryExhausted
+    }
+    let index: u32 = length.to_u32()
+    let gen: u32 = 1u32
+    reg.slots.push(TextureSlot {
+        generation: gen,
+        alive: true,
+        meta,
+        pixels: move pixels,
+    })
+    reg.alive += 1u32
+    let id: TextureId = TextureId { index, generation: gen }
+    reg.pending_uploads.push(TextureUploadEntry {
+        id,
+        kind: .Upload,
+        revision: 1u32,
+    })
+    id
+}
+
+/// Registers a new RGBA8 texture from a decoded `image.Image`.
+pub fn TextureRegistry.create_from_image(
+    mut reg: TextureRegistry,
+    img: image.Image,
+    color_space: TextureColorSpace,
+    sampler: TextureSampler,
+) -> TextureId needs {} fails { TextureError } {
+    if img.w == 0u32 || img.h == 0u32 {
+        fail .InvalidDimensions
+    }
+    let count: u64 = img.w.to_u64() * img.h.to_u64()
+    if img.pixels.len() != count * 4u64 {
+        fail .PixelCountMismatch
+    }
+    let texels: Vec<Texel> = Vec.with_capacity<Texel>(count)
+    let i: u64 = 0u64
+    while i < count {
+        let base: u64 = i * 4u64
+        texels.push(Texel {
+            r: img.pixels[base],
+            g: img.pixels[base + 1u64],
+            b: img.pixels[base + 2u64],
+            a: img.pixels[base + 3u64],
+        })
+        i += 1u64
+    }
+    reg.create_rgba(img.w, img.h, move texels, color_space, sampler)?
+}
+
+/// Decodes encoded image bytes (PNG, JPEG, WebP, GIF, BMP) with default `image.Caps` and registers the texture.
+pub fn TextureRegistry.decode_bytes(
+    mut reg: TextureRegistry,
+    bytes: [u8],
+    color_space: TextureColorSpace,
+    sampler: TextureSampler,
+) -> TextureId needs {} fails { TextureError } {
+    reg.decode_bytes_with_caps(bytes, image.Caps {}, color_space, sampler)?
+}
+
+/// Decodes encoded image bytes with explicit `image.Caps` limits and registers the texture.
+pub fn TextureRegistry.decode_bytes_with_caps(
+    mut reg: TextureRegistry,
+    bytes: [u8],
+    caps: image.Caps,
+    color_space: TextureColorSpace,
+    sampler: TextureSampler,
+) -> TextureId needs {} fails { TextureError } {
+    let img: image.Image = image.decode(bytes, caps) catch {
+        cause => fail .DecodeFailed { cause }
+    }
+    reg.create_from_image(img, color_space, sampler)?
+}
+
+/// Updates the sampler state of a live texture, bumping its revision and queueing an upload sync event.
+pub fn TextureRegistry.set_sampler(
+    mut reg: TextureRegistry,
+    id: TextureId,
+    sampler: TextureSampler,
+) needs {} fails { TextureError } {
+    if id.generation == 0u32 {
+        fail .StaleGeneration
+    }
+    if id.index.to_u64() >= reg.slots.len() {
+        fail .InvalidIndex
+    }
+    let idx: u64 = id.index.to_u64()
+    if !reg.slots[idx].alive || reg.slots[idx].generation != id.generation {
+        fail .StaleGeneration
+    }
+    let next_rev: u32 = if reg.slots[idx].meta.revision == std.u32.MAX {
+        1u32
+    } else {
+        reg.slots[idx].meta.revision + 1u32
+    }
+    let old_meta: TextureMeta = reg.slots[idx].meta
+    reg.slots[idx].meta = TextureMeta {
+        width: old_meta.width,
+        height: old_meta.height,
+        color_space: old_meta.color_space,
+        sampler,
+        revision: next_rev,
+    }
+    reg.pending_uploads.push(TextureUploadEntry {
+        id,
+        kind: .Upload,
+        revision: next_rev,
+    })
+}
+
+/// Removes a live texture, queueing a removal event and recycling its slot unless `max_generation` is reached.
+pub fn TextureRegistry.remove(mut reg: TextureRegistry, id: TextureId) needs {} fails { TextureError } {
+    if id.generation == 0u32 {
+        fail .StaleGeneration
+    }
+    if id.index.to_u64() >= reg.slots.len() {
+        fail .InvalidIndex
+    }
+    let idx: u64 = id.index.to_u64()
+    if !reg.slots[idx].alive || reg.slots[idx].generation != id.generation {
+        fail .StaleGeneration
+    }
+    let rev: u32 = if reg.slots[idx].meta.revision == std.u32.MAX {
+        1u32
+    } else {
+        reg.slots[idx].meta.revision + 1u32
+    }
+    let cur_gen: u32 = reg.slots[idx].generation
+    if cur_gen < reg.max_generation {
+        reg.slots[idx] = TextureSlot {
+            generation: cur_gen + 1u32,
+            alive: false,
+            meta: empty_meta(),
+            pixels: [],
+        }
+        reg.free_list.push(id.index)
+    } else {
+        reg.slots[idx] = TextureSlot {
+            generation: cur_gen,
+            alive: false,
+            meta: empty_meta(),
+            pixels: [],
+        }
+    }
+    reg.alive -= 1u32
+    reg.pending_uploads.push(TextureUploadEntry {
+        id,
+        kind: .Remove,
+        revision: rev,
+    })
+}
+
+/// Returns `true` if `id` refers to a currently live texture.
+pub fn TextureRegistry.is_alive(reg: TextureRegistry, id: TextureId) -> bool needs {} {
+    if id.generation == 0u32 || id.index.to_u64() >= reg.slots.len() {
+        return false
+    }
+    let idx: u64 = id.index.to_u64()
+    reg.slots[idx].alive && reg.slots[idx].generation == id.generation
+}
+
+/// Returns the number of currently live textures in `reg`.
+pub fn TextureRegistry.alive_count(reg: TextureRegistry) -> u32 needs {} {
+    reg.alive
+}
+
+/// Returns the total number of slots allocated so far (live, free, or retired).
+pub fn TextureRegistry.slot_count(reg: TextureRegistry) -> u32 needs {} {
+    reg.slots.len().to_u32()
+}
+
+/// Returns metadata for `id`, or `.None` if `id` is procedural, dead, or out of range.
+pub fn TextureRegistry.meta(reg: TextureRegistry, id: TextureId) -> Option<TextureMeta> needs {} {
+    if !reg.is_alive(id) {
+        return .None
+    }
+    .Some(reg.slots[id.index.to_u64()].meta)
+}
+
+/// Borrows the contiguous typed `Texel` slice for `id`, or `.None` if not live.
+pub fn TextureRegistry.pixels_view(reg: TextureRegistry, id: TextureId) -> Option<[Texel]> needs {} {
+    if !reg.is_alive(id) {
+        return .None
+    }
+    .Some(reg.slots[id.index.to_u64()].pixels.view_of())
+}
+
+/// Resolves a 1-based draw-list `atlas_id` to its live `TextureId`, returning `.None` for `0` or dead slots.
+pub fn TextureRegistry.resolve_slot(reg: TextureRegistry, atlas_id: u32) -> Option<TextureId> needs {} {
+    if atlas_id == plasma.rhi.drawlist.TEXTURE_ID_PROCEDURAL_ATLAS {
+        return .None
+    }
+    let index: u32 = atlas_id - 1u32
+    let idx: u64 = index.to_u64()
+    if idx >= reg.slots.len() || !reg.slots[idx].alive {
+        return .None
+    }
+    .Some(TextureId { index, generation: reg.slots[idx].generation })
+}
+
+// --- Pure Software Texture Sampling (`needs {}`) ---
+
+priv fn wrap_uv(t: f32, wrap: TextureWrap) -> f32 needs {} {
+    if std.f32.is_nan(t) {
+        return 0.0f32
+    }
+    match wrap {
+        .ClampToEdge => std.f32.clamp(t, 0.0f32, 1.0f32)
+        .Repeat => {
+            let f: f32 = t - std.f32.floor(t)
+            if f >= 1.0f32 || f < 0.0f32 {
+                0.0f32
+            } else {
+                f
+            }
+        }
+        .MirroredRepeat => {
+            let period: f32 = std.f32.floor(t)
+            let frac: f32 = t - period
+            let parity: f32 = period - 2.0f32 * std.f32.floor(period * 0.5f32)
+            let mirrored: f32 = if parity >= 0.5f32 {
+                1.0f32 - frac
+            } else {
+                frac
+            }
+            std.f32.clamp(mirrored, 0.0f32, 1.0f32)
+        }
+    }
+}
+
+priv fn wrap_texel_coord(coord: i32, size: u32, wrap: TextureWrap) -> u32 needs {} {
+    if size <= 1u32 {
+        return 0u32
+    }
+    let s: i32 = size.to_i32()
+    match wrap {
+        .ClampToEdge => {
+            if coord <= 0i32 {
+                0u32
+            } else if coord >= s - 1i32 {
+                size - 1u32
+            } else {
+                coord.to_u32()
+            }
+        }
+        .Repeat => {
+            let m: i32 = ((coord % s) + s) % s
+            m.to_u32()
+        }
+        .MirroredRepeat => {
+            let two_s: i32 = s * 2i32
+            let m: i32 = ((coord % two_s) + two_s) % two_s
+            if m < s {
+                m.to_u32()
+            } else {
+                (two_s - 1i32 - m).to_u32()
+            }
+        }
+    }
+}
+
+priv fn lerp_u8_bilinear(c00: u8, c10: u8, c01: u8, c11: u8, tx: f32, ty: f32) -> u8 needs {} {
+    let top: f32 = std.f32.lerp(c00.to_f32(), c10.to_f32(), tx)
+    let bot: f32 = std.f32.lerp(c01.to_f32(), c11.to_f32(), tx)
+    let val: f32 = std.f32.lerp(top, bot, ty)
+    std.f32.clamp(std.f32.round(val), 0.0f32, 255.0f32).to_u8()
+}
+
+/// Samples a live texture at normalized `(u, v)` using its configured `TextureSampler`.
+pub fn TextureRegistry.sample(reg: TextureRegistry, id: TextureId, u: f32, v: f32) -> Option<Texel> needs {} {
+    if !reg.is_alive(id) {
+        return .None
+    }
+    let idx: u64 = id.index.to_u64()
+    let meta: TextureMeta = reg.slots[idx].meta
+    let w: u32 = meta.width
+    let h: u32 = meta.height
+    let wu: f32 = wrap_uv(u, meta.sampler.wrap_u)
+    let wv: f32 = wrap_uv(v, meta.sampler.wrap_v)
+
+    match meta.sampler.filter {
+        .Nearest => {
+            let raw_x: u32 = std.f32.floor(wu * w.to_f32()).to_u32_sat()
+            let raw_y: u32 = std.f32.floor(wv * h.to_f32()).to_u32_sat()
+            let x: u32 = if raw_x >= w { w - 1u32 } else { raw_x }
+            let y: u32 = if raw_y >= h { h - 1u32 } else { raw_y }
+            .Some(reg.slots[idx].pixels[y.to_u64() * w.to_u64() + x.to_u64()])
+        }
+        .Linear => {
+            let fx: f32 = wu * w.to_f32() - 0.5f32
+            let fy: f32 = wv * h.to_f32() - 0.5f32
+            let x0_f: f32 = std.f32.floor(fx)
+            let y0_f: f32 = std.f32.floor(fy)
+            let tx: f32 = fx - x0_f
+            let ty: f32 = fy - y0_f
+            let ix0: i32 = x0_f.to_i32_sat()
+            let iy0: i32 = y0_f.to_i32_sat()
+            let x0: u32 = wrap_texel_coord(ix0, w, meta.sampler.wrap_u)
+            let x1: u32 = wrap_texel_coord(ix0 + 1i32, w, meta.sampler.wrap_u)
+            let y0: u32 = wrap_texel_coord(iy0, h, meta.sampler.wrap_v)
+            let y1: u32 = wrap_texel_coord(iy0 + 1i32, h, meta.sampler.wrap_v)
+            let w64: u64 = w.to_u64()
+            let c00: Texel = reg.slots[idx].pixels[y0.to_u64() * w64 + x0.to_u64()]
+            let c10: Texel = reg.slots[idx].pixels[y0.to_u64() * w64 + x1.to_u64()]
+            let c01: Texel = reg.slots[idx].pixels[y1.to_u64() * w64 + x0.to_u64()]
+            let c11: Texel = reg.slots[idx].pixels[y1.to_u64() * w64 + x1.to_u64()]
+            .Some(Texel {
+                r: lerp_u8_bilinear(c00.r, c10.r, c01.r, c11.r, tx, ty),
+                g: lerp_u8_bilinear(c00.g, c10.g, c01.g, c11.g, tx, ty),
+                b: lerp_u8_bilinear(c00.b, c10.b, c01.b, c11.b, tx, ty),
+                a: lerp_u8_bilinear(c00.a, c10.a, c01.a, c11.a, tx, ty),
+            })
+        }
+    }
+}
+
+/// Resolves a 1-based `atlas_id` and samples that texture at normalized `(u, v)`.
+pub fn TextureRegistry.sample_slot(
+    reg: TextureRegistry,
+    atlas_id: u32,
+    u: f32,
+    v: f32,
+) -> Option<Texel> needs {} {
+    let .Some(id) = reg.resolve_slot(atlas_id) else {
+        return .None
+    }
+    reg.sample(id, u, v)
+}
+
+// --- Pending Upload Queue ---
+
+/// Returns the number of pending upload/removal events awaiting backend synchronization.
+pub fn TextureRegistry.pending_upload_count(reg: TextureRegistry) -> u64 needs {} {
+    reg.pending_uploads.len()
+}
+
+/// Borrows the pending upload/removal event slice in chronological order.
+pub fn TextureRegistry.pending_uploads_view(reg: TextureRegistry) -> [TextureUploadEntry] needs {} {
+    reg.pending_uploads.view_of()
+}
+
+/// Clears all pending upload/removal events after the backend has processed them.
+pub fn TextureRegistry.clear_pending_uploads(mut reg: TextureRegistry) needs {} {
+    reg.pending_uploads.clear()
+}
+
+/// Marks every currently live texture as needing upload (e.g. after GPU device loss).
+pub fn TextureRegistry.mark_all_dirty(mut reg: TextureRegistry) needs {} {
+    reg.pending_uploads.clear()
+    let i: u64 = 0u64
+    let n: u64 = reg.slots.len()
+    while i < n {
+        if reg.slots[i].alive {
+            reg.pending_uploads.push(TextureUploadEntry {
+                id: TextureId {
+                    index: i.to_u32(),
+                    generation: reg.slots[i].generation,
+                },
+                kind: .Upload,
+                revision: reg.slots[i].meta.revision,
+            })
+        }
+        i += 1u64
+    }
+}
