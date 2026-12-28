@@ -273,6 +273,7 @@ pub struct AppConfig {
     pub clear_rgba: u32
     pub tick_rate_hz: u32
     pub render_settings_3d: plasma.render_3d.RenderSettings3D
+    pub post_fx_preset: plasma.rhi.drawlist.PostFxPreset
     pub light_dir: plasma.math.Vec3
     pub floor_y: f32
 }
@@ -286,6 +287,7 @@ pub fn AppConfig.default() -> AppConfig needs {} {
         clear_rgba: default_clear_rgba(),
         tick_rate_hz: 60u32,
         render_settings_3d: plasma.render_3d.RenderSettings3D.default(),
+        post_fx_preset: .Standard,
         light_dir: plasma.math.Vec3.new(0.35f32, 0.9f32, 0.45f32),
         floor_y: -0.55f32,
     }
@@ -322,6 +324,15 @@ pub fn AppConfig.with_render_settings_3d(
     settings: plasma.render_3d.RenderSettings3D,
 ) -> AppConfig needs {} {
     cfg.render_settings_3d = settings
+    move cfg
+}
+
+/// Sets the 3D post-processing preset on `cfg`.
+pub fn AppConfig.with_post_fx_preset(
+    move cfg: AppConfig,
+    preset: plasma.rhi.drawlist.PostFxPreset,
+) -> AppConfig needs {} {
+    cfg.post_fx_preset = preset
     move cfg
 }
 
@@ -535,6 +546,17 @@ pub fn App.set_exposure_3d(mut app: App, exposure: f32) needs {} {
     app.dirty = true
 }
 
+/// Sets the 3D post-processing preset and marks the frame dirty.
+pub fn App.set_post_fx_preset(mut app: App, preset: plasma.rhi.drawlist.PostFxPreset) needs {} {
+    app.config.post_fx_preset = preset
+    app.dirty = true
+}
+
+/// Returns the active 3D post-processing preset.
+pub fn App.post_fx_preset(app: App) -> plasma.rhi.drawlist.PostFxPreset needs {} {
+    app.config.post_fx_preset
+}
+
 /// Ingests a `KeyboardEvent` into `app.keyboard` and marks the frame dirty.
 pub fn App.ingest_key(mut app: App, ev: plasma.input.KeyboardEvent) needs {} {
     app.keyboard.ingest(ev)
@@ -659,6 +681,10 @@ pub fn App.render_frame(
             let .Some(cam_3d) = cam.to_camera_3d(vw, vh) else {
                 fail .NoActiveCamera
             }
+            let chain: Vec<plasma.rhi.drawlist.PostFxPass> = app.config.post_fx_preset.to_chain(
+                app.config.render_settings_3d.exposure,
+            )
+            app.draw_list_3d.set_post_fx_chain(chain.view_of())
             plasma.render_3d.sys_build_draw_list_3d_with_registry(
                 app.transforms_3d,
                 app.meshes_3d,

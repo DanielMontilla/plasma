@@ -588,6 +588,7 @@ pub struct DrawList3D {
     priv instances: Vec<plasma.rhi.drawlist.Instance3D>
     priv sections: Vec<plasma.rhi.drawlist.DrawListSectionDesc>
     priv shader_bindings: Vec<plasma.rhi.drawlist.ShaderMaterialBinding>
+    priv post_fx: Vec<plasma.rhi.drawlist.PostFxPass>
     priv frustum: plasma.math.Frustum
 }
 
@@ -646,8 +647,9 @@ pub fn DrawList3D.with_capacity(cap: u64) -> DrawList3D needs {} {
         header: default_header_3d(),
         uniforms: default_uniforms_3d(),
         instances: Vec.with_capacity(cap),
-        sections: Vec.with_capacity(4u64),
+        sections: Vec.with_capacity(5u64),
         shader_bindings: Vec.with_capacity(16u64),
+        post_fx: Vec.with_capacity(8u64),
         frustum: plasma.math.Frustum.invalid(),
     }
 }
@@ -742,9 +744,28 @@ pub fn DrawList3D.push_instance_with_shader(
     list.instances.push(move item)
 }
 
-/// Finalizes the frame, aligning `total_bytes` to `plasma.rhi.WEBGPU_ROW_ALIGN`, incrementing `revision`,
-/// and synchronizing instance counts in the header and uniform block.
-pub fn DrawList3D.finish_frame(mut list: DrawList3D) needs {} {
+/// Replaces the persistent post-processing pass chain applied after 3D rendering.
+pub fn DrawList3D.set_post_fx_chain(
+    mut list: DrawList3D,
+    passes: [plasma.rhi.drawlist.PostFxPass],
+) needs {} {
+    list.post_fx.clear()
+    for i in 0..passes.len() {
+        list.post_fx.push(passes[i])
+    }
+}
+
+/// Clears the persistent post-processing pass chain.
+pub fn DrawList3D.clear_post_fx(mut list: DrawList3D) needs {} {
+    list.post_fx.clear()
+}
+
+/// Borrows the persistent post-processing pass chain.
+pub fn DrawList3D.post_fx_view(list: DrawList3D) -> [plasma.rhi.drawlist.PostFxPass] needs {} {
+    list.post_fx.view_of()
+}
+
+priv fn finalize_frame_core_3d(mut list: DrawList3D) -> u32 needs {} {
     let count: u32 = list.instances.len().to_u32()
     let raw_bytes: u32 = plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES + count * plasma.rhi.drawlist.INSTANCE_3D_BYTES
     let aligned_bytes: u32 = plasma.rhi.align_up_u32(raw_bytes, plasma.rhi.WEBGPU_ROW_ALIGN) ?? raw_bytes
@@ -762,101 +783,110 @@ pub fn DrawList3D.finish_frame(mut list: DrawList3D) needs {} {
     list.header.section_count = 0u32
     list.sections.clear()
 
-    let shader_len: u64 = list.shader_bindings.len()
-    if shader_len > 0u64 {
-        let align: u32 = plasma.rhi.WEBGPU_ROW_ALIGN
-        let section_table_off: u32 = aligned_bytes
-        let after_table: u32 = section_table_off + plasma.rhi.drawlist.DRAW_LIST_SECTION_DESC_BYTES
-        let payload_off: u32 = plasma.rhi.align_up_u32(after_table, align) ?? after_table
-        let shader_count: u32 = shader_len.to_u32()
-        let payload_bytes: u32 = shader_count * plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES
-        list.sections.push(plasma.rhi.drawlist.DrawListSectionDesc {
-            kind: plasma.rhi.drawlist.SECTION_KIND_SHADER_MATERIALS_3D,
-            offset_bytes: payload_off,
-            count: shader_count,
-            stride_bytes: plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES,
-        })
-        list.header.section_table_offset_bytes = section_table_off
-        list.header.section_count = 1u32
-        list.header.total_bytes = plasma.rhi.align_up_u32(payload_off + payload_bytes, align) ?? (payload_off + payload_bytes)
-    }
-
     list.uniforms.instance_count = count
+    aligned_bytes
 }
 
-/// Finalizes the frame and records 256-byte-aligned mesh, vertex, and index section descriptors when `registry` is non-empty.
-pub fn DrawList3D.finish_frame_with_registry(mut list: DrawList3D, registry: MeshRegistry) needs {} {
-    list.finish_frame()
-    if registry.is_empty() {
+priv fn append_sections_3d(mut list: DrawList3D, registry: MeshRegistry) needs {} {
+    let has_mesh: bool = !registry.is_empty()
+    let has_shader: bool = list.shader_bindings.len() > 0u64
+    let has_post_fx: bool = !list.post_fx.is_empty()
+    let mesh_count: u32 = if has_mesh { 3u32 } else { 0u32 }
+    let shader_count: u32 = if has_shader { 1u32 } else { 0u32 }
+    let post_fx_count: u32 = if has_post_fx { 1u32 } else { 0u32 }
+    let total_sections: u32 = mesh_count + shader_count + post_fx_count
+    if total_sections == 0u32 {
         return
     }
-    list.sections.clear()
 
     let align: u32 = plasma.rhi.WEBGPU_ROW_ALIGN
-    let count: u32 = list.instances.len().to_u32()
-    let base_bytes: u32 = plasma.rhi.drawlist.INSTANCE_3D_OFFSET_BYTES + count * plasma.rhi.drawlist.INSTANCE_3D_BYTES
-    let section_table_off: u32 = plasma.rhi.align_up_u32(base_bytes, align) ?? base_bytes
-    let has_shader: bool = list.shader_bindings.len() > 0u64
-    let section_count: u32 = if has_shader { 4u32 } else { 3u32 }
-    let section_table_bytes: u32 = section_count * plasma.rhi.drawlist.DRAW_LIST_SECTION_DESC_BYTES
-    let descs_off: u32 = plasma.rhi.align_up_u32(section_table_off + section_table_bytes, align) ?? (section_table_off + section_table_bytes)
-    let descs_count: u32 = registry.descs_view().len().to_u32()
-    let descs_bytes: u32 = descs_count * plasma.rhi.drawlist.MESH_DESC_3D_BYTES
+    let section_table_off: u32 = list.header.total_bytes
+    let section_table_bytes: u32 = total_sections * plasma.rhi.drawlist.DRAW_LIST_SECTION_DESC_BYTES
+    let mut cursor: u32 = plasma.rhi.align_up_u32(section_table_off + section_table_bytes, align)
+        ?? (section_table_off + section_table_bytes)
 
-    let verts_off: u32 = plasma.rhi.align_up_u32(descs_off + descs_bytes, align) ?? (descs_off + descs_bytes)
-    let verts_count: u32 = registry.vertices_view().len().to_u32()
-    let verts_bytes: u32 = verts_count * plasma.rhi.drawlist.VERTEX_3D_BYTES
+    if has_mesh {
+        let descs_off: u32 = cursor
+        let descs_count: u32 = registry.descs_view().len().to_u32()
+        let descs_bytes: u32 = descs_count * plasma.rhi.drawlist.MESH_DESC_3D_BYTES
+        cursor = plasma.rhi.align_up_u32(descs_off + descs_bytes, align) ?? (descs_off + descs_bytes)
 
-    let indices_off: u32 = plasma.rhi.align_up_u32(verts_off + verts_bytes, align) ?? (verts_off + verts_bytes)
-    let indices_count: u32 = registry.indices_view().len().to_u32()
-    let indices_bytes: u32 = indices_count * 4u32
+        let verts_off: u32 = cursor
+        let verts_count: u32 = registry.vertices_view().len().to_u32()
+        let verts_bytes: u32 = verts_count * plasma.rhi.drawlist.VERTEX_3D_BYTES
+        cursor = plasma.rhi.align_up_u32(verts_off + verts_bytes, align) ?? (verts_off + verts_bytes)
 
-    let end_bytes: u32 = plasma.rhi.align_up_u32(indices_off + indices_bytes, align) ?? (indices_off + indices_bytes)
+        let indices_off: u32 = cursor
+        let indices_count: u32 = registry.indices_view().len().to_u32()
+        let indices_bytes: u32 = indices_count * 4u32
+        cursor = plasma.rhi.align_up_u32(indices_off + indices_bytes, align) ?? (indices_off + indices_bytes)
 
-    list.sections.push(
-        plasma.rhi.drawlist.DrawListSectionDesc {
+        list.sections.push(plasma.rhi.drawlist.DrawListSectionDesc {
             kind: plasma.rhi.drawlist.SECTION_KIND_MESH_DESCS_3D,
             offset_bytes: descs_off,
             count: descs_count,
             stride_bytes: plasma.rhi.drawlist.MESH_DESC_3D_BYTES,
-        },
-    )
-    list.sections.push(
-        plasma.rhi.drawlist.DrawListSectionDesc {
+        })
+        list.sections.push(plasma.rhi.drawlist.DrawListSectionDesc {
             kind: plasma.rhi.drawlist.SECTION_KIND_VERTICES_3D,
             offset_bytes: verts_off,
             count: verts_count,
             stride_bytes: plasma.rhi.drawlist.VERTEX_3D_BYTES,
-        },
-    )
-    list.sections.push(
-        plasma.rhi.drawlist.DrawListSectionDesc {
+        })
+        list.sections.push(plasma.rhi.drawlist.DrawListSectionDesc {
             kind: plasma.rhi.drawlist.SECTION_KIND_INDICES_3D,
             offset_bytes: indices_off,
             count: indices_count,
             stride_bytes: 4u32,
-        },
-    )
+        })
+    }
 
-    let mut_total: u32 = end_bytes
     if has_shader {
-        let shader_count: u32 = list.shader_bindings.len().to_u32()
-        let payload_off: u32 = end_bytes
-        let payload_bytes: u32 = shader_count * plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES
-        list.sections.push(
-            plasma.rhi.drawlist.DrawListSectionDesc {
-                kind: plasma.rhi.drawlist.SECTION_KIND_SHADER_MATERIALS_3D,
-                offset_bytes: payload_off,
-                count: shader_count,
-                stride_bytes: plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES,
-            },
-        )
-        mut_total = plasma.rhi.align_up_u32(payload_off + payload_bytes, align) ?? (payload_off + payload_bytes)
+        let shader_off: u32 = cursor
+        let bindings_count: u32 = list.shader_bindings.len().to_u32()
+        let bindings_bytes: u32 = bindings_count * plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES
+        cursor = plasma.rhi.align_up_u32(shader_off + bindings_bytes, align) ?? (shader_off + bindings_bytes)
+        list.sections.push(plasma.rhi.drawlist.DrawListSectionDesc {
+            kind: plasma.rhi.drawlist.SECTION_KIND_SHADER_MATERIALS_3D,
+            offset_bytes: shader_off,
+            count: bindings_count,
+            stride_bytes: plasma.rhi.drawlist.SHADER_MATERIAL_BINDING_BYTES,
+        })
+    }
+
+    if has_post_fx {
+        let passes_off: u32 = cursor
+        let passes_count: u32 = list.post_fx.len().to_u32()
+        let passes_bytes: u32 = passes_count * plasma.rhi.drawlist.POST_FX_PASS_BYTES
+        cursor = plasma.rhi.align_up_u32(passes_off + passes_bytes, align) ?? (passes_off + passes_bytes)
+        list.sections.push(plasma.rhi.drawlist.DrawListSectionDesc {
+            kind: plasma.rhi.drawlist.SECTION_KIND_POST_FX_3D,
+            offset_bytes: passes_off,
+            count: passes_count,
+            stride_bytes: plasma.rhi.drawlist.POST_FX_PASS_BYTES,
+        })
     }
 
     list.header.section_table_offset_bytes = section_table_off
-    list.header.section_count = section_count
-    list.header.total_bytes = mut_total
+    list.header.section_count = total_sections
+    list.header.total_bytes = cursor
+}
+
+/// Finalizes the frame, aligning `total_bytes` to `plasma.rhi.WEBGPU_ROW_ALIGN`, incrementing `revision`,
+/// synchronizing instance counts, and emitting shader material and post-FX sections when configured.
+pub fn DrawList3D.finish_frame(mut list: DrawList3D) needs {} {
+    let _base: u32 = finalize_frame_core_3d(mut list)
+    if list.shader_bindings.len() == 0u64 && list.post_fx.is_empty() {
+        return
+    }
+    let empty_registry: MeshRegistry = MeshRegistry.new()
+    append_sections_3d(mut list, empty_registry)
+}
+
+/// Finalizes the frame and records 256-byte-aligned mesh, vertex, index, shader material, and post-FX section descriptors.
+pub fn DrawList3D.finish_frame_with_registry(mut list: DrawList3D, registry: MeshRegistry) needs {} {
+    let _base: u32 = finalize_frame_core_3d(mut list)
+    append_sections_3d(mut list, registry)
 }
 
 /// Borrows the finalized custom-shader material bindings for the frame.
