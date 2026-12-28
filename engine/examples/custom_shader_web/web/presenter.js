@@ -7,8 +7,8 @@
 
 const FRAME_BYTES = 32;
 
-function readExport(memory, ptr, length) {
-  return new Uint8Array(memory.buffer, ptr, length).slice();
+function readExport(buffer, ptr, length) {
+  return new Uint8Array(buffer, ptr, length).slice();
 }
 
 export async function mountCustomShaderWeb({
@@ -49,7 +49,7 @@ export async function mountCustomShaderWeb({
   }
 
   try {
-    const memory = exports.memory.buffer;
+    const memoryBuffer = exports.memory.buffer;
     const base = exports.customshader_ptr(handle) >>> 0;
     const wgslLen = exports.customshader_wgsl_len(handle) >>> 0;
     const frameOffset = exports.customshader_frame_offset(handle) >>> 0;
@@ -58,9 +58,13 @@ export async function mountCustomShaderWeb({
     const width = exports.customshader_width(handle) >>> 0;
     const height = exports.customshader_height(handle) >>> 0;
 
-    const wgsl = new TextDecoder().decode(readExport(memory, base, wgslLen));
-    const frameBytes = readExport(memory, base + frameOffset, FRAME_BYTES);
-    const paramsBytes = readExport(memory, base + paramsOffset, paramsLen);
+    const wgsl = new TextDecoder().decode(readExport(memoryBuffer, base, wgslLen));
+    const frameBytes = readExport(memoryBuffer, base + frameOffset, FRAME_BYTES);
+    const paramsBytes = readExport(memoryBuffer, base + paramsOffset, paramsLen);
+
+    if (wgslLen === 0 || paramsLen === 0) {
+      throw new Error("Custom shader host returned empty WGSL or params");
+    }
 
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
