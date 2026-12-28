@@ -65,7 +65,7 @@
 
 /* 3D draw-list ABI constants. */
 #define PLASMA_DRAW_LIST_3D_MAGIC 0x504C3347u /* "PL3G" */
-#define PLASMA_DRAW_LIST_3D_VERSION 1u
+#define PLASMA_DRAW_LIST_3D_VERSION 2u
 #define PLASMA_MESH_KIND_BOX 0u
 #define PLASMA_MESH_KIND_SPHERE 1u
 #define PLASMA_MESH_KIND_CUSTOM 2u
@@ -192,6 +192,25 @@ typedef struct PlasmaDrawList3DHeader {
     uint32_t section_count;
 } PlasmaDrawList3DHeader;
 
+typedef struct PlasmaPunctualLight3D {
+    float position_x;
+    float position_y;
+    float position_z;
+    float kind;
+    float direction_x;
+    float direction_y;
+    float direction_z;
+    float range;
+    float color_r;
+    float color_g;
+    float color_b;
+    float intensity;
+    float inner_cone_cos;
+    float outer_cone_cos;
+    float pad0;
+    float pad1;
+} PlasmaPunctualLight3D;
+
 typedef struct PlasmaSceneUniforms3D {
     float view_proj[16];
     float camera_pos_x;
@@ -210,6 +229,15 @@ typedef struct PlasmaSceneUniforms3D {
     float viewport_h;
     float time_sec;
     uint32_t instance_count;
+    float ambient_r;
+    float ambient_g;
+    float ambient_b;
+    float ambient_intensity;
+    PlasmaPunctualLight3D lights[4];
+    uint32_t light_count;
+    uint32_t pbr_flags;
+    uint32_t pad0;
+    uint32_t pad1;
 } PlasmaSceneUniforms3D;
 
 typedef struct PlasmaInstance3D {
@@ -218,6 +246,10 @@ typedef struct PlasmaInstance3D {
     uint32_t mesh_kind;
     uint32_t material_flags;
     uint32_t mesh_id;
+    uint32_t material_id;
+    uint32_t pad0;
+    uint32_t pad1;
+    uint32_t pad2;
 } PlasmaInstance3D;
 
 typedef struct PlasmaMeshDesc3D {
@@ -250,8 +282,9 @@ static_assert(sizeof(PlasmaInstance2D) == 64, "PlasmaInstance2D must be 64 bytes
 static_assert(sizeof(PlasmaTextureUploadDesc) == 48, "PlasmaTextureUploadDesc must be 48 bytes");
 static_assert(sizeof(PlasmaTexel) == 4, "PlasmaTexel must be 4 bytes");
 static_assert(sizeof(PlasmaDrawList3DHeader) == 64, "PlasmaDrawList3DHeader must be 64 bytes");
-static_assert(sizeof(PlasmaSceneUniforms3D) == 128, "PlasmaSceneUniforms3D must be 128 bytes");
-static_assert(sizeof(PlasmaInstance3D) == 80, "PlasmaInstance3D must be 80 bytes");
+static_assert(sizeof(PlasmaPunctualLight3D) == 64, "PlasmaPunctualLight3D must be 64 bytes");
+static_assert(sizeof(PlasmaSceneUniforms3D) == 416, "PlasmaSceneUniforms3D must be 416 bytes");
+static_assert(sizeof(PlasmaInstance3D) == 96, "PlasmaInstance3D must be 96 bytes");
 static_assert(sizeof(PlasmaMeshDesc3D) == 16, "PlasmaMeshDesc3D must be 16 bytes");
 static_assert(sizeof(PlasmaVertex3D) == 48, "PlasmaVertex3D must be 48 bytes");
 
@@ -277,6 +310,10 @@ static_assert(offsetof(PlasmaInstance3D, rgba) == 64, "PlasmaInstance3D.rgba off
 static_assert(offsetof(PlasmaInstance3D, mesh_kind) == 68, "PlasmaInstance3D.mesh_kind offset");
 static_assert(offsetof(PlasmaInstance3D, material_flags) == 72, "PlasmaInstance3D.material_flags offset");
 static_assert(offsetof(PlasmaInstance3D, mesh_id) == 76, "PlasmaInstance3D.mesh_id offset");
+static_assert(offsetof(PlasmaInstance3D, material_id) == 80, "PlasmaInstance3D.material_id offset");
+static_assert(offsetof(PlasmaSceneUniforms3D, ambient_r) == 128, "PlasmaSceneUniforms3D.ambient_r offset");
+static_assert(offsetof(PlasmaSceneUniforms3D, lights) == 144, "PlasmaSceneUniforms3D.lights offset");
+static_assert(offsetof(PlasmaSceneUniforms3D, light_count) == 400, "PlasmaSceneUniforms3D.light_count offset");
 static_assert(offsetof(PlasmaMeshDesc3D, first_index) == 8, "PlasmaMeshDesc3D.first_index offset");
 static_assert(offsetof(PlasmaVertex3D, normal_x) == 12, "PlasmaVertex3D.normal_x offset");
 static_assert(offsetof(PlasmaVertex3D, uv_x) == 24, "PlasmaVertex3D.uv_x offset");
@@ -317,7 +354,7 @@ int32_t plasma_macos_present_3d(uint64_t handle,
  * `plasma3d_fs`. Buffer bindings: vertex(0) = flat PlasmaMacVertex3D array
  * (48-byte stride, `vertex_id` indexed), vertex/fragment(1) = one
  * PlasmaMacInstance3D at [0] (80-byte stride), vertex/fragment(2) =
- * PlasmaMacScene3D (144 bytes: uint4 flags + PlasmaSceneUniforms3D).
+ * PlasmaMacScene3D (432 bytes: uint4 flags + PlasmaSceneUniforms3D).
  * `plasma3d_fs` receives `bool front_facing [[front_facing]]`; front faces are
  * counter-clockwise with `out.position = float4(clip.x, clip.y, clip.z, clip.w)`.
  * On compile failure the previous 3D pipeline stays active and a nonzero value

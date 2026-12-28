@@ -24,7 +24,7 @@
  *     offset 112: vec4 clear (header clear color RGBA / 255)
  *     offset 128: float viewport_w, viewport_h, time_sec
  *     offset 140: uint instance_count
- *     offset 144: Instance3D instances[] (stride 80):
+ *     offset 432: Instance3D instances[] (stride 96):
  *       mat4 model; uvec4(rgba, mesh_kind, material_flags, mesh_id)
  *   no push constants; gl_InstanceIndex selects the instance record.
  *   built-in varyings: location 0 v_world_pos, location 1 v_world_normal,
@@ -738,6 +738,7 @@ static const char *const BUILTIN_3D_VERTEX_GLSL =
     "struct Instance3D {\n"
     "    mat4 model;\n"
     "    uvec4 data;\n"
+    "    uvec4 extra;\n"
     "};\n"
     "layout(std430, set = 1, binding = 0) readonly buffer PlasmaScene3DBlock {\n"
     "    uvec4 header_flags;\n"
@@ -749,6 +750,9 @@ static const char *const BUILTIN_3D_VERTEX_GLSL =
     "    float viewport_h;\n"
     "    float time_sec;\n"
     "    uint instance_count;\n"
+    "    vec4 ambient;\n"
+    "    vec4 lights[16];\n"
+    "    uvec4 light_meta;\n"
     "    Instance3D instances[];\n"
     "} scene3d;\n"
     "layout(location = 0) in vec3 a_pos;\n"
@@ -779,6 +783,7 @@ static const char *const BUILTIN_3D_FRAGMENT_GLSL =
     "struct Instance3D {\n"
     "    mat4 model;\n"
     "    uvec4 data;\n"
+    "    uvec4 extra;\n"
     "};\n"
     "layout(set = 0, binding = 0) uniform sampler2D u_texture;\n"
     "layout(std430, set = 1, binding = 0) readonly buffer PlasmaScene3DBlock {\n"
@@ -791,6 +796,9 @@ static const char *const BUILTIN_3D_FRAGMENT_GLSL =
     "    float viewport_h;\n"
     "    float time_sec;\n"
     "    uint instance_count;\n"
+    "    vec4 ambient;\n"
+    "    vec4 lights[16];\n"
+    "    uvec4 light_meta;\n"
     "    Instance3D instances[];\n"
     "} scene3d;\n"
     "layout(location = 0) in vec3 v_world_pos;\n"
@@ -1869,10 +1877,11 @@ static int ensure_instance_buffer(Context *c, size_t count) {
 
 static int ensure_instance3d_buffer(Context *c, size_t count) {
     size_t safe_count = count > 0u ? count : 1u;
-    if (safe_count > (SIZE_MAX - 144u) / 80u) {
+    const size_t header_bytes = 16u + sizeof(PlasmaSceneUniforms3D);
+    if (safe_count > (SIZE_MAX - header_bytes) / sizeof(PlasmaInstance3D)) {
         return 0;
     }
-    VkDeviceSize needed = (VkDeviceSize)(144u + safe_count * 80u);
+    VkDeviceSize needed = (VkDeviceSize)(header_bytes + safe_count * sizeof(PlasmaInstance3D));
     if (c->inst3d_buffer != VK_NULL_HANDLE && c->inst3d_capacity >= needed) {
         return 1;
     }
@@ -2921,7 +2930,8 @@ int32_t plasma_linux_present_3d(uint64_t handle,
         header->version != PLASMA_DRAW_LIST_3D_VERSION) {
         return -1;
     }
-    if (header->instance_stride_bytes != 80u || header->uniform_bytes != 128u) {
+    if (header->instance_stride_bytes != (uint32_t)sizeof(PlasmaInstance3D) ||
+        header->uniform_bytes != (uint32_t)sizeof(PlasmaSceneUniforms3D)) {
         return -1;
     }
     if (instance_count > (size_t)UINT32_MAX || header->instance_count != (uint32_t)instance_count) {
@@ -3074,35 +3084,23 @@ int32_t plasma_linux_present_3d(uint64_t handle,
     if (!block) {
         goto done;
     }
-    memset(block, 0, 144u);
+    const size_t block_header = 16u + sizeof(PlasmaSceneUniforms3D);
+    memset(block, 0, block_header);
     memcpy(block + 0u, &header->flags, 4u);
-    memcpy(block + 16u, uniforms->view_proj, 64u);
+    memcpy(block + 16u, uniforms, sizeof(PlasmaSceneUniforms3D));
     struct {
         float x, y, z, w;
     } vec;
-    vec.x = uniforms->camera_pos_x;
-    vec.y = uniforms->camera_pos_y;
-    vec.z = uniforms->camera_pos_z;
-    vec.w = uniforms->camera_pad;
-    memcpy(block + 80u, &vec, 16u);
-    vec.x = uniforms->light_dir_x;
-    vec.y = uniforms->light_dir_y;
-    vec.z = uniforms->light_dir_z;
-    vec.w = uniforms->light_pad;
-    memcpy(block + 96u, &vec, 16u);
     uint32_t clear_rgba = header->clear_rgba;
     vec.x = (float)((clear_rgba >> 24) & 0xFFu) / 255.0f;
     vec.y = (float)((clear_rgba >> 16) & 0xFFu) / 255.0f;
     vec.z = (float)((clear_rgba >> 8) & 0xFFu) / 255.0f;
     vec.w = (float)(clear_rgba & 0xFFu) / 255.0f;
-    memcpy(block + 112u, &vec, 16u);
-    memcpy(block + 128u, &uniforms->viewport_w, 4u);
-    memcpy(block + 132u, &uniforms->viewport_h, 4u);
-    memcpy(block + 136u, &uniforms->time_sec, 4u);
+    memcpy(block + 16u + 96u, &vec, 16u);
     uint32_t stored_instance_count = header->instance_count;
-    memcpy(block + 140u, &stored_instance_count, 4u);
+    memcpy(block + 16u + 124u, &stored_instance_count, 4u);
     if (instance_count > 0u) {
-        memcpy(block + 144u, instances, instance_count * sizeof(PlasmaInstance3D));
+        memcpy(block + block_header, instances, instance_count * sizeof(PlasmaInstance3D));
     }
     update_storage_descriptor(c, c->inst3d_buffer, c->inst3d_capacity);
 

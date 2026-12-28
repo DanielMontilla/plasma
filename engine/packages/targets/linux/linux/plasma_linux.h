@@ -52,7 +52,7 @@ extern "C" {
 #define PLASMA_DRAW_LIST_MAGIC 0x504C3247u
 #define PLASMA_DRAW_LIST_VERSION 1u
 #define PLASMA_DRAW_LIST_3D_MAGIC 0x504C3347u
-#define PLASMA_DRAW_LIST_3D_VERSION 1u
+#define PLASMA_DRAW_LIST_3D_VERSION 2u
 
 typedef struct PlasmaNativeEvent {
     uint32_t kind;
@@ -161,6 +161,25 @@ typedef struct PlasmaDrawList3DHeader {
     uint32_t section_count;
 } PlasmaDrawList3DHeader;
 
+typedef struct PlasmaPunctualLight3D {
+    float position_x;
+    float position_y;
+    float position_z;
+    float kind;
+    float direction_x;
+    float direction_y;
+    float direction_z;
+    float range;
+    float color_r;
+    float color_g;
+    float color_b;
+    float intensity;
+    float inner_cone_cos;
+    float outer_cone_cos;
+    float pad0;
+    float pad1;
+} PlasmaPunctualLight3D;
+
 typedef struct PlasmaSceneUniforms3D {
     float view_proj[16];
     float camera_pos_x;
@@ -179,6 +198,15 @@ typedef struct PlasmaSceneUniforms3D {
     float viewport_h;
     float time_sec;
     uint32_t instance_count;
+    float ambient_r;
+    float ambient_g;
+    float ambient_b;
+    float ambient_intensity;
+    PlasmaPunctualLight3D lights[4];
+    uint32_t light_count;
+    uint32_t pbr_flags;
+    uint32_t pad0;
+    uint32_t pad1;
 } PlasmaSceneUniforms3D;
 
 typedef struct PlasmaInstance3D {
@@ -187,6 +215,10 @@ typedef struct PlasmaInstance3D {
     uint32_t mesh_kind;
     uint32_t material_flags;
     uint32_t mesh_id;
+    uint32_t material_id;
+    uint32_t pad0;
+    uint32_t pad1;
+    uint32_t pad2;
 } PlasmaInstance3D;
 
 typedef struct PlasmaMeshDesc3D {
@@ -218,8 +250,9 @@ static_assert(sizeof(PlasmaInstance2D) == 64, "PlasmaInstance2D ABI size");
 static_assert(sizeof(PlasmaTextureUploadDesc) == 48, "PlasmaTextureUploadDesc ABI size");
 static_assert(sizeof(PlasmaTexel) == 4, "PlasmaTexel ABI size");
 static_assert(sizeof(PlasmaDrawList3DHeader) == 64, "PlasmaDrawList3DHeader ABI size");
-static_assert(sizeof(PlasmaSceneUniforms3D) == 128, "PlasmaSceneUniforms3D ABI size");
-static_assert(sizeof(PlasmaInstance3D) == 80, "PlasmaInstance3D ABI size");
+static_assert(sizeof(PlasmaPunctualLight3D) == 64, "PlasmaPunctualLight3D ABI size");
+static_assert(sizeof(PlasmaSceneUniforms3D) == 416, "PlasmaSceneUniforms3D ABI size");
+static_assert(sizeof(PlasmaInstance3D) == 96, "PlasmaInstance3D ABI size");
 static_assert(sizeof(PlasmaMeshDesc3D) == 16, "PlasmaMeshDesc3D ABI size");
 static_assert(sizeof(PlasmaVertex3D) == 48, "PlasmaVertex3D ABI size");
 

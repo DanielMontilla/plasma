@@ -274,8 +274,8 @@ static const char * const kBuiltinFragmentSource =
  * after "#include <metal_stdlib>" and "using namespace metal;". Built-in
  * entry points are plasma3d_vs/plasma3d_fs; buffer bindings are:
  *   buffer(0): flat PlasmaMacVertex3D array, 48-byte stride, indexed by vertex_id
- *   buffer(1): one PlasmaMacInstance3D at [0], 80-byte stride (vertex + fragment)
- *   buffer(2): PlasmaMacScene3D, 144 bytes = uint4 flags + 3D scene uniforms
+ *   buffer(1): one PlasmaMacInstance3D at [0], 96-byte stride (vertex + fragment)
+ *   buffer(2): PlasmaMacScene3D, 432 bytes = uint4 flags + 3D scene uniforms (ABI v2)
  * Front faces are counter-clockwise in Metal clip space; the pipeline uses
  * MTLWindingCounterClockwise and the fragment stage discards back faces when
  * RENDER_FLAG_3D_BACKFACE_CULL is set, matching the software rasterizer's
@@ -304,6 +304,10 @@ static const char * const kBuiltin3DVertexSource =
     "    uint mesh_kind;\n"
     "    uint material_flags;\n"
     "    uint mesh_id;\n"
+    "    uint material_id;\n"
+    "    uint pad0;\n"
+    "    uint pad1;\n"
+    "    uint pad2;\n"
     "};\n"
     "struct PlasmaMacScene3D {\n"
     "    uint4 flags;\n"
@@ -315,6 +319,9 @@ static const char * const kBuiltin3DVertexSource =
     "    float viewport_h;\n"
     "    float time_sec;\n"
     "    uint instance_count;\n"
+    "    float4 ambient;\n"
+    "    float4 lights[16];\n"
+    "    uint4 light_meta;\n"
     "};\n"
     "struct PlasmaMacVertex3DOut {\n"
     "    float4 position [[position]];\n"
@@ -371,6 +378,10 @@ static const char * const kBuiltin3DFragmentSource =
     "    uint mesh_kind;\n"
     "    uint material_flags;\n"
     "    uint mesh_id;\n"
+    "    uint material_id;\n"
+    "    uint pad0;\n"
+    "    uint pad1;\n"
+    "    uint pad2;\n"
     "};\n"
     "struct PlasmaMacScene3D {\n"
     "    uint4 flags;\n"
@@ -382,6 +393,9 @@ static const char * const kBuiltin3DFragmentSource =
     "    float viewport_h;\n"
     "    float time_sec;\n"
     "    uint instance_count;\n"
+    "    float4 ambient;\n"
+    "    float4 lights[16];\n"
+    "    uint4 light_meta;\n"
     "};\n"
     "struct PlasmaMacVertex3DOut {\n"
     "    float4 position [[position]];\n"
@@ -464,7 +478,7 @@ typedef struct PlasmaMacScene3D {
     PlasmaSceneUniforms3D uniforms;
 } PlasmaMacScene3D;
 
-static_assert(sizeof(PlasmaMacScene3D) == 144, "PlasmaMacScene3D must be 144 bytes");
+static_assert(sizeof(PlasmaMacScene3D) == 432, "PlasmaMacScene3D must be 432 bytes");
 static_assert(offsetof(PlasmaMacScene3D, uniforms) == 16, "PlasmaMacScene3D.uniforms offset");
 
 typedef struct PlasmaMacDrawRange {
