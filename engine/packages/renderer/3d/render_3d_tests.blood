@@ -83,8 +83,9 @@ test "DrawList3D header magic, version, offsets, alignment, revision, and defaul
     assert h1.uniform_offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
     assert h1.instance_offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
     assert h1.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
-    assert h1.total_bytes == 768u32
-    assert list.total_bytes() == 768u64
+    assert h1.instance_offset_bytes >= h1.uniform_offset_bytes + h1.uniform_bytes
+    assert h1.total_bytes == 1024u32
+    assert list.total_bytes() == 1024u64
 
     let u1: view plasma.rhi.drawlist.SceneUniforms3D = list.uniforms()
     assert u1.instance_count == 1u32

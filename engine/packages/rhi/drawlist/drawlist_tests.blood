@@ -40,6 +40,7 @@ test "DrawList3DHeader, SceneUniforms3D, and Instance3D C-ABI sizes and alignmen
 
     assert UNIFORM_3D_OFFSET_BYTES % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
     assert INSTANCE_3D_OFFSET_BYTES % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert INSTANCE_3D_OFFSET_BYTES >= UNIFORM_3D_OFFSET_BYTES + SCENE_UNIFORMS_3D_BYTES
     assert SCENE_UNIFORMS_3D_BYTES % 16u32 == 0u32
     assert INSTANCE_3D_BYTES % 16u32 == 0u32
     assert PBR_MATERIAL_3D_BYTES % 16u32 == 0u32

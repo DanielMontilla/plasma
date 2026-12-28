@@ -149,8 +149,8 @@ pub const NO_MATERIAL_3D: u32 = 0xFFFF_FFFFu32
 
 /// Byte offset of `SceneUniforms3D` within the 3D draw-list buffer (aligned to `plasma.rhi.WEBGPU_ROW_ALIGN`).
 pub const UNIFORM_3D_OFFSET_BYTES: u32 = 256u32
-/// Byte offset of `Instance3D[]` within the 3D draw-list buffer (aligned to `plasma.rhi.WEBGPU_ROW_ALIGN`).
-pub const INSTANCE_3D_OFFSET_BYTES: u32 = 512u32
+/// Byte offset of `Instance3D[]` within the 3D draw-list buffer (aligned after the 416-byte uniforms).
+pub const INSTANCE_3D_OFFSET_BYTES: u32 = 768u32
 
 /// Mesh primitive kind for a unit box.
 pub const MESH_KIND_BOX: u32 = 0u32
