@@ -569,7 +569,7 @@ struct FullscreenOut {
 
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
 @group(0) @binding(1) var src_sampler: sampler;
-@group(0) @binding(2) var<uniform> pass: PostFxPass;
+@group(0) @binding(2) var<uniform> fx: PostFxPass;
 
 @vertex
 fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> FullscreenOut {
@@ -613,14 +613,14 @@ fn fs_postfx(in: FullscreenOut) -> @location(0) vec4<f32> {
   let dims_u = textureDimensions(src_tex, 0);
   let dims = vec2<f32>(f32(dims_u.x), f32(dims_u.y));
   let base = textureSampleLevel(src_tex, src_sampler, in.uv, 0.0);
-  switch (pass.kind) {
+  switch (fx.kind) {
     case 0u: {
       return base;
     }
     case 1u: {
-      let threshold = pass.p0;
-      let intensity = pass.p1;
-      let radius = clamp(pass.p2, 0.5, 16.0);
+      let threshold = fx.p0;
+      let intensity = fx.p1;
+      let radius = clamp(fx.p2, 0.5, 16.0);
       let base_bright = pfx_soft_extract(base.rgb, threshold, 0.1);
       var sum = base_bright * 4.0;
       let r = radius;
@@ -642,7 +642,7 @@ fn fs_postfx(in: FullscreenOut) -> @location(0) vec4<f32> {
     case 2u: {
       let uv0 = in.uv * 2.0 - vec2<f32>(1.0);
       let r2 = dot(uv0, uv0);
-      let warp = 1.0 + pass.p1 * r2;
+      let warp = 1.0 + fx.p1 * r2;
       let suv = uv0 * warp * 0.5 + vec2<f32>(0.5);
       if (suv.x < 0.0 || suv.x >= 1.0 || suv.y < 0.0 || suv.y >= 1.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -650,8 +650,8 @@ fn fs_postfx(in: FullscreenOut) -> @location(0) vec4<f32> {
       let c = textureSampleLevel(src_tex, src_sampler, suv, 0.0);
       let sy = suv.y * dims.y;
       let wave = 0.5 + 0.5 * sin(sy * 3.141592653589793);
-      let scan = 1.0 - pass.p0 * 0.5 * wave;
-      let vig = 1.0 - pass.p2 * min(1.0, r2 * 0.5);
+      let scan = 1.0 - fx.p0 * 0.5 * wave;
+      let vig = 1.0 - fx.p2 * min(1.0, r2 * 0.5);
       return vec4<f32>(c.rgb * scan * vig, c.a);
     }
     case 3u: {
@@ -661,7 +661,7 @@ fn fs_postfx(in: FullscreenOut) -> @location(0) vec4<f32> {
       if (len > 1e-6) {
         dir = centered / len;
       }
-      let shift = pass.p0 * (len / 0.70710678);
+      let shift = fx.p0 * (len / 0.70710678);
       let delta = dir * shift / dims;
       let r = textureSampleLevel(src_tex, src_sampler, in.uv + delta, 0.0).r;
       let g = base.g;
@@ -669,13 +669,13 @@ fn fs_postfx(in: FullscreenOut) -> @location(0) vec4<f32> {
       return vec4<f32>(r, g, b, base.a);
     }
     case 4u: {
-      var c = base.rgb * pass.p0;
-      c = (c - vec3<f32>(0.5)) * pass.p1 + vec3<f32>(0.5);
+      var c = base.rgb * fx.p0;
+      c = (c - vec3<f32>(0.5)) * fx.p1 + vec3<f32>(0.5);
       let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-      c = vec3<f32>(luma) + (c - vec3<f32>(luma)) * pass.p2;
+      c = vec3<f32>(luma) + (c - vec3<f32>(luma)) * fx.p2;
       let px = in.uv * 2.0 - vec2<f32>(1.0);
-      let vig = 1.0 - pass.p3 * min(1.0, dot(px, px) * 0.5);
-      let tint = pfx_unpack_tint(pass.tint_rgba);
+      let vig = 1.0 - fx.p3 * min(1.0, dot(px, px) * 0.5);
+      let tint = pfx_unpack_tint(fx.tint_rgba);
       c = c * tint * vig;
       return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), base.a);
     }
@@ -692,31 +692,31 @@ fn fs_postfx(in: FullscreenOut) -> @location(0) vec4<f32> {
       );
       let min_ev = -12.47393;
       let max_ev = 4.026069;
-      var c = max(base.rgb, vec3<f32>(0.0)) * pass.p0;
+      var c = max(base.rgb, vec3<f32>(0.0)) * fx.p0;
       c = inset * max(c, vec3<f32>(0.0));
       let e = clamp((log2(max(c, vec3<f32>(1e-10))) - vec3<f32>(min_ev)) / (max_ev - min_ev), vec3<f32>(0.0), vec3<f32>(1.0));
       let curve = vec3<f32>(pfx_agx_curve(e.r), pfx_agx_curve(e.g), pfx_agx_curve(e.b));
       var o = outset * curve;
       o = pow(max(o, vec3<f32>(0.0)), vec3<f32>(2.2));
-      o = pow(max(o, vec3<f32>(0.0)), vec3<f32>(pass.p3));
+      o = pow(max(o, vec3<f32>(0.0)), vec3<f32>(fx.p3));
       let luma = dot(o, vec3<f32>(0.2126, 0.7152, 0.0722));
-      o = clamp(vec3<f32>(luma) + (o - vec3<f32>(luma)) * pass.p1, vec3<f32>(0.0), vec3<f32>(1.0));
-      o = pow(max(o, vec3<f32>(0.0)), vec3<f32>(1.0 / pass.p2));
+      o = clamp(vec3<f32>(luma) + (o - vec3<f32>(luma)) * fx.p1, vec3<f32>(0.0), vec3<f32>(1.0));
+      o = pow(max(o, vec3<f32>(0.0)), vec3<f32>(1.0 / fx.p2));
       return vec4<f32>(clamp(o, vec3<f32>(0.0), vec3<f32>(1.0)), base.a);
     }
     case 6u: {
-      let offset = clamp(pass.p2, 0.5, 8.0);
-      let center = pfx_soft_extract(base.rgb, pass.p0, pass.p1);
+      let offset = clamp(fx.p2, 0.5, 8.0);
+      let center = pfx_soft_extract(base.rgb, fx.p0, fx.p1);
       var sum = center * 4.0;
       let uvo = offset / dims;
-      sum = sum + pfx_soft_extract(textureSampleLevel(src_tex, src_sampler, in.uv + vec2<f32>(-uvo.x, -uvo.y), 0.0).rgb, pass.p0, pass.p1);
-      sum = sum + pfx_soft_extract(textureSampleLevel(src_tex, src_sampler, in.uv + vec2<f32>(uvo.x, -uvo.y), 0.0).rgb, pass.p0, pass.p1);
-      sum = sum + pfx_soft_extract(textureSampleLevel(src_tex, src_sampler, in.uv + vec2<f32>(-uvo.x, uvo.y), 0.0).rgb, pass.p0, pass.p1);
-      sum = sum + pfx_soft_extract(textureSampleLevel(src_tex, src_sampler, in.uv + vec2<f32>(uvo.x, uvo.y), 0.0).rgb, pass.p0, pass.p1);
+      sum = sum + pfx_soft_extract(textureSampleLevel(src_tex, src_sampler, in.uv + vec2<f32>(-uvo.x, -uvo.y), 0.0).rgb, fx.p0, fx.p1);
+      sum = sum + pfx_soft_extract(textureSampleLevel(src_tex, src_sampler, in.uv + vec2<f32>(uvo.x, -uvo.y), 0.0).rgb, fx.p0, fx.p1);
+      sum = sum + pfx_soft_extract(textureSampleLevel(src_tex, src_sampler, in.uv + vec2<f32>(-uvo.x, uvo.y), 0.0).rgb, fx.p0, fx.p1);
+      sum = sum + pfx_soft_extract(textureSampleLevel(src_tex, src_sampler, in.uv + vec2<f32>(uvo.x, uvo.y), 0.0).rgb, fx.p0, fx.p1);
       return vec4<f32>(sum / 8.0, base.a);
     }
     case 7u: {
-      let offset = clamp(pass.p1, 0.5, 8.0);
+      let offset = clamp(fx.p1, 0.5, 8.0);
       let uvo = offset / dims;
       var sum = vec3<f32>(0.0);
       var axis = array<vec2<f32>, 4>(
@@ -733,7 +733,7 @@ fn fs_postfx(in: FullscreenOut) -> @location(0) vec4<f32> {
       for (var i = 0u; i < 4u; i = i + 1u) {
         sum = sum + textureSampleLevel(src_tex, src_sampler, in.uv + diag[i], 0.0).rgb;
       }
-      let result = base.rgb + sum * (pass.p0 / 12.0);
+      let result = base.rgb + sum * (fx.p0 / 12.0);
       return vec4<f32>(max(result, vec3<f32>(0.0)), base.a);
     }
     default: {
