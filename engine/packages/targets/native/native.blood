@@ -293,3 +293,112 @@ pub fn validate_draw_list_2d_abi(
     }
     .None
 }
+
+// --- Pure 3D Draw-List ABI Validation (`needs {}`) ---
+
+/// Validation failure for a native 3D draw-list submission.
+@derive(Copy, Eq, Hash, Show)
+pub enum DrawList3DError {
+    BadMagic
+    BadVersion
+    BadStride
+    BadOffsets
+    BadInstanceCount
+    BadTotalBytes
+    BadSectionTable
+    BadSections
+}
+
+/// Validates a 3D draw-list header against its typed instance slice length; `.None` means valid.
+pub fn validate_draw_list_3d_abi(
+    header: plasma.rhi.drawlist.DrawList3DHeader,
+    instance_count: u64,
+) -> Option<DrawList3DError> needs {} {
+    if header.magic != plasma.rhi.drawlist.DRAW_LIST_3D_MAGIC {
+        return .Some(.BadMagic)
+    }
+    if header.version != plasma.rhi.drawlist.DRAW_LIST_3D_VERSION {
+        return .Some(.BadVersion)
+    }
+    if header.instance_stride_bytes != plasma.rhi.drawlist.INSTANCE_3D_BYTES {
+        return .Some(.BadStride)
+    }
+    if header.uniform_offset_bytes < plasma.rhi.drawlist.DRAW_LIST_3D_HEADER_BYTES
+        || header.uniform_bytes != plasma.rhi.drawlist.SCENE_UNIFORMS_3D_BYTES
+        || header.instance_offset_bytes < header.uniform_offset_bytes + header.uniform_bytes
+    {
+        return .Some(.BadOffsets)
+    }
+    if header.instance_count.to_u64() != instance_count {
+        return .Some(.BadInstanceCount)
+    }
+    let needed: u64 = header.instance_offset_bytes.to_u64()
+        + instance_count * header.instance_stride_bytes.to_u64()
+    if header.total_bytes.to_u64() < needed {
+        return .Some(.BadTotalBytes)
+    }
+    if header.section_count > 0u32 {
+        let table_start: u64 = header.section_table_offset_bytes.to_u64()
+        let table_bytes: u64 = header.section_count.to_u64()
+            * plasma.rhi.drawlist.DRAW_LIST_SECTION_DESC_BYTES.to_u64()
+        if table_start < needed || header.total_bytes.to_u64() < table_start + table_bytes {
+            return .Some(.BadSectionTable)
+        }
+    } else if header.section_table_offset_bytes != 0u32 {
+        return .Some(.BadSectionTable)
+    }
+    .None
+}
+
+/// Validates that 3D section descriptors match the typed mesh, vertex, and index slices passed to a presenter.
+pub fn validate_draw_list_3d_sections(
+    header: plasma.rhi.drawlist.DrawList3DHeader,
+    sections: [plasma.rhi.drawlist.DrawListSectionDesc],
+    mesh_desc_count: u64,
+    vertex_count: u64,
+    index_count: u64,
+) -> Option<DrawList3DError> needs {} {
+    if header.section_count.to_u64() != sections.len() {
+        return .Some(.BadSections)
+    }
+    if sections.len() == 0u64 {
+        if mesh_desc_count != 0u64 || vertex_count != 0u64 || index_count != 0u64 {
+            return .Some(.BadSections)
+        }
+        return .None
+    }
+    let saw_meshes: bool = false
+    let saw_vertices: bool = false
+    let saw_indices: bool = false
+    for i in 0..sections.len() {
+        let sec: plasma.rhi.drawlist.DrawListSectionDesc = sections[i]
+        if sec.kind == plasma.rhi.drawlist.SECTION_KIND_MESH_DESCS_3D {
+            if saw_meshes
+                || sec.count.to_u64() != mesh_desc_count
+                || sec.stride_bytes != plasma.rhi.drawlist.MESH_DESC_3D_BYTES
+            {
+                return .Some(.BadSections)
+            }
+            saw_meshes = true
+        } else if sec.kind == plasma.rhi.drawlist.SECTION_KIND_VERTICES_3D {
+            if saw_vertices
+                || sec.count.to_u64() != vertex_count
+                || sec.stride_bytes != plasma.rhi.drawlist.VERTEX_3D_BYTES
+            {
+                return .Some(.BadSections)
+            }
+            saw_vertices = true
+        } else if sec.kind == plasma.rhi.drawlist.SECTION_KIND_INDICES_3D {
+            if saw_indices || sec.count.to_u64() != index_count || sec.stride_bytes != 4u32 {
+                return .Some(.BadSections)
+            }
+            saw_indices = true
+        } else {
+            return .Some(.BadSections)
+        }
+    }
+    if !saw_meshes || !saw_vertices || !saw_indices {
+        return .Some(.BadSections)
+    }
+    .None
+}
