@@ -1,0 +1,250 @@
+namespace examples.pbr_showcase
+
+// --- PBR Showcase Scene & Animation (`needs {}`) ---
+
+/// Pure showcase state holding animated hero, orb, and orbiting light entity IDs.
+@derive(Copy)
+pub struct GameState {
+    pub hero_entity: plasma.entity.EntityId
+    pub gold_entity: plasma.entity.EntityId
+    pub teal_entity: plasma.entity.EntityId
+    pub point_light_entity: plasma.entity.EntityId
+    pub angle: f32
+}
+
+priv fn spawn_pbr_box(
+    mut app: plasma.app.App,
+    position: plasma.math.Vec3,
+    scale: plasma.math.Vec3,
+    pbr: plasma.render_3d.PbrMaterial,
+) -> plasma.entity.EntityId needs {} {
+    let id: plasma.entity.EntityId = plasma.entity.EntityId.new(0u32, 0u32)
+    if app.spawn_entity() is .Some(ent) {
+        id = ent
+        app.transforms_3d.insert(
+            ent,
+            plasma.math.Transform3D.from_trs(position, plasma.math.Vec3.zero(), scale),
+        )
+        app.meshes_3d.insert(
+            ent,
+            plasma.render_3d.Mesh3D.new(.Box, plasma.render_3d.Material3D.from_pbr(pbr)),
+        )
+    }
+    id
+}
+
+/// Initializes the PBR showcase with an embedded textured GLB hero, metallic/rough orbs, unlit accent, and four punctual lights.
+pub fn init() -> (plasma.app.App, GameState) needs {} {
+    let cfg: plasma.app.AppConfig = plasma.app.AppConfig.default()
+        .with_title("Plasma PBR Showcase")
+        .with_viewport(1280u32, 720u32)
+        .with_clear_rgba(plasma.rhi.pack_rgba(10u8, 14u8, 24u8, 255u8))
+        .with_floor_y(-1.12f32)
+    let app: plasma.app.App = plasma.app.App.new(move cfg)
+
+    let cam: plasma.app.Camera = plasma.app.Camera.perspective_3d(
+        plasma.math.Vec3.new(0.0f32, 1.3f32, 5.9f32),
+        plasma.math.Vec3.new(0.0f32, -0.15f32, 0.0f32),
+        40.0f32 * plasma.math.DEG_TO_RAD,
+        0.1f32,
+        100.0f32,
+    ).with_clear_rgba(plasma.rhi.pack_rgba(10u8, 14u8, 24u8, 255u8))
+    let _ = app.spawn_camera(cam)
+
+    // Hero: PBR GLB with embedded albedo, metallic-roughness, normal, occlusion, and emissive maps.
+    let hero_entity: plasma.entity.EntityId = plasma.entity.EntityId.new(0u32, 0u32)
+    let glb_bytes: Vec<u8> = showcase_glb_bytes()
+    if (try plasma.render_3d.parse_glb_with_textures(glb_bytes.view_of(), mut app.textures)).ok() is .Some(model) {
+        let parts: Vec<plasma.render_3d.RegisteredModelPart> = model.register_meshes(mut app.mesh_registry)
+        if !parts.is_empty() {
+            if app.spawn_entity() is .Some(ent) {
+                hero_entity = ent
+                app.transforms_3d.insert(
+                    ent,
+                    plasma.math.Transform3D.from_trs(
+                        plasma.math.Vec3.new(0.0f32, -0.23f32, 0.0f32),
+                        plasma.math.Vec3.new(0.05f32, 0.35f32, 0.0f32),
+                        plasma.math.Vec3.new(1.25f32, 1.25f32, 1.25f32),
+                    ),
+                )
+                app.meshes_3d.insert(
+                    ent,
+                    plasma.render_3d.Mesh3D.custom(parts[0u64].mesh_id, parts[0u64].material),
+                )
+            }
+        }
+    }
+
+    // PBR pedestal plate.
+    let pedestal: plasma.render_3d.PbrMaterial = plasma.render_3d.PbrMaterial.with_albedo(
+        0.055f32,
+        0.075f32,
+        0.11f32,
+        1.0f32,
+        0.2f32,
+        0.58f32,
+    )
+    let _ = spawn_pbr_box(
+        mut app,
+        plasma.math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+        plasma.math.Vec3.new(5.4f32, 0.24f32, 2.6f32),
+        pedestal,
+    )
+
+    // Polished gold metal sphere (left).
+    let gold_entity: plasma.entity.EntityId = plasma.entity.EntityId.new(0u32, 0u32)
+    if app.spawn_entity() is .Some(ent) {
+        gold_entity = ent
+        app.transforms_3d.insert(
+            ent,
+            plasma.math.Transform3D.from_trs(
+                plasma.math.Vec3.new(-2.15f32, -0.38f32, 0.35f32),
+                plasma.math.Vec3.zero(),
+                plasma.math.Vec3.new(1.0f32, 1.0f32, 1.0f32),
+            ),
+        )
+        let gold: plasma.render_3d.PbrMaterial = plasma.render_3d.PbrMaterial.with_albedo(
+            1.0f32,
+            0.76f32,
+            0.32f32,
+            1.0f32,
+            1.0f32,
+            0.36f32,
+        )
+        app.meshes_3d.insert(ent, plasma.render_3d.Mesh3D.new(.Sphere, plasma.render_3d.Material3D.from_pbr(gold)))
+    }
+
+    // Rough teal ceramic sphere (right).
+    let teal_entity: plasma.entity.EntityId = plasma.entity.EntityId.new(0u32, 0u32)
+    if app.spawn_entity() is .Some(ent) {
+        teal_entity = ent
+        app.transforms_3d.insert(
+            ent,
+            plasma.math.Transform3D.from_trs(
+                plasma.math.Vec3.new(2.15f32, -0.38f32, 0.25f32),
+                plasma.math.Vec3.zero(),
+                plasma.math.Vec3.new(1.0f32, 1.0f32, 1.0f32),
+            ),
+        )
+        let teal: plasma.render_3d.PbrMaterial = plasma.render_3d.PbrMaterial.with_albedo(
+            0.025f32,
+            0.34f32,
+            0.39f32,
+            1.0f32,
+            0.0f32,
+            0.36f32,
+        )
+        app.meshes_3d.insert(ent, plasma.render_3d.Mesh3D.new(.Sphere, plasma.render_3d.Material3D.from_pbr(teal)))
+    }
+
+    // Unlit cyan accent strip on the pedestal front.
+    let strip: plasma.render_3d.PbrMaterial = plasma.render_3d.PbrMaterial.with_albedo(
+        0.02f32,
+        0.72f32,
+        0.95f32,
+        1.0f32,
+        0.0f32,
+        0.5f32,
+    ).with_unlit(true)
+    let _ = spawn_pbr_box(
+        mut app,
+        plasma.math.Vec3.new(0.0f32, -0.95f32, 1.32f32),
+        plasma.math.Vec3.new(1.7f32, 0.07f32, 0.04f32),
+        strip,
+    )
+
+    app.set_ambient_light(
+        plasma.render_3d.AmbientLight {
+            color: plasma.math.Vec3.new(0.2f32, 0.26f32, 0.36f32),
+            intensity: 0.75f32,
+        },
+    )
+    let _ = app.spawn_light(
+        plasma.render_3d.Light3D.directional(
+            plasma.math.Vec3.normalize(plasma.math.Vec3.new(0.35f32, -0.75f32, -0.55f32)),
+            plasma.math.Vec3.new(1.0f32, 0.95f32, 0.86f32),
+            3.5f32,
+        ),
+    )
+    let point_light_entity: plasma.entity.EntityId = app.spawn_light(
+        plasma.render_3d.Light3D.point(
+            plasma.math.Vec3.new(-2.4f32, 1.0f32, 2.1f32),
+            plasma.math.Vec3.new(1.0f32, 0.48f32, 0.22f32),
+            22.0f32,
+            9.0f32,
+        ),
+    ) ?? plasma.entity.EntityId.new(0u32, 0u32)
+    let _ = app.spawn_light(
+        plasma.render_3d.Light3D.spot(
+            plasma.math.Vec3.new(2.6f32, 2.6f32, -1.8f32),
+            plasma.math.Vec3.normalize(plasma.math.Vec3.new(-0.55f32, -0.75f32, 0.55f32)),
+            plasma.math.Vec3.new(0.28f32, 0.72f32, 1.0f32),
+            50.0f32,
+            12.0f32,
+            0.2f32,
+            0.5f32,
+        ),
+    )
+    let _ = app.spawn_light(
+        plasma.render_3d.Light3D.point(
+            plasma.math.Vec3.new(0.6f32, 2.0f32, 3.2f32),
+            plasma.math.Vec3.new(0.45f32, 0.62f32, 1.0f32),
+            11.0f32,
+            10.0f32,
+        ),
+    )
+
+    let state: GameState = GameState {
+        hero_entity,
+        gold_entity,
+        teal_entity,
+        point_light_entity,
+        angle: 0.35f32,
+    }
+    (move app, state)
+}
+
+/// Rotates the GLB hero and orbs, bobs the hero, and orbits the warm point light each fixed tick.
+pub fn update(mut app: plasma.app.App, mut state: GameState, dt: f32) needs {} {
+    state.angle += dt * 0.9f32
+    let (bob_sin, _bob_cos): (f32, f32) = std.f32.sin_cos(state.angle * 1.6f32)
+    let bob: f32 = bob_sin * 0.055f32
+    app.transforms_3d.insert(
+        state.hero_entity,
+        plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(0.0f32, -0.23f32 + bob, 0.0f32),
+            plasma.math.Vec3.new(0.05f32, state.angle * 0.85f32, 0.0f32),
+            plasma.math.Vec3.new(1.25f32, 1.25f32, 1.25f32),
+        ),
+    )
+    app.transforms_3d.insert(
+        state.gold_entity,
+        plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(-2.15f32, -0.38f32 + bob * 0.5f32, 0.35f32),
+            plasma.math.Vec3.zero(),
+            plasma.math.Vec3.new(1.0f32, 1.0f32, 1.0f32),
+        ),
+    )
+    app.transforms_3d.insert(
+        state.teal_entity,
+        plasma.math.Transform3D.from_trs(
+            plasma.math.Vec3.new(2.15f32, -0.38f32 - bob * 0.5f32, 0.25f32),
+            plasma.math.Vec3.zero(),
+            plasma.math.Vec3.new(1.0f32, 1.0f32, 1.0f32),
+        ),
+    )
+    let orbit: f32 = state.angle * 1.1f32 + 0.7f32
+    let (orbit_sin, orbit_cos): (f32, f32) = std.f32.sin_cos(orbit)
+    if app.lights_3d.contains(state.point_light_entity) {
+        app.lights_3d.insert(
+            state.point_light_entity,
+            plasma.render_3d.Light3D.point(
+                plasma.math.Vec3.new(orbit_cos * 2.5f32, 0.85f32 + bob_sin * 0.35f32, orbit_sin * 1.25f32 + 1.7f32),
+                plasma.math.Vec3.new(1.0f32, 0.48f32, 0.22f32),
+                22.0f32,
+                9.0f32,
+            ),
+        )
+    }
+    app.mark_dirty()
+}

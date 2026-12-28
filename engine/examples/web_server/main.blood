@@ -10,6 +10,7 @@ pub fn is_allowed_example(name: str) -> bool {
         || name == "pong_web"
         || name == "tetris_web"
         || name == "paddle_3d_webgpu"
+        || name == "pbr_showcase"
 }
 
 priv fn web_root_for(name: str) -> Option<str> {
@@ -69,7 +70,7 @@ pub fn parse_port_arg(args: [str]) -> Option<u16> {
     .Some(parsed.to_u16())
 }
 
-/// Dark-themed HTML landing page linking to all 5 Plasma web examples.
+/// Dark-themed HTML landing page linking to all 6 Plasma web examples.
 pub fn landing_page_html() -> str {
     """
 <!DOCTYPE html>
@@ -163,6 +164,12 @@ pub fn landing_page_html() -> str {
         <a class="card" href="/dino_run_webgpu/">
           <span class="title">Dino Run</span>
           <span class="desc">WebGPU + Canvas 2D fallback</span>
+        </a>
+      </li>
+      <li>
+        <a class="card" href="/pbr_showcase/">
+          <span class="title">PBR Showcase</span>
+          <span class="desc">WebGPU PBR materials, GLB maps, four punctual lights</span>
         </a>
       </li>
       <li>

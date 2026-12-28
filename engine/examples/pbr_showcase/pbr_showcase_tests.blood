@@ -1,0 +1,61 @@
+namespace examples.pbr_showcase
+
+priv fn software_frame(mut app: plasma.app.App) -> plasma.rhi.software.Framebuffer needs {} {
+    let _ = (try app.render_frame(.Headless, .Null)).ok()
+    let fb: plasma.rhi.software.Framebuffer = plasma.rhi.software.Framebuffer.new(160u32, 90u32)
+    plasma.rhi.software.rasterize_3d_with_scene(
+        mut fb,
+        app.draw_list_3d.header(),
+        app.draw_list_3d.uniforms(),
+        app.draw_list_3d.instances_view(),
+        app.mesh_registry.descs_view(),
+        app.mesh_registry.vertices_view(),
+        app.mesh_registry.indices_view(),
+        app.draw_list_3d.materials_view(),
+        app.textures,
+    )
+    fb
+}
+
+test "pbr_showcase builds a PBR GLB scene with four lights and staged texture maps" {
+    let (app, state): (plasma.app.App, GameState) = init()
+    assert app.textures.alive_count() == 5u32
+    assert app.lights_3d.len() == 4u64
+    let mode: Option<plasma.app.CameraMode> = (try app.render_frame(.Web, .WebGpu)).ok()
+    assert mode == .Some(.Mode3D)
+
+    let hdr: plasma.rhi.drawlist.DrawList3DHeader = app.draw_list_3d.header()
+    assert hdr.instance_count == 5u32
+    assert hdr.section_count == 5u32
+    let materials: [plasma.rhi.drawlist.PbrMaterial3D] = app.draw_list_3d.materials_view()
+    assert materials.len() == 5u64
+    let hero_flags: u32 = materials[0u64].flags
+    assert (hero_flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_ALBEDO_MAP) != 0u32
+    assert (hero_flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_METALLIC_ROUGHNESS_MAP) != 0u32
+    assert (hero_flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_NORMAL_MAP) != 0u32
+    assert (hero_flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_OCCLUSION_MAP) != 0u32
+    assert (hero_flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_EMISSIVE_MAP) != 0u32
+    assert app.draw_list_3d.texture_uploads_view().len() == 5u64
+    let u: view plasma.rhi.drawlist.SceneUniforms3D = app.draw_list_3d.uniforms()
+    assert u.light_count == 4u32
+    assert u.ambient_intensity > 0.0f32
+
+    let angle_before: f32 = state.angle
+    update(mut app, mut state, 1.0f32 / 60.0f32)
+    assert state.angle > angle_before
+}
+
+test "pbr_showcase renders deterministically through the software rasterizer and encodes PNG" {
+    let (app_a, _state_a): (plasma.app.App, GameState) = init()
+    let (app_b, _state_b): (plasma.app.App, GameState) = init()
+    let fb_a: plasma.rhi.software.Framebuffer = software_frame(mut app_a)
+    let fb_b: plasma.rhi.software.Framebuffer = software_frame(mut app_b)
+    assert fb_a.checksum() == fb_b.checksum()
+    assert plasma.rhi.software.count_non_bg_pixels(fb_a, plasma.rhi.software.Rgba8.new(10u8, 14u8, 24u8, 255u8)) > 500u64
+
+    let png_opt: Option<Vec<u8>> = (try plasma.rhi.software.encode_golden_png(fb_a)).ok()
+    assert png_opt.is_some()
+    if png_opt is .Some(png) {
+        assert png.len() > 100u64 && png[0] == 0x89u8 && png[1] == 0x50u8
+    }
+}
