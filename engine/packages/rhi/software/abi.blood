@@ -13,6 +13,7 @@ pub const INSTANCE_KIND_SPRITE: u32 = plasma.rhi.drawlist.INSTANCE_KIND_SPRITE
 
 pub const MESH_KIND_BOX: u32 = plasma.rhi.drawlist.MESH_KIND_BOX
 pub const MESH_KIND_SPHERE: u32 = plasma.rhi.drawlist.MESH_KIND_SPHERE
+pub const MESH_KIND_CUSTOM: u32 = plasma.rhi.drawlist.MESH_KIND_CUSTOM
 
 pub const RENDER_FLAG_3D_MSAA_4X: u32 = plasma.rhi.drawlist.RENDER_FLAG_3D_MSAA_4X
 pub const RENDER_FLAG_3D_DEPTH_FOG: u32 = plasma.rhi.drawlist.RENDER_FLAG_3D_DEPTH_FOG
@@ -79,6 +80,7 @@ pub struct Instance3DInput {
     pub rgba: u32
     pub mesh_kind: u32
     pub material_flags: u32
+    pub mesh_id: u32
 }
 
 /// Extracts `Frame2DInput` from the 2D draw-list header and scene uniforms.
@@ -185,6 +187,7 @@ pub fn instance_3d_input(inst: plasma.rhi.drawlist.Instance3D) -> Instance3DInpu
         rgba: inst.rgba,
         mesh_kind: inst.mesh_kind,
         material_flags: inst.material_flags,
+        mesh_id: inst.mesh_id,
     }
 }
 
@@ -239,10 +242,34 @@ pub fn rasterize_3d(
     uniforms: plasma.rhi.drawlist.SceneUniforms3D,
     instances: [plasma.rhi.drawlist.Instance3D],
 ) needs {} {
+    let empty_descs: Vec<plasma.rhi.drawlist.MeshDesc3D> = Vec.new()
+    let empty_verts: Vec<plasma.rhi.drawlist.Vertex3D> = Vec.new()
+    let empty_indices: Vec<u32> = Vec.new()
+    rasterize_3d_with_meshes(
+        mut fb,
+        header,
+        uniforms,
+        instances,
+        empty_descs.view_of(),
+        empty_verts.view_of(),
+        empty_indices.view_of(),
+    )
+}
+
+/// Rasterizes a 3D draw list into `fb`, resolving `MESH_KIND_CUSTOM` instances against `mesh_descs`, `vertices`, and `indices`.
+pub fn rasterize_3d_with_meshes(
+    mut fb: Framebuffer,
+    header: plasma.rhi.drawlist.DrawList3DHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms3D,
+    instances: [plasma.rhi.drawlist.Instance3D],
+    mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
+    vertices: [plasma.rhi.drawlist.Vertex3D],
+    indices: [u32],
+) needs {} {
     let frame: Frame3DInput = frame_3d_input(header, uniforms)
     let unpacked: Vec<Instance3DInput> = Vec.with_capacity(instances.len())
     for i in 0..instances.len() {
         unpacked.push(instance_3d_input(instances[i]))
     }
-    rasterize_3d_frame(mut fb, frame, unpacked.view_of())
+    rasterize_3d_frame_with_meshes(mut fb, frame, unpacked.view_of(), mesh_descs, vertices, indices)
 }

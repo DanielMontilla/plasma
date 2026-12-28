@@ -1,0 +1,453 @@
+namespace plasma.render_3d
+
+// --- Custom Mesh Registry, Geometry Helpers & Bounds (`needs {}`) ---
+
+/// Branded handle identifying a registered custom mesh inside a `MeshRegistry`.
+@derive(Copy, Eq, Hash, Show)
+pub struct MeshId {
+    pub id: u32
+}
+
+/// Typed error returned by OBJ and GLB model parsers.
+@derive(Copy, Eq, Hash, Show)
+pub enum ModelError {
+    InvalidObj
+    InvalidGlb
+    InvalidJson
+    UnsupportedFormat
+    OutOfBounds
+}
+
+/// Pure indexed 3D triangle mesh with precomputed local-space `Aabb3D` bounds.
+pub struct MeshData {
+    pub vertices: Vec<plasma.rhi.drawlist.Vertex3D>
+    pub indices: Vec<u32>
+    pub bounds: plasma.math.Aabb3D
+}
+
+/// Single mesh primitive and material extracted from a loaded 3D model, with its node transform.
+pub struct ModelPart {
+    pub mesh: MeshData
+    pub material: Material3D
+    pub transform: plasma.math.Mat4
+}
+
+/// Handle and metadata returned after registering a `ModelPart` in a `MeshRegistry`.
+@derive(Eq, Show)
+pub struct RegisteredModelPart {
+    pub mesh_id: MeshId
+    pub material: Material3D
+    pub transform: plasma.math.Mat4
+    pub bounds: plasma.math.Aabb3D
+}
+
+/// Loaded multi-part 3D model with combined world-space bounds across all parts.
+pub struct Model3D {
+    pub parts: Vec<ModelPart>
+    pub bounds: plasma.math.Aabb3D
+}
+
+/// Constructs a `Vertex3D` with default tangent `(1, 0, 0, 1)`.
+pub fn vertex_3d(
+    pos: plasma.math.Vec3,
+    normal: plasma.math.Vec3,
+    uv_x: f32,
+    uv_y: f32,
+) -> plasma.rhi.drawlist.Vertex3D needs {} {
+    plasma.rhi.drawlist.Vertex3D {
+        pos_x: pos.x,
+        pos_y: pos.y,
+        pos_z: pos.z,
+        normal_x: normal.x,
+        normal_y: normal.y,
+        normal_z: normal.z,
+        uv_x,
+        uv_y,
+        tangent_x: 1.0f32,
+        tangent_y: 0.0f32,
+        tangent_z: 0.0f32,
+        tangent_w: 1.0f32,
+    }
+}
+
+/// Computes a tight local-space `Aabb3D` enclosing all finite vertex positions.
+/// Returns a zero-sized AABB at the origin when `vertices` contains no finite positions.
+pub fn compute_mesh_bounds(vertices: [plasma.rhi.drawlist.Vertex3D]) -> plasma.math.Aabb3D needs {} {
+    let has_pt: bool = false
+    let min_x: f32 = 0.0f32
+    let min_y: f32 = 0.0f32
+    let min_z: f32 = 0.0f32
+    let max_x: f32 = 0.0f32
+    let max_y: f32 = 0.0f32
+    let max_z: f32 = 0.0f32
+
+    for i in 0..vertices.len() {
+        let px: f32 = vertices[i].pos_x
+        let py: f32 = vertices[i].pos_y
+        let pz: f32 = vertices[i].pos_z
+        if !std.f32.is_finite(px) || !std.f32.is_finite(py) || !std.f32.is_finite(pz) {
+            continue
+        }
+        if !has_pt {
+            min_x = px
+            min_y = py
+            min_z = pz
+            max_x = px
+            max_y = py
+            max_z = pz
+            has_pt = true
+        } else {
+            if px < min_x { min_x = px }
+            if py < min_y { min_y = py }
+            if pz < min_z { min_z = pz }
+            if px > max_x { max_x = px }
+            if py > max_y { max_y = py }
+            if pz > max_z { max_z = pz }
+        }
+    }
+
+    plasma.math.Aabb3D {
+        min: plasma.math.Vec3.new(min_x, min_y, min_z),
+        max: plasma.math.Vec3.new(max_x, max_y, max_z),
+    }
+}
+
+/// Computes combined bounds across all `parts`, transforming each part's vertices by `part.transform`.
+pub fn compute_model_bounds(parts: [ModelPart]) -> plasma.math.Aabb3D needs {} {
+    let has_pt: bool = false
+    let min_x: f32 = 0.0f32
+    let min_y: f32 = 0.0f32
+    let min_z: f32 = 0.0f32
+    let max_x: f32 = 0.0f32
+    let max_y: f32 = 0.0f32
+    let max_z: f32 = 0.0f32
+
+    for pi in 0..parts.len() {
+        let verts: [plasma.rhi.drawlist.Vertex3D] = parts[pi].mesh.vertices.view_of()
+        let xform: plasma.math.Mat4 = parts[pi].transform
+        for vi in 0..verts.len() {
+            let p: plasma.math.Vec3 = xform.transform_point(
+                plasma.math.Vec3.new(verts[vi].pos_x, verts[vi].pos_y, verts[vi].pos_z),
+            )
+            if !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) || !std.f32.is_finite(p.z) {
+                continue
+            }
+            if !has_pt {
+                min_x = p.x
+                min_y = p.y
+                min_z = p.z
+                max_x = p.x
+                max_y = p.y
+                max_z = p.z
+                has_pt = true
+            } else {
+                if p.x < min_x { min_x = p.x }
+                if p.y < min_y { min_y = p.y }
+                if p.z < min_z { min_z = p.z }
+                if p.x > max_x { max_x = p.x }
+                if p.y > max_y { max_y = p.y }
+                if p.z > max_z { max_z = p.z }
+            }
+        }
+    }
+
+    plasma.math.Aabb3D {
+        min: plasma.math.Vec3.new(min_x, min_y, min_z),
+        max: plasma.math.Vec3.new(max_x, max_y, max_z),
+    }
+}
+
+/// Computes area-weighted smooth vertex normals from indexed triangle positions.
+pub fn generate_normals(mut vertices: Vec<plasma.rhi.drawlist.Vertex3D>, indices: [u32]) needs {} {
+    let vcount: u64 = vertices.len()
+    if vcount == 0u64 {
+        return
+    }
+    let accum: Vec<plasma.math.Vec3> = Vec.filled(vcount, plasma.math.Vec3.zero())
+    let tri_count: u64 = indices.len() / 3u64
+    for ti in 0..tri_count {
+        let i0: u64 = indices[ti * 3u64].to_u64()
+        let i1: u64 = indices[ti * 3u64 + 1u64].to_u64()
+        let i2: u64 = indices[ti * 3u64 + 2u64].to_u64()
+        if i0 >= vcount || i1 >= vcount || i2 >= vcount {
+            continue
+        }
+        let p0: plasma.math.Vec3 = plasma.math.Vec3.new(vertices[i0].pos_x, vertices[i0].pos_y, vertices[i0].pos_z)
+        let p1: plasma.math.Vec3 = plasma.math.Vec3.new(vertices[i1].pos_x, vertices[i1].pos_y, vertices[i1].pos_z)
+        let p2: plasma.math.Vec3 = plasma.math.Vec3.new(vertices[i2].pos_x, vertices[i2].pos_y, vertices[i2].pos_z)
+        let e1: plasma.math.Vec3 = plasma.math.Vec3.sub(p1, p0)
+        let e2: plasma.math.Vec3 = plasma.math.Vec3.sub(p2, p0)
+        let fn_vec: plasma.math.Vec3 = plasma.math.Vec3.cross(e1, e2)
+        accum[i0] = plasma.math.Vec3.add(accum[i0], fn_vec)
+        accum[i1] = plasma.math.Vec3.add(accum[i1], fn_vec)
+        accum[i2] = plasma.math.Vec3.add(accum[i2], fn_vec)
+    }
+
+    for vi in 0..vcount {
+        let n: plasma.math.Vec3 = plasma.math.Vec3.normalize(accum[vi])
+        if plasma.math.Vec3.length_squared(n) < 1.0e-6f32 {
+            vertices[vi].normal_x = 0.0f32
+            vertices[vi].normal_y = 1.0f32
+            vertices[vi].normal_z = 0.0f32
+        } else {
+            vertices[vi].normal_x = n.x
+            vertices[vi].normal_y = n.y
+            vertices[vi].normal_z = n.z
+        }
+    }
+}
+
+priv fn fallback_tangent(n: plasma.math.Vec3) -> plasma.math.Vec3 needs {} {
+    let ref_axis: plasma.math.Vec3 = if std.f32.abs(n.y) < 0.99f32 {
+        plasma.math.Vec3.unit_y()
+    } else {
+        plasma.math.Vec3.unit_x()
+    }
+    let t: plasma.math.Vec3 = plasma.math.Vec3.normalize(plasma.math.Vec3.cross(ref_axis, n))
+    if plasma.math.Vec3.length_squared(t) < 1.0e-6f32 {
+        plasma.math.Vec3.unit_x()
+    } else {
+        t
+    }
+}
+
+/// Generates Gram-Schmidt orthogonalized per-vertex tangents `(tx, ty, tz, handedness)` from positions, normals, and UVs.
+pub fn generate_tangents(mut vertices: Vec<plasma.rhi.drawlist.Vertex3D>, indices: [u32]) needs {} {
+    let vcount: u64 = vertices.len()
+    if vcount == 0u64 {
+        return
+    }
+    let tan1: Vec<plasma.math.Vec3> = Vec.filled(vcount, plasma.math.Vec3.zero())
+    let tan2: Vec<plasma.math.Vec3> = Vec.filled(vcount, plasma.math.Vec3.zero())
+
+    let tri_count: u64 = indices.len() / 3u64
+    for ti in 0..tri_count {
+        let i0: u64 = indices[ti * 3u64].to_u64()
+        let i1: u64 = indices[ti * 3u64 + 1u64].to_u64()
+        let i2: u64 = indices[ti * 3u64 + 2u64].to_u64()
+        if i0 >= vcount || i1 >= vcount || i2 >= vcount {
+            continue
+        }
+        let v0: plasma.rhi.drawlist.Vertex3D = vertices[i0]
+        let v1: plasma.rhi.drawlist.Vertex3D = vertices[i1]
+        let v2: plasma.rhi.drawlist.Vertex3D = vertices[i2]
+
+        let dx1: f32 = v1.pos_x - v0.pos_x
+        let dy1: f32 = v1.pos_y - v0.pos_y
+        let dz1: f32 = v1.pos_z - v0.pos_z
+        let dx2: f32 = v2.pos_x - v0.pos_x
+        let dy2: f32 = v2.pos_y - v0.pos_y
+        let dz2: f32 = v2.pos_z - v0.pos_z
+
+        let du1: f32 = v1.uv_x - v0.uv_x
+        let dv1: f32 = v1.uv_y - v0.uv_y
+        let du2: f32 = v2.uv_x - v0.uv_x
+        let dv2: f32 = v2.uv_y - v0.uv_y
+
+        let det: f32 = du1 * dv2 - du2 * dv1
+        if std.f32.abs(det) < 1.0e-8f32 {
+            continue
+        }
+        let inv_det: f32 = 1.0f32 / det
+        let sdir: plasma.math.Vec3 = plasma.math.Vec3.new(
+            (dv2 * dx1 - dv1 * dx2) * inv_det,
+            (dv2 * dy1 - dv1 * dy2) * inv_det,
+            (dv2 * dz1 - dv1 * dz2) * inv_det,
+        )
+        let tdir: plasma.math.Vec3 = plasma.math.Vec3.new(
+            (du1 * dx2 - du2 * dx1) * inv_det,
+            (du1 * dy2 - du2 * dy1) * inv_det,
+            (du1 * dz2 - du2 * dz1) * inv_det,
+        )
+
+        tan1[i0] = plasma.math.Vec3.add(tan1[i0], sdir)
+        tan1[i1] = plasma.math.Vec3.add(tan1[i1], sdir)
+        tan1[i2] = plasma.math.Vec3.add(tan1[i2], sdir)
+
+        tan2[i0] = plasma.math.Vec3.add(tan2[i0], tdir)
+        tan2[i1] = plasma.math.Vec3.add(tan2[i1], tdir)
+        tan2[i2] = plasma.math.Vec3.add(tan2[i2], tdir)
+    }
+
+    for vi in 0..vcount {
+        let raw_n: plasma.math.Vec3 = plasma.math.Vec3.new(
+            vertices[vi].normal_x,
+            vertices[vi].normal_y,
+            vertices[vi].normal_z,
+        )
+        let n: plasma.math.Vec3 = plasma.math.Vec3.normalize(raw_n)
+        let safe_n: plasma.math.Vec3 = if plasma.math.Vec3.length_squared(n) < 1.0e-6f32 {
+            plasma.math.Vec3.unit_y()
+        } else {
+            n
+        }
+        let t: plasma.math.Vec3 = tan1[vi]
+        let ortho: plasma.math.Vec3 = plasma.math.Vec3.sub(
+            t,
+            plasma.math.Vec3.scale(safe_n, plasma.math.Vec3.dot(safe_n, t)),
+        )
+        let norm_t: plasma.math.Vec3 = plasma.math.Vec3.normalize(ortho)
+        if plasma.math.Vec3.length_squared(norm_t) < 1.0e-6f32 {
+            let fb: plasma.math.Vec3 = fallback_tangent(safe_n)
+            vertices[vi].tangent_x = fb.x
+            vertices[vi].tangent_y = fb.y
+            vertices[vi].tangent_z = fb.z
+            vertices[vi].tangent_w = 1.0f32
+        } else {
+            let handed: f32 = if plasma.math.Vec3.dot(plasma.math.Vec3.cross(safe_n, norm_t), tan2[vi]) < 0.0f32 {
+                -1.0f32
+            } else {
+                1.0f32
+            }
+            vertices[vi].tangent_x = norm_t.x
+            vertices[vi].tangent_y = norm_t.y
+            vertices[vi].tangent_z = norm_t.z
+            vertices[vi].tangent_w = handed
+        }
+    }
+}
+
+/// Builds a `MeshData` from indexed vertices, computing tight local bounds and optional tangents.
+pub fn MeshData.from_indexed(
+    move vertices: Vec<plasma.rhi.drawlist.Vertex3D>,
+    move indices: Vec<u32>,
+    compute_tangents: bool,
+) -> MeshData needs {} {
+    if compute_tangents {
+        generate_tangents(mut vertices, indices.view_of())
+    }
+    let bounds: plasma.math.Aabb3D = compute_mesh_bounds(vertices.view_of())
+    MeshData {
+        vertices: move vertices,
+        indices: move indices,
+        bounds,
+    }
+}
+
+// --- Retained Contiguous Custom Mesh Registry (`needs {}`) ---
+
+/// Contiguous typed mesh registry storing custom 3D mesh descriptors, vertices, indices, and local bounds.
+pub struct MeshRegistry {
+    priv descs: Vec<plasma.rhi.drawlist.MeshDesc3D>
+    priv vertices: Vec<plasma.rhi.drawlist.Vertex3D>
+    priv indices: Vec<u32>
+    priv bounds: Vec<plasma.math.Aabb3D>
+    priv revision: u32
+}
+
+/// Constructs an empty `MeshRegistry`.
+pub fn MeshRegistry.new() -> MeshRegistry needs {} {
+    MeshRegistry {
+        descs: Vec.new(),
+        vertices: Vec.new(),
+        indices: Vec.new(),
+        bounds: Vec.new(),
+        revision: 0u32,
+    }
+}
+
+/// Registers `mesh` into `reg`, appending its vertices and indices into the flat GPU-ready buffers.
+pub fn MeshRegistry.register(mut reg: MeshRegistry, mesh: MeshData) -> MeshId needs {} {
+    let id: u32 = reg.descs.len().to_u32()
+    let first_vertex: u32 = reg.vertices.len().to_u32()
+    let vertex_count: u32 = mesh.vertices.len().to_u32()
+    let first_index: u32 = reg.indices.len().to_u32()
+    let index_count: u32 = mesh.indices.len().to_u32()
+
+    for i in 0..mesh.vertices.len() {
+        reg.vertices.push(mesh.vertices[i])
+    }
+    for i in 0..mesh.indices.len() {
+        reg.indices.push(mesh.indices[i])
+    }
+    reg.descs.push(
+        plasma.rhi.drawlist.MeshDesc3D {
+            first_vertex,
+            vertex_count,
+            first_index,
+            index_count,
+        },
+    )
+    reg.bounds.push(mesh.bounds)
+    reg.revision += 1u32
+    MeshId { id }
+}
+
+/// Returns the number of registered custom meshes.
+pub fn MeshRegistry.len(reg: MeshRegistry) -> u64 needs {} {
+    reg.descs.len()
+}
+
+/// Returns `true` when no custom meshes are registered.
+pub fn MeshRegistry.is_empty(reg: MeshRegistry) -> bool needs {} {
+    reg.descs.is_empty()
+}
+
+/// Returns the current monotonic revision incremented on every registration or clear.
+pub fn MeshRegistry.revision(reg: MeshRegistry) -> u32 needs {} {
+    reg.revision
+}
+
+/// Looks up the local-space `Aabb3D` bounds for `id`, or `.None` if out of range.
+pub fn MeshRegistry.bounds(reg: MeshRegistry, id: MeshId) -> Option<plasma.math.Aabb3D> needs {} {
+    let idx: u64 = id.id.to_u64()
+    if idx < reg.bounds.len() {
+        .Some(reg.bounds[idx])
+    } else {
+        .None
+    }
+}
+
+/// Looks up the `MeshDesc3D` slice metadata for `id`, or `.None` if out of range.
+pub fn MeshRegistry.desc(reg: MeshRegistry, id: MeshId) -> Option<plasma.rhi.drawlist.MeshDesc3D> needs {} {
+    let idx: u64 = id.id.to_u64()
+    if idx < reg.descs.len() {
+        .Some(reg.descs[idx])
+    } else {
+        .None
+    }
+}
+
+/// Borrows the flat slice of `MeshDesc3D` records.
+pub fn MeshRegistry.descs_view(reg: MeshRegistry) -> [plasma.rhi.drawlist.MeshDesc3D] needs {} {
+    reg.descs.view_of()
+}
+
+/// Borrows the flat slice of `Vertex3D` records across all registered meshes.
+pub fn MeshRegistry.vertices_view(reg: MeshRegistry) -> [plasma.rhi.drawlist.Vertex3D] needs {} {
+    reg.vertices.view_of()
+}
+
+/// Borrows the flat slice of `u32` triangle indices across all registered meshes.
+pub fn MeshRegistry.indices_view(reg: MeshRegistry) -> [u32] needs {} {
+    reg.indices.view_of()
+}
+
+/// Clears all registered meshes, retaining buffer capacity and bumping `revision`.
+pub fn MeshRegistry.clear(mut reg: MeshRegistry) needs {} {
+    reg.descs.clear()
+    reg.vertices.clear()
+    reg.indices.clear()
+    reg.bounds.clear()
+    reg.revision += 1u32
+}
+
+/// Registers every part of `model` into `registry`, returning handles, materials, transforms, and bounds.
+pub fn Model3D.register_meshes(
+    model: Model3D,
+    mut registry: MeshRegistry,
+) -> Vec<RegisteredModelPart> needs {} {
+    let out: Vec<RegisteredModelPart> = Vec.with_capacity(model.parts.len())
+    for i in 0..model.parts.len() {
+        let mesh_id: MeshId = registry.register(model.parts[i].mesh)
+        out.push(
+            RegisteredModelPart {
+                mesh_id,
+                material: model.parts[i].material,
+                transform: model.parts[i].transform,
+                bounds: model.parts[i].mesh.bounds,
+            },
+        )
+    }
+    out
+}
