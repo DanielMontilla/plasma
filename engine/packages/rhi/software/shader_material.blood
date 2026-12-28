@@ -1,0 +1,135 @@
+namespace plasma.rhi.software
+
+// --- Custom Shader Material CPU Layers (`needs {}`) ---
+
+/// CPU-rendered RGBA8 output of one custom shader at framebuffer resolution.
+pub struct MaterialLayer {
+    pub shader_id: plasma.render_shaders.ShaderId
+    pub width: u32
+    pub height: u32
+    pub pixels: Vec<Rgba8>
+}
+
+/// Returns the index of the material layer matching `id`, if rendered.
+pub fn find_material_layer(layers: [MaterialLayer], id: plasma.render_shaders.ShaderId) -> Option<u64> needs {} {
+    for i in 0..layers.len() {
+        if layers[i].shader_id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Renders each unique valid shader referenced by `bindings` at `width x height`.
+pub fn build_material_layers(
+    shaders: plasma.render_shaders.ShaderRegistry,
+    bindings: [plasma.rhi.drawlist.ShaderMaterialBinding],
+    width: u32,
+    height: u32,
+    time: f32,
+) -> Vec<MaterialLayer> needs {} {
+    let layers: Vec<MaterialLayer> = []
+    if width == 0u32 || height == 0u32 {
+        return layers
+    }
+    let pixel_count: u64 = width.to_u64() * height.to_u64()
+    for i in 0..bindings.len() {
+        let binding: plasma.rhi.drawlist.ShaderMaterialBinding = bindings[i]
+        let .Some(id) = shaders.resolve_binding(binding) else {
+            continue
+        }
+        if find_material_layer(layers.view_of(), id).is_some() {
+            continue
+        }
+        let rendered: Result<Vec<u8>, plasma.render_shaders.ShaderError> = try {
+            shaders.render_rgba8(id, width, height, time, 1.0f32, 0.5f32, 0.5f32, 0.0f32)?
+        }
+        if rendered is .Ok(bytes) {
+            if bytes.len() >= pixel_count * 4u64 {
+                let pixels: Vec<Rgba8> = Vec.with_capacity(pixel_count)
+                for pi in 0..pixel_count {
+                    let off: u64 = pi * 4u64
+                    pixels.push(Rgba8.new(bytes[off], bytes[off + 1u64], bytes[off + 2u64], bytes[off + 3u64]))
+                }
+                layers.push(MaterialLayer { shader_id: id, width, height, pixels })
+            }
+        }
+    }
+    layers
+}
+
+/// Bilinearly samples `layer` at normalized `(u, v)` with clamp-to-edge addressing.
+pub fn sample_material_layer(layer: MaterialLayer, u: f32, v: f32) -> Rgba8 needs {} {
+    if layer.width == 0u32 || layer.height == 0u32 {
+        return Rgba8.new(255u8, 255u8, 255u8, 255u8)
+    }
+    let w_u64: u64 = layer.width.to_u64()
+    let h_u64: u64 = layer.height.to_u64()
+    if layer.pixels.len() < w_u64 * h_u64 {
+        return Rgba8.new(255u8, 255u8, 255u8, 255u8)
+    }
+    let cu: f32 = plasma.math.clamp_f32(u, 0.0f32, 1.0f32)
+    let cv: f32 = plasma.math.clamp_f32(v, 0.0f32, 1.0f32)
+    let fx: f32 = cu * layer.width.to_f32() - 0.5f32
+    let fy: f32 = cv * layer.height.to_f32() - 0.5f32
+    let x0i: i64 = std.f32.floor(fx).to_i64()
+    let y0i: i64 = std.f32.floor(fy).to_i64()
+    let tx: f32 = fx - x0i.to_f32()
+    let ty: f32 = fy - y0i.to_f32()
+    let max_x: i64 = layer.width.to_i64() - 1i64
+    let max_y: i64 = layer.height.to_i64() - 1i64
+    let x0: u64 = std.num.clamp(x0i, 0i64, max_x).to_u64()
+    let x1: u64 = std.num.clamp(x0i + 1i64, 0i64, max_x).to_u64()
+    let y0: u64 = std.num.clamp(y0i, 0i64, max_y).to_u64()
+    let y1: u64 = std.num.clamp(y0i + 1i64, 0i64, max_y).to_u64()
+
+    let p00: Rgba8 = layer.pixels[y0 * w_u64 + x0]
+    let p10: Rgba8 = layer.pixels[y0 * w_u64 + x1]
+    let p01: Rgba8 = layer.pixels[y1 * w_u64 + x0]
+    let p11: Rgba8 = layer.pixels[y1 * w_u64 + x1]
+
+    let w00: f32 = (1.0f32 - tx) * (1.0f32 - ty)
+    let w10: f32 = tx * (1.0f32 - ty)
+    let w01: f32 = (1.0f32 - tx) * ty
+    let w11: f32 = tx * ty
+
+    let r: f32 = p00.r.to_f32() * w00 + p10.r.to_f32() * w10 + p01.r.to_f32() * w01 + p11.r.to_f32() * w11
+    let g: f32 = p00.g.to_f32() * w00 + p10.g.to_f32() * w10 + p01.g.to_f32() * w01 + p11.g.to_f32() * w11
+    let b: f32 = p00.b.to_f32() * w00 + p10.b.to_f32() * w10 + p01.b.to_f32() * w01 + p11.b.to_f32() * w11
+    let a: f32 = p00.a.to_f32() * w00 + p10.a.to_f32() * w10 + p01.a.to_f32() * w01 + p11.a.to_f32() * w11
+
+    Rgba8.new(
+        plasma.math.clamp_f32(r + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+        plasma.math.clamp_f32(g + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+        plasma.math.clamp_f32(b + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+        plasma.math.clamp_f32(a + 0.5f32, 0.0f32, 255.0f32).to_u8(),
+    )
+}
+
+/// Maps each sorted instance index to its material layer index.
+/// `-2` means no custom material binding; `-1` means a binding exists but its shader/layer is invalid.
+pub fn build_material_index_map(
+    shaders: plasma.render_shaders.ShaderRegistry,
+    bindings: [plasma.rhi.drawlist.ShaderMaterialBinding],
+    layers: [MaterialLayer],
+    instance_count: u64,
+) -> Vec<i64> needs {} {
+    let map: Vec<i64> = Vec.filled(instance_count, -2i64)
+    for i in 0..bindings.len() {
+        let binding: plasma.rhi.drawlist.ShaderMaterialBinding = bindings[i]
+        let idx: u64 = binding.instance_index.to_u64()
+        if idx >= instance_count {
+            continue
+        }
+        if shaders.resolve_binding(binding) is .Some(id) {
+            if find_material_layer(layers, id) is .Some(layer_idx) {
+                map[idx] = layer_idx.to_i64()
+            } else {
+                map[idx] = -1i64
+            }
+        } else {
+            map[idx] = -1i64
+        }
+    }
+    map
+}

@@ -1267,3 +1267,175 @@ test "rasterize_2d_with_textures renders procedural fallback atlas alongside PNG
     assert fb.get_pixel(48u32, 16u32) == green
     assert fb.get_pixel(37u32, 5u32) == green
 }
+
+// --- Custom Shader Material Tests ---
+
+priv const CUSTOM_2D_SHADER_SRC: str = "fn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let checker = step(0.5, fract(uv.x * 4.0 + uv.y * 2.0));\n  let c = mix(vec3f(0.95, 0.25, 0.15), vec3f(0.15, 0.55, 0.95), checker);\n  return vec4f(c, 1.0);\n}\n"
+
+priv const CUSTOM_3D_SHADER_SRC: str = "fn shade(uv: vec2f, px: vec2f) -> vec4f {\n  let bands = step(0.5, fract(uv.x * 4.0 + uv.y * 3.0));\n  let c = mix(vec3f(0.95, 0.3, 0.2), vec3f(0.2, 0.7, 0.95), bands);\n  return vec4f(c, 1.0);\n}\n"
+
+const GOLDEN_SHADER_MATERIAL_2D: GoldenExpectation = GoldenExpectation {
+    width: 64u32,
+    height: 48u32,
+    checksum: 16217400841813626661u64,
+}
+
+const GOLDEN_SHADER_MATERIAL_3D: GoldenExpectation = GoldenExpectation {
+    width: 64u32,
+    height: 64u32,
+    checksum: 7037138305055210911u64,
+}
+
+priv fn build_shader_material_2d_fb() -> Framebuffer needs {} fails { plasma.render_shaders.ShaderError } {
+    let reg: plasma.render_shaders.ShaderRegistry = plasma.render_shaders.ShaderRegistry.new()
+    let sid: plasma.render_shaders.ShaderId = reg.load_source(CUSTOM_2D_SHADER_SRC)?
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.new()
+    let quads: plasma.storage.SparseSet<plasma.render_2d.Quad> = plasma.storage.SparseSet.new()
+    let sprites: plasma.storage.SparseSet<plasma.render_2d.Sprite> = plasma.storage.SparseSet.new()
+    if (try alloc.spawn()).ok() is .Some(e0) {
+        transforms.insert(e0, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+        quads.insert(
+            e0,
+            plasma.render_2d.Quad.with_shader(
+                plasma.render_2d.Quad.rect(64.0f32, 48.0f32, plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8)),
+                sid,
+            ),
+        )
+    }
+    let cam: plasma.render_2d.Camera2D = plasma.render_2d.Camera2D {
+        x: 0.0f32,
+        y: 0.0f32,
+        zoom: 1.0f32,
+        rotation: 0.0f32,
+        viewport_width: 64u32,
+        viewport_height: 48u32,
+        clear_rgba: plasma.rhi.pack_rgba(8u8, 10u8, 14u8, 255u8),
+    }
+    let list: plasma.render_2d.DrawList2D = plasma.render_2d.DrawList2D.new()
+    plasma.render_2d.sys_build_draw_list(transforms, quads, sprites, cam, 0.0f32, mut list)
+    let fb: Framebuffer = Framebuffer.new(64u32, 48u32)
+    rasterize_2d_with_materials(
+        mut fb,
+        list.header(),
+        list.uniforms(),
+        list.instances_view(),
+        list.shader_bindings_view(),
+        reg,
+        .None,
+    )
+    fb
+}
+
+test "custom shader material 2D golden renders deterministically via CPU interpreter" {
+    let fb1: Framebuffer = build_shader_material_2d_fb()?
+    let fb2: Framebuffer = build_shader_material_2d_fb()?
+    assert fb1.checksum() == fb2.checksum()
+    let clear_rgba: Rgba8 = Rgba8.new(8u8, 10u8, 14u8, 255u8)
+    assert count_non_bg_pixels(fb1, clear_rgba) > 2000u64
+
+    let reg: plasma.render_shaders.ShaderRegistry = plasma.render_shaders.ShaderRegistry.new()
+    let sid: plasma.render_shaders.ShaderId = reg.load_source(CUSTOM_2D_SHADER_SRC)?
+    let direct: Vec<u8> = reg.render_rgba8(sid, 64u32, 48u32, 0.0f32, 1.0f32, 0.5f32, 0.5f32, 0.0f32)?
+    assert direct.len() == 64u64 * 48u64 * 4u64
+    let p0: Rgba8 = fb1.get_pixel(0u32, 0u32)
+    assert p0 == Rgba8.new(direct[0], direct[1], direct[2], direct[3])
+    assert p0 != clear_rgba
+    let center_idx: u64 = (24u64 * 64u64 + 32u64) * 4u64
+    let pc: Rgba8 = fb1.get_pixel(32u32, 24u32)
+    assert pc == Rgba8.new(direct[center_idx], direct[center_idx + 1u64], direct[center_idx + 2u64], direct[center_idx + 3u64])
+
+    // Distinct pixels exist across the shader pattern.
+    assert fb1.get_pixel(8u32, 8u32) != fb1.get_pixel(0u32, 0u32)
+
+    let report: GoldenResult = verify_golden(fb1, GOLDEN_SHADER_MATERIAL_2D)
+    assert report.matched
+    let png_opt: Option<Vec<u8>> = (try encode_golden_png(fb1)).ok()
+    assert png_opt.is_some()
+    if png_opt is .Some(png) {
+        assert png.len() > 100u64 && png[0] == 0x89u8 && png[1] == 0x50u8
+    }
+}
+
+priv fn build_shader_material_3d_fb(use_material: bool) -> Framebuffer needs {} fails { plasma.render_shaders.ShaderError } {
+    let reg: plasma.render_shaders.ShaderRegistry = plasma.render_shaders.ShaderRegistry.new()
+    let sid: plasma.render_shaders.ShaderId = reg.load_source(CUSTOM_3D_SHADER_SRC)?
+    let alloc: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform3D> = plasma.storage.SparseSet.new()
+    let meshes: plasma.storage.SparseSet<plasma.render_3d.Mesh3D> = plasma.storage.SparseSet.new()
+    let base_rgba: u32 = plasma.rhi.pack_rgba(240u8, 240u8, 240u8, 255u8)
+    let mat: plasma.render_3d.Material3D = if use_material {
+        plasma.render_3d.Material3D.with_shader(plasma.render_3d.Material3D.solid(base_rgba), sid)
+    } else {
+        plasma.render_3d.Material3D.solid(base_rgba)
+    }
+    if (try alloc.spawn()).ok() is .Some(e0) {
+        transforms.insert(
+            e0,
+            plasma.math.Transform3D.from_trs(
+                plasma.math.Vec3.zero(),
+                plasma.math.Vec3.new(0.35f32, 0.55f32, 0.0f32),
+                plasma.math.Vec3.new(1.6f32, 1.6f32, 1.6f32),
+            ),
+        )
+        meshes.insert(e0, plasma.render_3d.Mesh3D.new(.Box, mat))
+    }
+    let cam: plasma.render_3d.Camera3D = plasma.render_3d.Camera3D {
+        position: plasma.math.Vec3.new(0.0f32, 1.2f32, 3.6f32),
+        target: plasma.math.Vec3.zero(),
+        up: plasma.math.Vec3.unit_y(),
+        fov_y_rad: 0.7853982f32,
+        near: 0.1f32,
+        far: 50.0f32,
+        viewport_width: 64u32,
+        viewport_height: 64u32,
+        clear_rgba: plasma.rhi.pack_rgba(12u8, 14u8, 20u8, 255u8),
+    }
+    let settings: plasma.render_3d.RenderSettings3D = plasma.render_3d.RenderSettings3D {
+        msaa_4x: false,
+        blueprint_grid: false,
+        depth_fog: false,
+        specular: false,
+        backface_cull: true,
+        exposure: 1.0f32,
+    }
+    let list: plasma.render_3d.DrawList3D = plasma.render_3d.DrawList3D.new()
+    plasma.render_3d.sys_build_draw_list_3d_with_settings(
+        transforms,
+        meshes,
+        cam,
+        plasma.math.Vec3.new(0.4f32, 0.85f32, 0.5f32),
+        0.0f32,
+        settings,
+        mut list,
+    )
+    let fb: Framebuffer = Framebuffer.new(64u32, 64u32)
+    if use_material {
+        rasterize_3d_with_materials(
+            mut fb,
+            list.header(),
+            list.uniforms(),
+            list.instances_view(),
+            list.shader_bindings_view(),
+            reg,
+        )
+    } else {
+        rasterize_3d(mut fb, list.header(), list.uniforms(), list.instances_view())
+    }
+    fb
+}
+
+test "custom shader material 3D golden renders deterministically and differs from plain shading" {
+    let fb1: Framebuffer = build_shader_material_3d_fb(true)?
+    let fb2: Framebuffer = build_shader_material_3d_fb(true)?
+    let plain: Framebuffer = build_shader_material_3d_fb(false)?
+    assert fb1.checksum() == fb2.checksum()
+    assert fb1.checksum() != plain.checksum()
+    let bg: Rgba8 = fb1.get_pixel(0u32, 0u32)
+    assert count_non_bg_pixels(fb1, bg) > 500u64
+    assert fb1.get_pixel(32u32, 32u32) != bg
+    let report: GoldenResult = verify_golden(fb1, GOLDEN_SHADER_MATERIAL_3D)
+    assert report.matched
+    let png_opt: Option<Vec<u8>> = (try encode_golden_png(fb1)).ok()
+    assert png_opt.is_some()
+}
