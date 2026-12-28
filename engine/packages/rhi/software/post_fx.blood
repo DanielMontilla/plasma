@@ -1,0 +1,496 @@
+namespace plasma.rhi.software
+
+// --- CPU Post-Processing Passes (`needs {}`) ---
+
+// AgX standard public inset/outset matrices (Rec.709 linear <-> AgX log/working space).
+priv fn agx_mul3(m: [f32; 9], r: f32, g: f32, b: f32) -> (f32, f32, f32) needs {} {
+    (
+        m[0] * r + m[1] * g + m[2] * b,
+        m[3] * r + m[4] * g + m[5] * b,
+        m[6] * r + m[7] * g + m[8] * b,
+    )
+}
+
+priv fn agx_contrast_curve(x: f32) -> f32 needs {} {
+    let x2: f32 = x * x
+    let x4: f32 = x2 * x2
+    let y: f32 = 15.5f32 * x4 * x2
+        - 40.14f32 * x4 * x
+        + 31.96f32 * x4
+        - 6.868f32 * x2 * x
+        + 0.4298f32 * x2
+        + 0.1191f32 * x
+        - 0.00232f32
+    plasma.math.clamp_f32(y, 0.0f32, 1.0f32)
+}
+
+priv fn pfx_u8(v: f32) -> u8 needs {} {
+    plasma.math.clamp_f32(v, 0.0f32, 255.0f32).to_u8()
+}
+
+priv fn pfx_rgba_from_unit(r: f32, g: f32, b: f32, a: f32) -> Rgba8 needs {} {
+    Rgba8.new(
+        pfx_u8(r * 255.0f32 + 0.5f32),
+        pfx_u8(g * 255.0f32 + 0.5f32),
+        pfx_u8(b * 255.0f32 + 0.5f32),
+        pfx_u8(a * 255.0f32 + 0.5f32),
+    )
+}
+
+priv fn pfx_snapshot(fb: Framebuffer) -> Vec<Rgba8> needs {} {
+    let out: Vec<Rgba8> = Vec.with_capacity(fb.pixels.len())
+    for i in 0..fb.pixels.len() {
+        out.push(fb.pixels[i])
+    }
+    out
+}
+
+priv fn pfx_sample_clamped(src: [Rgba8], w: u32, h: u32, x: i32, y: i32) -> Rgba8 needs {} {
+    if w == 0u32 || h == 0u32 {
+        return Rgba8.new(0u8, 0u8, 0u8, 0u8)
+    }
+    let max_x: i32 = w.to_i32() - 1i32
+    let max_y: i32 = h.to_i32() - 1i32
+    let cx: i32 = if x < 0i32 { 0i32 } else if x > max_x { max_x } else { x }
+    let cy: i32 = if y < 0i32 { 0i32 } else if y > max_y { max_y } else { y }
+    let idx: u64 = cy.to_u64() * w.to_u64() + cx.to_u64()
+    src[idx]
+}
+
+// --- Bright Threshold & Separable Blur ---
+
+priv fn pfx_bright_extract(r: f32, g: f32, b: f32, threshold: f32) -> (f32, f32, f32) needs {} {
+    let lum: f32 = std.f32.max(r, std.f32.max(g, b))
+    let denom: f32 = if threshold < 0.999f32 { 1.0f32 - threshold } else { 0.001f32 }
+    let t: f32 = plasma.math.clamp_f32((lum - threshold) / denom, 0.0f32, 1.0f32)
+    let factor: f32 = t * t * (3.0f32 - 2.0f32 * t)
+    (r * factor, g * factor, b * factor)
+}
+
+priv fn pfx_blur_horizontal(src: [Rgba8], w: u32, h: u32, radius: i32) -> Vec<Rgba8> needs {} {
+    let out: Vec<Rgba8> = Vec.with_capacity(src.len())
+    let r_f: f32 = (radius + 1i32).to_f32()
+    let total_weight: f32 = r_f * r_f
+    let max_x: i32 = w.to_i32() - 1i32
+    for y in 0..h {
+        for x in 0..w {
+            let sr: f32 = 0.0f32
+            let sg: f32 = 0.0f32
+            let sb: f32 = 0.0f32
+            let sa: f32 = 0.0f32
+            let k: i32 = -radius
+            while k <= radius {
+                let dist: i32 = if k < 0i32 { -k } else { k }
+                let weight: f32 = (radius + 1i32 - dist).to_f32()
+                let sx: i32 = x.to_i32() + k
+                let cx: i32 = if sx < 0i32 { 0i32 } else if sx > max_x { max_x } else { sx }
+                let p: Rgba8 = src[y.to_u64() * w.to_u64() + cx.to_u64()]
+                sr += p.r.to_f32() * weight
+                sg += p.g.to_f32() * weight
+                sb += p.b.to_f32() * weight
+                sa += p.a.to_f32() * weight
+                k += 1i32
+            }
+            let inv: f32 = 1.0f32 / total_weight
+            out.push(
+                Rgba8.new(
+                    pfx_u8(sr * inv + 0.5f32),
+                    pfx_u8(sg * inv + 0.5f32),
+                    pfx_u8(sb * inv + 0.5f32),
+                    pfx_u8(sa * inv + 0.5f32),
+                ),
+            )
+        }
+    }
+    out
+}
+
+priv fn pfx_blur_vertical(src: [Rgba8], w: u32, h: u32, radius: i32) -> Vec<Rgba8> needs {} {
+    let out: Vec<Rgba8> = Vec.with_capacity(src.len())
+    let r_f: f32 = (radius + 1i32).to_f32()
+    let total_weight: f32 = r_f * r_f
+    let max_y: i32 = h.to_i32() - 1i32
+    for y in 0..h {
+        for x in 0..w {
+            let sr: f32 = 0.0f32
+            let sg: f32 = 0.0f32
+            let sb: f32 = 0.0f32
+            let sa: f32 = 0.0f32
+            let k: i32 = -radius
+            while k <= radius {
+                let dist: i32 = if k < 0i32 { -k } else { k }
+                let weight: f32 = (radius + 1i32 - dist).to_f32()
+                let sy: i32 = y.to_i32() + k
+                let cy: i32 = if sy < 0i32 { 0i32 } else if sy > max_y { max_y } else { sy }
+                let p: Rgba8 = src[cy.to_u64() * w.to_u64() + x.to_u64()]
+                sr += p.r.to_f32() * weight
+                sg += p.g.to_f32() * weight
+                sb += p.b.to_f32() * weight
+                sa += p.a.to_f32() * weight
+                k += 1i32
+            }
+            let inv: f32 = 1.0f32 / total_weight
+            out.push(
+                Rgba8.new(
+                    pfx_u8(sr * inv + 0.5f32),
+                    pfx_u8(sg * inv + 0.5f32),
+                    pfx_u8(sb * inv + 0.5f32),
+                    pfx_u8(sa * inv + 0.5f32),
+                ),
+            )
+        }
+    }
+    out
+}
+
+priv fn apply_bloom(mut fb: Framebuffer, pass: plasma.rhi.drawlist.PostFxPass) needs {} {
+    let threshold: f32 = pass.p0
+    let intensity: f32 = pass.p1
+    let radius_f: f32 = plasma.math.clamp_f32(std.f32.round(pass.p2), 1.0f32, 16.0f32)
+    let radius: i32 = radius_f.to_i32()
+
+    let bright: Vec<Rgba8> = Vec.with_capacity(fb.pixels.len())
+    for i in 0..fb.pixels.len() {
+        let p: Rgba8 = fb.pixels[i]
+        let (r, g, b) = pfx_bright_extract(
+            p.r.to_f32() / 255.0f32,
+            p.g.to_f32() / 255.0f32,
+            p.b.to_f32() / 255.0f32,
+            threshold,
+        )
+        bright.push(pfx_rgba_from_unit(r, g, b, 1.0f32))
+    }
+    let horizontal: Vec<Rgba8> = pfx_blur_horizontal(bright.view_of(), fb.width, fb.height, radius)
+    let blurred: Vec<Rgba8> = pfx_blur_vertical(horizontal.view_of(), fb.width, fb.height, radius)
+    for i in 0..fb.pixels.len() {
+        let base: Rgba8 = fb.pixels[i]
+        let glow: Rgba8 = blurred[i]
+        fb.pixels[i] = Rgba8.new(
+            pfx_u8(base.r.to_f32() + intensity * glow.r.to_f32() + 0.5f32),
+            pfx_u8(base.g.to_f32() + intensity * glow.g.to_f32() + 0.5f32),
+            pfx_u8(base.b.to_f32() + intensity * glow.b.to_f32() + 0.5f32),
+            base.a,
+        )
+    }
+}
+
+// --- CRT Scanline, Chromatic Aberration, Grade ---
+
+priv fn apply_crt(mut fb: Framebuffer, pass: plasma.rhi.drawlist.PostFxPass) needs {} {
+    let src: Vec<Rgba8> = pfx_snapshot(fb)
+    let scanline: f32 = pass.p0
+    let curvature: f32 = pass.p1
+    let vignette: f32 = pass.p2
+    let fw: f32 = fb.width.to_f32()
+    let fh: f32 = fb.height.to_f32()
+    for y in 0..fb.height {
+        let ny: f32 = ((y.to_f32() + 0.5f32) / fh) * 2.0f32 - 1.0f32
+        for x in 0..fb.width {
+            let nx: f32 = ((x.to_f32() + 0.5f32) / fw) * 2.0f32 - 1.0f32
+            let r2: f32 = nx * nx + ny * ny
+            let warp: f32 = 1.0f32 + curvature * r2
+            let su: f32 = 0.5f32 + 0.5f32 * nx * warp
+            let sv: f32 = 0.5f32 + 0.5f32 * ny * warp
+            let idx: u64 = y.to_u64() * fb.width.to_u64() + x.to_u64()
+            if su < 0.0f32 || su >= 1.0f32 || sv < 0.0f32 || sv >= 1.0f32 {
+                fb.pixels[idx] = Rgba8.new(0u8, 0u8, 0u8, 255u8)
+            } else {
+                let sx: f32 = su * fw
+                let sy: f32 = sv * fh
+                let ix: i32 = std.f32.floor(sx).to_i32()
+                let iy: i32 = std.f32.floor(sy).to_i32()
+                let p: Rgba8 = pfx_sample_clamped(src.view_of(), fb.width, fb.height, ix, iy)
+                let wave: f32 = 0.5f32 + 0.5f32 * std.f32.sin(sy * plasma.math.PI)
+                let scan: f32 = 1.0f32 - scanline * 0.5f32 * wave
+                let vig: f32 = 1.0f32 - vignette * std.f32.min(1.0f32, r2 * 0.5f32)
+                let mult: f32 = scan * vig
+                fb.pixels[idx] = Rgba8.new(
+                    pfx_u8(p.r.to_f32() * mult + 0.5f32),
+                    pfx_u8(p.g.to_f32() * mult + 0.5f32),
+                    pfx_u8(p.b.to_f32() * mult + 0.5f32),
+                    p.a,
+                )
+            }
+        }
+    }
+}
+
+priv fn apply_chromatic_aberration(mut fb: Framebuffer, pass: plasma.rhi.drawlist.PostFxPass) needs {} {
+    let src: Vec<Rgba8> = pfx_snapshot(fb)
+    let offset_px: f32 = pass.p0
+    let fw: f32 = fb.width.to_f32()
+    let fh: f32 = fb.height.to_f32()
+    for y in 0..fb.height {
+        let py: f32 = y.to_f32() + 0.5f32
+        let ny: f32 = py / fh - 0.5f32
+        for x in 0..fb.width {
+            let px: f32 = x.to_f32() + 0.5f32
+            let nx: f32 = px / fw - 0.5f32
+            let len: f32 = std.f32.sqrt(nx * nx + ny * ny)
+            let dir_x: f32 = if len > 1.0e-6f32 { nx / len } else { 0.0f32 }
+            let dir_y: f32 = if len > 1.0e-6f32 { ny / len } else { 0.0f32 }
+            let shift: f32 = offset_px * (len / 0.70710678f32)
+            let rx: i32 = std.f32.floor(px + dir_x * shift).to_i32()
+            let ry: i32 = std.f32.floor(py + dir_y * shift).to_i32()
+            let bx: i32 = std.f32.floor(px - dir_x * shift).to_i32()
+            let by: i32 = std.f32.floor(py - dir_y * shift).to_i32()
+            let rp: Rgba8 = pfx_sample_clamped(src.view_of(), fb.width, fb.height, rx, ry)
+            let gp: Rgba8 = src[y.to_u64() * fb.width.to_u64() + x.to_u64()]
+            let bp: Rgba8 = pfx_sample_clamped(src.view_of(), fb.width, fb.height, bx, by)
+            fb.pixels[y.to_u64() * fb.width.to_u64() + x.to_u64()] = Rgba8.new(
+                rp.r,
+                gp.g,
+                bp.b,
+                gp.a,
+            )
+        }
+    }
+}
+
+priv fn apply_vignette_grade(mut fb: Framebuffer, pass: plasma.rhi.drawlist.PostFxPass) needs {} {
+    let exposure: f32 = pass.p0
+    let contrast: f32 = pass.p1
+    let saturation: f32 = pass.p2
+    let vignette: f32 = pass.p3
+    let (tr, tg, tb, _ta): (f32, f32, f32, f32) = plasma.rhi.unpack_rgba_f32(pass.tint_rgba)
+    let fw: f32 = fb.width.to_f32()
+    let fh: f32 = fb.height.to_f32()
+    for y in 0..fb.height {
+        let ny: f32 = ((y.to_f32() + 0.5f32) / fh) * 2.0f32 - 1.0f32
+        for x in 0..fb.width {
+            let idx: u64 = y.to_u64() * fb.width.to_u64() + x.to_u64()
+            let p: Rgba8 = fb.pixels[idx]
+            let r: f32 = (p.r.to_f32() / 255.0f32) * exposure
+            let g: f32 = (p.g.to_f32() / 255.0f32) * exposure
+            let b: f32 = (p.b.to_f32() / 255.0f32) * exposure
+            r = (r - 0.5f32) * contrast + 0.5f32
+            g = (g - 0.5f32) * contrast + 0.5f32
+            b = (b - 0.5f32) * contrast + 0.5f32
+            let luma: f32 = 0.2126f32 * r + 0.7152f32 * g + 0.0722f32 * b
+            r = luma + (r - luma) * saturation
+            g = luma + (g - luma) * saturation
+            b = luma + (b - luma) * saturation
+            let nx: f32 = ((x.to_f32() + 0.5f32) / fw) * 2.0f32 - 1.0f32
+            let r2: f32 = nx * nx + ny * ny
+            let vig: f32 = 1.0f32 - vignette * std.f32.min(1.0f32, r2 * 0.5f32)
+            r = r * tr * vig
+            g = g * tg * vig
+            b = b * tb * vig
+            fb.pixels[idx] = pfx_rgba_from_unit(r, g, b, p.a.to_f32() / 255.0f32)
+        }
+    }
+}
+
+// --- AgX Filmic Tone Mapping ---
+
+priv fn apply_agx_tonemap(mut fb: Framebuffer, pass: plasma.rhi.drawlist.PostFxPass) needs {} {
+    let inset: [f32; 9] = [
+        0.842479062253094f32, 0.0784335999999992f32, 0.0792237451477643f32,
+        0.0423282422610123f32, 0.878468636469772f32, 0.0791661274605434f32,
+        0.0423756549057051f32, 0.0784336f32, 0.879142973793104f32,
+    ]
+    let outset: [f32; 9] = [
+        1.19687900512017f32, -0.0980208811401368f32, -0.0990297440797205f32,
+        -0.0528968517574562f32, 1.15190312990417f32, -0.0989611768448433f32,
+        -0.0529716355144438f32, -0.0980434501171241f32, 1.15107367264116f32,
+    ]
+    let min_ev: f32 = -12.47393f32
+    let max_ev: f32 = 4.026069f32
+    let ev_span: f32 = max_ev - min_ev
+    let exposure: f32 = pass.p0
+    let saturation: f32 = pass.p1
+    let inv_gamma: f32 = 1.0f32 / pass.p2
+    let punch: f32 = pass.p3
+
+    for i in 0..fb.pixels.len() {
+        let p: Rgba8 = fb.pixels[i]
+        let lr: f32 = (p.r.to_f32() / 255.0f32) * exposure
+        let lg: f32 = (p.g.to_f32() / 255.0f32) * exposure
+        let lb: f32 = (p.b.to_f32() / 255.0f32) * exposure
+
+        let (ir, ig, ib) = agx_mul3(inset, lr, lg, lb)
+        let er: f32 = plasma.math.clamp_f32((std.f32.log2(std.f32.max(ir, 1.0e-10f32)) - min_ev) / ev_span, 0.0f32, 1.0f32)
+        let eg: f32 = plasma.math.clamp_f32((std.f32.log2(std.f32.max(ig, 1.0e-10f32)) - min_ev) / ev_span, 0.0f32, 1.0f32)
+        let eb: f32 = plasma.math.clamp_f32((std.f32.log2(std.f32.max(ib, 1.0e-10f32)) - min_ev) / ev_span, 0.0f32, 1.0f32)
+
+        let cr: f32 = agx_contrast_curve(er)
+        let cg: f32 = agx_contrast_curve(eg)
+        let cb: f32 = agx_contrast_curve(eb)
+
+        let (or_, og, ob) = agx_mul3(outset, cr, cg, cb)
+        let lin_r: f32 = std.f32.pow(std.f32.max(or_, 0.0f32), 2.2f32)
+        let lin_g: f32 = std.f32.pow(std.f32.max(og, 0.0f32), 2.2f32)
+        let lin_b: f32 = std.f32.pow(std.f32.max(ob, 0.0f32), 2.2f32)
+        let pr: f32 = std.f32.pow(lin_r, punch)
+        let pg: f32 = std.f32.pow(lin_g, punch)
+        let pb: f32 = std.f32.pow(lin_b, punch)
+
+        let luma: f32 = 0.2126f32 * pr + 0.7152f32 * pg + 0.0722f32 * pb
+        let gr: f32 = plasma.math.clamp_f32(luma + (pr - luma) * saturation, 0.0f32, 1.0f32)
+        let gg: f32 = plasma.math.clamp_f32(luma + (pg - luma) * saturation, 0.0f32, 1.0f32)
+        let gb: f32 = plasma.math.clamp_f32(luma + (pb - luma) * saturation, 0.0f32, 1.0f32)
+
+        or_ = std.f32.pow(gr, inv_gamma)
+        og = std.f32.pow(gg, inv_gamma)
+        ob = std.f32.pow(gb, inv_gamma)
+
+        fb.pixels[i] = Rgba8.new(
+            pfx_u8(or_ * 255.0f32 + 0.5f32),
+            pfx_u8(og * 255.0f32 + 0.5f32),
+            pfx_u8(ob * 255.0f32 + 0.5f32),
+            p.a,
+        )
+    }
+}
+
+// --- Dual-Kawase Blur Passes ---
+
+priv fn pfx_soft_threshold(r: f32, g: f32, b: f32, threshold: f32, knee: f32) -> (f32, f32, f32) needs {} {
+    let lum: f32 = std.f32.max(r, std.f32.max(g, b))
+    let soft_raw: f32 = plasma.math.clamp_f32(lum - threshold + knee, 0.0f32, 2.0f32 * knee)
+    let soft: f32 = (soft_raw * soft_raw) / (4.0f32 * knee + 1.0e-5f32)
+    let contrib: f32 = plasma.math.clamp_f32(
+        std.f32.max(soft, lum - threshold) / std.f32.max(lum, 1.0e-4f32),
+        0.0f32,
+        1.0f32,
+    )
+    (r * contrib, g * contrib, b * contrib)
+}
+
+priv fn apply_dual_kawase_down(mut fb: Framebuffer, pass: plasma.rhi.drawlist.PostFxPass) needs {} {
+    let src: Vec<Rgba8> = pfx_snapshot(fb)
+    let threshold: f32 = pass.p0
+    let knee: f32 = pass.p1
+    let offset: i32 = plasma.math.clamp_f32(std.f32.round(pass.p2), 1.0f32, 8.0f32).to_i32()
+    let out: Vec<Rgba8> = Vec.with_capacity(fb.pixels.len())
+    for y in 0..fb.height {
+        for x in 0..fb.width {
+            let center: Rgba8 = src[y.to_u64() * fb.width.to_u64() + x.to_u64()]
+            let (cr, cg, cb) = pfx_soft_threshold(
+                center.r.to_f32() / 255.0f32,
+                center.g.to_f32() / 255.0f32,
+                center.b.to_f32() / 255.0f32,
+                threshold,
+                knee,
+            )
+            let sr: f32 = cr * 4.0f32
+            let sg: f32 = cg * 4.0f32
+            let sb: f32 = cb * 4.0f32
+            let offsets: [i32; 4] = [-offset, offset, -offset, offset]
+            let offsets_y: [i32; 4] = [-offset, -offset, offset, offset]
+            for tap in 0..4u64 {
+                let dx: i32 = offsets[tap]
+                let dy: i32 = offsets_y[tap]
+                let p: Rgba8 = pfx_sample_clamped(
+                    src.view_of(),
+                    fb.width,
+                    fb.height,
+                    x.to_i32() + dx,
+                    y.to_i32() + dy,
+                )
+                let (nr, ng, nb) = pfx_soft_threshold(
+                    p.r.to_f32() / 255.0f32,
+                    p.g.to_f32() / 255.0f32,
+                    p.b.to_f32() / 255.0f32,
+                    threshold,
+                    knee,
+                )
+                sr += nr
+                sg += ng
+                sb += nb
+            }
+            out.push(
+                pfx_rgba_from_unit(
+                    sr / 8.0f32,
+                    sg / 8.0f32,
+                    sb / 8.0f32,
+                    center.a.to_f32() / 255.0f32,
+                ),
+            )
+        }
+    }
+    for i in 0..fb.pixels.len() {
+        fb.pixels[i] = out[i]
+    }
+}
+
+priv fn apply_dual_kawase_up(mut fb: Framebuffer, pass: plasma.rhi.drawlist.PostFxPass) needs {} {
+    let src: Vec<Rgba8> = pfx_snapshot(fb)
+    let intensity: f32 = pass.p0
+    let offset: i32 = plasma.math.clamp_f32(std.f32.round(pass.p1), 1.0f32, 8.0f32).to_i32()
+    let dx_axis: [i32; 4] = [-offset, offset, 0i32, 0i32]
+    let dy_axis: [i32; 4] = [0i32, 0i32, -offset, offset]
+    let dx_diag: [i32; 4] = [-offset, offset, -offset, offset]
+    let dy_diag: [i32; 4] = [-offset, -offset, offset, offset]
+    let out: Vec<Rgba8> = Vec.with_capacity(fb.pixels.len())
+    for y in 0..fb.height {
+        for x in 0..fb.width {
+            let base: Rgba8 = src[y.to_u64() * fb.width.to_u64() + x.to_u64()]
+            let sr: f32 = 0.0f32
+            let sg: f32 = 0.0f32
+            let sb: f32 = 0.0f32
+            for tap in 0..4u64 {
+                let pa: Rgba8 = pfx_sample_clamped(
+                    src.view_of(),
+                    fb.width,
+                    fb.height,
+                    x.to_i32() + dx_axis[tap],
+                    y.to_i32() + dy_axis[tap],
+                )
+                sr += pa.r.to_f32() * 2.0f32
+                sg += pa.g.to_f32() * 2.0f32
+                sb += pa.b.to_f32() * 2.0f32
+                let pd: Rgba8 = pfx_sample_clamped(
+                    src.view_of(),
+                    fb.width,
+                    fb.height,
+                    x.to_i32() + dx_diag[tap],
+                    y.to_i32() + dy_diag[tap],
+                )
+                sr += pd.r.to_f32()
+                sg += pd.g.to_f32()
+                sb += pd.b.to_f32()
+            }
+            let inv: f32 = 1.0f32 / 12.0f32
+            out.push(
+                Rgba8.new(
+                    pfx_u8(base.r.to_f32() + intensity * sr * inv + 0.5f32),
+                    pfx_u8(base.g.to_f32() + intensity * sg * inv + 0.5f32),
+                    pfx_u8(base.b.to_f32() + intensity * sb * inv + 0.5f32),
+                    base.a,
+                ),
+            )
+        }
+    }
+    for i in 0..fb.pixels.len() {
+        fb.pixels[i] = out[i]
+    }
+}
+
+/// Applies each `PostFxPass` in `passes` sequentially to `fb` in place. Deterministic and pure.
+pub fn apply_post_fx_chain(
+    mut fb: Framebuffer,
+    passes: [plasma.rhi.drawlist.PostFxPass],
+) needs {} {
+    if fb.width == 0u32 || fb.height == 0u32 {
+        return
+    }
+    for i in 0..passes.len() {
+        let pass: plasma.rhi.drawlist.PostFxPass = passes[i]
+        if pass.kind == plasma.rhi.drawlist.POST_FX_KIND_BLOOM {
+            apply_bloom(mut fb, pass)
+        } else if pass.kind == plasma.rhi.drawlist.POST_FX_KIND_CRT_SCANLINE {
+            apply_crt(mut fb, pass)
+        } else if pass.kind == plasma.rhi.drawlist.POST_FX_KIND_CHROMATIC_ABERRATION {
+            apply_chromatic_aberration(mut fb, pass)
+        } else if pass.kind == plasma.rhi.drawlist.POST_FX_KIND_VIGNETTE_GRADE {
+            apply_vignette_grade(mut fb, pass)
+        } else if pass.kind == plasma.rhi.drawlist.POST_FX_KIND_AGX_TONEMAP {
+            apply_agx_tonemap(mut fb, pass)
+        } else if pass.kind == plasma.rhi.drawlist.POST_FX_KIND_DUAL_KAWASE_DOWN {
+            apply_dual_kawase_down(mut fb, pass)
+        } else if pass.kind == plasma.rhi.drawlist.POST_FX_KIND_DUAL_KAWASE_UP {
+            apply_dual_kawase_up(mut fb, pass)
+        }
+    }
+}
