@@ -802,7 +802,7 @@ priv fn append_sections_3d(mut list: DrawList3D, registry: MeshRegistry) needs {
     let align: u32 = plasma.rhi.WEBGPU_ROW_ALIGN
     let section_table_off: u32 = list.header.total_bytes
     let section_table_bytes: u32 = total_sections * plasma.rhi.drawlist.DRAW_LIST_SECTION_DESC_BYTES
-    let mut cursor: u32 = plasma.rhi.align_up_u32(section_table_off + section_table_bytes, align)
+    let cursor: u32 = plasma.rhi.align_up_u32(section_table_off + section_table_bytes, align)
         ?? (section_table_off + section_table_bytes)
 
     if has_mesh {
