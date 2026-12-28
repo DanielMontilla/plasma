@@ -21,6 +21,7 @@ test "initial scene builds valid GPU-aligned draw list with quads, sprites, and 
     let quad_count: u32 = 0u32
     let textured_sprite_count: u32 = 0u32
     let procedural_sprite_count: u32 = 0u32
+    let line_count: u32 = 0u32
     for i in 0..instances.len() {
         if instances[i].kind == plasma.rhi.drawlist.INSTANCE_KIND_SPRITE {
             if instances[i].atlas_id == plasma.rhi.drawlist.TEXTURE_ID_PROCEDURAL_ATLAS {
@@ -28,6 +29,8 @@ test "initial scene builds valid GPU-aligned draw list with quads, sprites, and 
             } else {
                 textured_sprite_count += 1u32
             }
+        } else if instances[i].kind == plasma.rhi.drawlist.INSTANCE_KIND_LINE {
+            line_count += 1u32
         } else {
             quad_count += 1u32
         }
@@ -35,6 +38,10 @@ test "initial scene builds valid GPU-aligned draw list with quads, sprites, and 
     assert quad_count > 0u32
     assert textured_sprite_count == 16u32
     assert procedural_sprite_count == 8u32
+    // Line2D (dashed), Polyline2D (8 edges), Bezier2D (24), Spline2D (4 spans * 12), plus debug segments.
+    assert line_count > 80u32
+    // Immediate-mode debug segments were consumed into the frame draw list.
+    assert s.debug_draw.segment_count() == 0u64
 }
 
 test "keyboard pan, zoom, rotate, and pause update camera and state deterministically" {

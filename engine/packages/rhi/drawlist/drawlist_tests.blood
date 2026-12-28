@@ -93,6 +93,24 @@ test "abi.C and abi.Wgsl declarations verify 2D and 3D draw-list layouts" {
     assert w_vert.contains("Vertex3D") && w_vert.contains("48")
 }
 
+test "2D instance kind constants are distinct and include line segments" {
+    let kinds: [u32; 5] = [
+        INSTANCE_KIND_RECT,
+        INSTANCE_KIND_CIRCLE,
+        INSTANCE_KIND_RING,
+        INSTANCE_KIND_SPRITE,
+        INSTANCE_KIND_LINE,
+    ]
+    assert INSTANCE_KIND_LINE == 4u32
+    for i in 0..5u64 {
+        for j in 0..5u64 {
+            if i != j {
+                assert kinds[i] != kinds[j]
+            }
+        }
+    }
+}
+
 test "DrawListSection and TextureUploadDesc C-ABI and WGSL layouts" {
     assert std.mem.size_of<DrawListSection>() == DRAW_LIST_SECTION_BYTES.to_u64()
     assert std.mem.size_of<DrawListSection>() == 16u64

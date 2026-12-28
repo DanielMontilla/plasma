@@ -7,6 +7,7 @@ pub const DEFAULT_PORT: u16 = 8080u16
 pub fn is_allowed_example(name: str) -> bool {
     name == "dino_run_webgpu"
         || name == "render_2d_web"
+        || name == "lines_showcase"
         || name == "pong_web"
         || name == "tetris_web"
         || name == "paddle_3d_webgpu"
@@ -69,7 +70,7 @@ pub fn parse_port_arg(args: [str]) -> Option<u16> {
     .Some(parsed.to_u16())
 }
 
-/// Dark-themed HTML landing page linking to all 5 Plasma web examples.
+/// Dark-themed HTML landing page linking to all 6 Plasma web examples.
 pub fn landing_page_html() -> str {
     """
 <!DOCTYPE html>
@@ -169,6 +170,12 @@ pub fn landing_page_html() -> str {
         <a class="card" href="/render_2d_web/">
           <span class="title">2D Draw-List Renderer Showcase</span>
           <span class="desc">WebGPU + Canvas 2D fallback</span>
+        </a>
+      </li>
+      <li>
+        <a class="card" href="/lines_showcase/">
+          <span class="title">2D Lines, Curves &amp; Debug Draw Showcase</span>
+          <span class="desc">Line, polyline, Bézier, spline, and DebugDraw2D primitives</span>
         </a>
       </li>
       <li>

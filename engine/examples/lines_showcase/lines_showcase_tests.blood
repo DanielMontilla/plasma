@@ -1,0 +1,83 @@
+namespace examples.lines_showcase
+
+test "initial showcase builds aligned draw list with line primitives and consumed debug draw" {
+    let s: LinesShowcaseSession = LinesShowcaseSession.new(1280u32, 760u32)
+    let hdr: plasma.rhi.drawlist.DrawListHeader = s.draw_list.header()
+
+    assert hdr.magic == plasma.rhi.drawlist.DRAW_LIST_MAGIC
+    assert hdr.version == plasma.rhi.drawlist.DRAW_LIST_VERSION
+    assert hdr.viewport_width == 1280u32
+    assert hdr.viewport_height == 760u32
+    assert hdr.total_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert hdr.pad0 == 0u32
+    assert hdr.pad1 == 0u32
+    assert s.debug_draw.segment_count() == 0u64
+    assert s.debug_enabled
+
+    let instances: [plasma.rhi.drawlist.Instance2D] = s.draw_list.instances_view()
+    assert instances.len() == hdr.instance_count.to_u64()
+    let line_count: u32 = 0u32
+    let quad_count: u32 = 0u32
+    for i in 0..instances.len() {
+        if instances[i].kind == plasma.rhi.drawlist.INSTANCE_KIND_LINE {
+            line_count += 1u32
+        } else {
+            quad_count += 1u32
+        }
+    }
+    // Grid + fan + dashed beam + zigzag + border + octagon + 64 Bézier segments + 70 spline segments + debug draw.
+    assert line_count > 250u32
+    assert quad_count >= 3u32
+}
+
+test "toggle_debug removes and restores debug line instances without changing ECS primitives" {
+    let s: LinesShowcaseSession = LinesShowcaseSession.new(1280u32, 760u32)
+    let with_debug: u64 = s.draw_list.instances_view().len()
+    assert s.debug_enabled
+
+    assert !s.toggle_debug()
+    assert !s.debug_enabled
+    let without_debug: u64 = s.draw_list.instances_view().len()
+    assert without_debug < with_debug
+
+    assert s.toggle_debug()
+    assert s.debug_enabled
+    assert s.draw_list.instances_view().len() == with_debug
+}
+
+test "step advances animation deterministically and pause freezes frame rebuilds" {
+    let s: LinesShowcaseSession = LinesShowcaseSession.new(1280u32, 760u32)
+    let _ = s.step(1_000_000_000u64)
+    assert s.sim_time_sec == 0.0f32
+
+    let redraw: bool = s.step(1_020_000_000u64)
+    assert redraw
+    assert s.sim_time_sec > 0.0f32
+
+    let frozen_time: f32 = s.sim_time_sec
+    assert s.toggle_pause()
+    assert !s.step(1_040_000_000u64)
+    assert s.sim_time_sec == frozen_time
+
+    assert !s.toggle_pause()
+    assert s.step(1_060_000_000u64)
+    assert s.sim_time_sec > frozen_time
+}
+
+test "reset restores time, debug overlay, pause state, and scene counts" {
+    let s: LinesShowcaseSession = LinesShowcaseSession.new(1280u32, 760u32)
+    let initial: u64 = s.draw_list.instances_view().len()
+    let _ = s.step(1_000_000_000u64)
+    let _ = s.step(1_050_000_000u64)
+    assert s.sim_time_sec > 0.0f32
+    let _ = s.toggle_debug()
+    let _ = s.toggle_pause()
+    assert s.paused && !s.debug_enabled
+
+    s.reset()
+    assert s.sim_time_sec == 0.0f32
+    assert !s.paused
+    assert s.debug_enabled
+    assert s.debug_draw.segment_count() == 0u64
+    assert s.draw_list.instances_view().len() == initial
+}

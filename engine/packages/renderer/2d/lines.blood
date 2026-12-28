@@ -1,0 +1,1095 @@
+namespace plasma.render_2d
+
+// --- Line, Polyline, Spline, and Debug-Draw Constants (`needs {}`) ---
+
+/// Maximum number of vertices stored in a `Polyline2D` component.
+pub const MAX_POLYLINE_POINTS: u64 = 16u64
+/// Maximum number of control points stored in a `Spline2D` component.
+pub const MAX_SPLINE_POINTS: u64 = 16u64
+/// Default subdivision count for a cubic `Bezier2D`.
+pub const DEFAULT_BEZIER_SEGMENTS: u32 = 16u32
+/// Default subdivisions per span for a `Spline2D`.
+pub const DEFAULT_SPLINE_SEGMENTS_PER_SPAN: u32 = 8u32
+/// Maximum subdivision count accepted by curve tessellation.
+pub const MAX_CURVE_SEGMENTS: u32 = 64u32
+
+// --- Pure 2D Line, Polyline, and Spline Components (`needs {}`) ---
+
+/// 2D thick line segment component in entity-local coordinates.
+///
+/// `start` and `end` are transformed by the entity's `Transform2D`; `width` is the
+/// world-space stroke thickness. `dash_length > 0` and `gap_length > 0` emit a dashed line.
+@derive(Copy, Eq, Show)
+pub struct Line2D {
+    pub start: plasma.math.Vec2
+    pub end: plasma.math.Vec2
+    pub width: f32
+    pub rgba: u32
+    pub dash_length: f32
+    pub gap_length: f32
+    pub layer: i32
+}
+
+/// Constructs a solid `Line2D` from local-space endpoints `(x0, y0)` to `(x1, y1)`.
+pub fn Line2D.new(x0: f32, y0: f32, x1: f32, y1: f32, width: f32, rgba: u32) -> Line2D needs {} {
+    Line2D {
+        start: plasma.math.Vec2.new(x0, y0),
+        end: plasma.math.Vec2.new(x1, y1),
+        width,
+        rgba,
+        dash_length: 0.0f32,
+        gap_length: 0.0f32,
+        layer: 0,
+    }
+}
+
+/// Constructs a solid `Line2D` from local-space endpoint vectors.
+pub fn Line2D.from_points(
+    start: plasma.math.Vec2,
+    end: plasma.math.Vec2,
+    width: f32,
+    rgba: u32,
+) -> Line2D needs {} {
+    Line2D {
+        start,
+        end,
+        width,
+        rgba,
+        dash_length: 0.0f32,
+        gap_length: 0.0f32,
+        layer: 0,
+    }
+}
+
+/// Returns a copy of `l` with its draw `layer` set.
+pub fn Line2D.with_layer(l: Line2D, layer: i32) -> Line2D needs {} {
+    Line2D {
+        start: l.start,
+        end: l.end,
+        width: l.width,
+        rgba: l.rgba,
+        dash_length: l.dash_length,
+        gap_length: l.gap_length,
+        layer,
+    }
+}
+
+/// Returns a copy of `l` with dash and gap lengths set.
+/// A non-positive `dash_length` or `gap_length` renders the line solid.
+pub fn Line2D.with_dash(l: Line2D, dash_length: f32, gap_length: f32) -> Line2D needs {} {
+    Line2D {
+        start: l.start,
+        end: l.end,
+        width: l.width,
+        rgba: l.rgba,
+        dash_length,
+        gap_length,
+        layer: l.layer,
+    }
+}
+
+/// 2D polyline component holding up to `MAX_POLYLINE_POINTS` local-space vertices.
+///
+/// Vertices are transformed by the entity's `Transform2D`; `width` is the world-space
+/// stroke thickness. Set `closed` to connect the last vertex back to the first.
+@derive(Eq, Show)
+pub struct Polyline2D {
+    pub points: [plasma.math.Vec2; 16]
+    pub point_count: u32
+    pub closed: bool
+    pub width: f32
+    pub rgba: u32
+    pub dash_length: f32
+    pub gap_length: f32
+    pub layer: i32
+}
+
+priv fn empty_polyline_points() -> [plasma.math.Vec2; 16] needs {} {
+    let zero: plasma.math.Vec2 = plasma.math.Vec2.new(0.0f32, 0.0f32)
+    [zero; 16]
+}
+
+priv fn copy_points_into(mut dst: [plasma.math.Vec2; 16], src: [plasma.math.Vec2]) -> u32 needs {} {
+    let n: u64 = if src.len() > MAX_POLYLINE_POINTS { MAX_POLYLINE_POINTS } else { src.len() }
+    for i in 0..n {
+        dst[i] = src[i]
+    }
+    n.to_u32()
+}
+
+/// Constructs an open `Polyline2D` from `points` (clamped to 16 vertices).
+pub fn Polyline2D.new(
+    points: [plasma.math.Vec2],
+    width: f32,
+    rgba: u32,
+) -> Polyline2D needs {} {
+    let stored: [plasma.math.Vec2; 16] = empty_polyline_points()
+    let count: u32 = copy_points_into(mut stored, points)
+    Polyline2D {
+        points: stored,
+        point_count: count,
+        closed: false,
+        width,
+        rgba,
+        dash_length: 0.0f32,
+        gap_length: 0.0f32,
+        layer: 0,
+    }
+}
+
+/// Constructs a closed `Polyline2D` from `points` (clamped to 16 vertices).
+pub fn Polyline2D.closed_loop(
+    points: [plasma.math.Vec2],
+    width: f32,
+    rgba: u32,
+) -> Polyline2D needs {} {
+    let stored: [plasma.math.Vec2; 16] = empty_polyline_points()
+    let count: u32 = copy_points_into(mut stored, points)
+    Polyline2D {
+        points: stored,
+        point_count: count,
+        closed: true,
+        width,
+        rgba,
+        dash_length: 0.0f32,
+        gap_length: 0.0f32,
+        layer: 0,
+    }
+}
+
+/// Returns a copy of `p` with its `closed` flag set.
+pub fn Polyline2D.with_closed(p: Polyline2D, closed: bool) -> Polyline2D needs {} {
+    Polyline2D {
+        points: p.points,
+        point_count: p.point_count,
+        closed,
+        width: p.width,
+        rgba: p.rgba,
+        dash_length: p.dash_length,
+        gap_length: p.gap_length,
+        layer: p.layer,
+    }
+}
+
+/// Returns a copy of `p` with its draw `layer` set.
+pub fn Polyline2D.with_layer(p: Polyline2D, layer: i32) -> Polyline2D needs {} {
+    Polyline2D {
+        points: p.points,
+        point_count: p.point_count,
+        closed: p.closed,
+        width: p.width,
+        rgba: p.rgba,
+        dash_length: p.dash_length,
+        gap_length: p.gap_length,
+        layer,
+    }
+}
+
+/// Returns a copy of `p` with dash and gap lengths set.
+/// A non-positive `dash_length` or `gap_length` renders the polyline solid.
+pub fn Polyline2D.with_dash(p: Polyline2D, dash_length: f32, gap_length: f32) -> Polyline2D needs {} {
+    Polyline2D {
+        points: p.points,
+        point_count: p.point_count,
+        closed: p.closed,
+        width: p.width,
+        rgba: p.rgba,
+        dash_length,
+        gap_length,
+        layer: p.layer,
+    }
+}
+
+/// 2D cubic Bézier curve component defined by local-space control points `p0..p3`.
+///
+/// Control points are transformed by the entity's `Transform2D` and flattened into
+/// `segments` thick line instances. `width` is the world-space stroke thickness.
+@derive(Copy, Eq, Show)
+pub struct Bezier2D {
+    pub p0: plasma.math.Vec2
+    pub p1: plasma.math.Vec2
+    pub p2: plasma.math.Vec2
+    pub p3: plasma.math.Vec2
+    pub width: f32
+    pub segments: u32
+    pub rgba: u32
+    pub layer: i32
+}
+
+/// Constructs a cubic `Bezier2D` from four local-space control points.
+pub fn Bezier2D.new(
+    p0: plasma.math.Vec2,
+    p1: plasma.math.Vec2,
+    p2: plasma.math.Vec2,
+    p3: plasma.math.Vec2,
+    width: f32,
+    rgba: u32,
+) -> Bezier2D needs {} {
+    Bezier2D {
+        p0,
+        p1,
+        p2,
+        p3,
+        width,
+        segments: DEFAULT_BEZIER_SEGMENTS,
+        rgba,
+        layer: 0,
+    }
+}
+
+/// Constructs a cubic `Bezier2D` from explicit `(x, y)` control coordinates.
+pub fn Bezier2D.from_xy(
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    x3: f32,
+    y3: f32,
+    width: f32,
+    rgba: u32,
+) -> Bezier2D needs {} {
+    Bezier2D.new(
+        plasma.math.Vec2.new(x0, y0),
+        plasma.math.Vec2.new(x1, y1),
+        plasma.math.Vec2.new(x2, y2),
+        plasma.math.Vec2.new(x3, y3),
+        width,
+        rgba,
+    )
+}
+
+/// Returns a copy of `b` with its tessellation `segments` set.
+pub fn Bezier2D.with_segments(b: Bezier2D, segments: u32) -> Bezier2D needs {} {
+    Bezier2D {
+        p0: b.p0,
+        p1: b.p1,
+        p2: b.p2,
+        p3: b.p3,
+        width: b.width,
+        segments,
+        rgba: b.rgba,
+        layer: b.layer,
+    }
+}
+
+/// Returns a copy of `b` with its draw `layer` set.
+pub fn Bezier2D.with_layer(b: Bezier2D, layer: i32) -> Bezier2D needs {} {
+    Bezier2D {
+        p0: b.p0,
+        p1: b.p1,
+        p2: b.p2,
+        p3: b.p3,
+        width: b.width,
+        segments: b.segments,
+        rgba: b.rgba,
+        layer,
+    }
+}
+
+/// 2D Catmull-Rom interpolating spline through up to `MAX_SPLINE_POINTS` local-space points.
+///
+/// The spline passes through every control point. Vertices are transformed by the
+/// entity's `Transform2D`; `width` is the world-space stroke thickness.
+@derive(Eq, Show)
+pub struct Spline2D {
+    pub points: [plasma.math.Vec2; 16]
+    pub point_count: u32
+    pub closed: bool
+    pub width: f32
+    pub segments_per_span: u32
+    pub rgba: u32
+    pub layer: i32
+}
+
+/// Constructs an open Catmull-Rom `Spline2D` from `points` (clamped to 16 control points).
+pub fn Spline2D.new(
+    points: [plasma.math.Vec2],
+    width: f32,
+    rgba: u32,
+) -> Spline2D needs {} {
+    let stored: [plasma.math.Vec2; 16] = empty_polyline_points()
+    let count: u32 = copy_points_into(mut stored, points)
+    Spline2D {
+        points: stored,
+        point_count: count,
+        closed: false,
+        width,
+        segments_per_span: DEFAULT_SPLINE_SEGMENTS_PER_SPAN,
+        rgba,
+        layer: 0,
+    }
+}
+
+/// Constructs a closed Catmull-Rom `Spline2D` from `points` (clamped to 16 control points).
+pub fn Spline2D.closed_loop(
+    points: [plasma.math.Vec2],
+    width: f32,
+    rgba: u32,
+) -> Spline2D needs {} {
+    let stored: [plasma.math.Vec2; 16] = empty_polyline_points()
+    let count: u32 = copy_points_into(mut stored, points)
+    Spline2D {
+        points: stored,
+        point_count: count,
+        closed: true,
+        width,
+        segments_per_span: DEFAULT_SPLINE_SEGMENTS_PER_SPAN,
+        rgba,
+        layer: 0,
+    }
+}
+
+/// Returns a copy of `s` with its `closed` flag set.
+pub fn Spline2D.with_closed(s: Spline2D, closed: bool) -> Spline2D needs {} {
+    Spline2D {
+        points: s.points,
+        point_count: s.point_count,
+        closed,
+        width: s.width,
+        segments_per_span: s.segments_per_span,
+        rgba: s.rgba,
+        layer: s.layer,
+    }
+}
+
+/// Returns a copy of `s` with subdivisions per span set.
+pub fn Spline2D.with_segments_per_span(s: Spline2D, segments_per_span: u32) -> Spline2D needs {} {
+    Spline2D {
+        points: s.points,
+        point_count: s.point_count,
+        closed: s.closed,
+        width: s.width,
+        segments_per_span,
+        rgba: s.rgba,
+        layer: s.layer,
+    }
+}
+
+/// Returns a copy of `s` with its draw `layer` set.
+pub fn Spline2D.with_layer(s: Spline2D, layer: i32) -> Spline2D needs {} {
+    Spline2D {
+        points: s.points,
+        point_count: s.point_count,
+        closed: s.closed,
+        width: s.width,
+        segments_per_span: s.segments_per_span,
+        rgba: s.rgba,
+        layer,
+    }
+}
+
+// --- Line Instance Emission Helpers (`needs {}`) ---
+
+/// Enqueues one thick line segment as an `INSTANCE_KIND_LINE` instance at `layer`.
+/// Degenerate segments (zero length) or non-positive widths are skipped.
+pub fn DrawList2D.push_line_segment(
+    mut list: DrawList2D,
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    width: f32,
+    rgba: u32,
+    layer: i32,
+) needs {} {
+    if width <= 0.0f32 {
+        return
+    }
+    let dx: f32 = bx - ax
+    let dy: f32 = by - ay
+    let length: f32 = std.f32.hypot(dx, dy)
+    if length <= 0.000001f32 {
+        return
+    }
+    let inv_len: f32 = 1.0f32 / length
+    list.push_instance(
+        layer,
+        plasma.rhi.drawlist.Instance2D {
+            pos_x: (ax + bx) * 0.5f32,
+            pos_y: (ay + by) * 0.5f32,
+            half_w: length * 0.5f32,
+            half_h: width * 0.5f32,
+            cos_rot: dx * inv_len,
+            sin_rot: dy * inv_len,
+            corner_radius: 0.0f32,
+            stroke_width: 0.0f32,
+            uv_x: 0.0f32,
+            uv_y: 0.0f32,
+            uv_w: 1.0f32,
+            uv_h: 1.0f32,
+            rgba,
+            kind: plasma.rhi.drawlist.INSTANCE_KIND_LINE,
+            atlas_id: 0u32,
+            flags: 0u32,
+        },
+    )
+}
+
+priv fn DrawList2D.push_dashed_segment(
+    mut list: DrawList2D,
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    width: f32,
+    rgba: u32,
+    layer: i32,
+    dash_length: f32,
+    gap_length: f32,
+    pattern_pos: f32,
+) -> f32 needs {} {
+    if dash_length <= 0.0f32 || gap_length <= 0.0f32 {
+        list.push_line_segment(ax, ay, bx, by, width, rgba, layer)
+        return pattern_pos
+    }
+    let dx: f32 = bx - ax
+    let dy: f32 = by - ay
+    let length: f32 = std.f32.hypot(dx, dy)
+    if length <= 0.000001f32 {
+        return pattern_pos
+    }
+    let ux: f32 = dx / length
+    let uy: f32 = dy / length
+    let period: f32 = dash_length + gap_length
+    let phase: f32 = pattern_pos
+    let traveled: f32 = 0.0f32
+    while traveled < length - 0.000001f32 {
+        let in_dash: bool = phase < dash_length
+        let boundary: f32 = if in_dash { dash_length } else { period }
+        let remaining_phase: f32 = boundary - phase
+        let remaining_segment: f32 = length - traveled
+        let step: f32 = if remaining_phase < remaining_segment {
+            remaining_phase
+        } else {
+            remaining_segment
+        }
+        if in_dash && step > 0.0f32 {
+            let sx: f32 = ax + ux * traveled
+            let sy: f32 = ay + uy * traveled
+            let ex: f32 = ax + ux * (traveled + step)
+            let ey: f32 = ay + uy * (traveled + step)
+            list.push_line_segment(sx, sy, ex, ey, width, rgba, layer)
+        }
+        traveled += step
+        phase += step
+        if phase >= period {
+            phase -= period
+        }
+    }
+    phase
+}
+
+/// Enqueues a world-space polyline as thick line instances, optionally dashing continuously along its length.
+pub fn DrawList2D.push_polyline_world(
+    mut list: DrawList2D,
+    points: [plasma.math.Vec2],
+    closed: bool,
+    width: f32,
+    rgba: u32,
+    layer: i32,
+    dash_length: f32,
+    gap_length: f32,
+) needs {} {
+    if width <= 0.0f32 {
+        return
+    }
+    let n: u64 = points.len()
+    if n < 2u64 {
+        return
+    }
+    let dashed: bool = dash_length > 0.0f32 && gap_length > 0.0f32
+    let segment_count: u64 = if closed { n } else { n - 1u64 }
+    let phase: f32 = 0.0f32
+    for i in 0..segment_count {
+        let a: plasma.math.Vec2 = points[i]
+        let b: plasma.math.Vec2 = points[(i + 1u64) % n]
+        if dashed {
+            phase = list.push_dashed_segment(
+                a.x,
+                a.y,
+                b.x,
+                b.y,
+                width,
+                rgba,
+                layer,
+                dash_length,
+                gap_length,
+                phase,
+            )
+        } else {
+            list.push_line_segment(a.x, a.y, b.x, b.y, width, rgba, layer)
+        }
+    }
+}
+
+// --- Pure Geometry & Tessellation Helpers (`needs {}`) ---
+
+priv fn transform_local_point(
+    t: plasma.math.Transform2D,
+    p: plasma.math.Vec2,
+) -> plasma.math.Vec2 needs {} {
+    let sx: f32 = p.x * t.scale_x
+    let sy: f32 = p.y * t.scale_y
+    let (sin_rot, cos_rot): (f32, f32) = std.f32.sin_cos(t.rotation)
+    plasma.math.Vec2 {
+        x: t.x + sx * cos_rot - sy * sin_rot,
+        y: t.y + sx * sin_rot + sy * cos_rot,
+    }
+}
+
+priv fn segment_bounds_visible(
+    camera: Camera2D,
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    pad: f32,
+) -> bool needs {} {
+    let cx: f32 = (ax + bx) * 0.5f32
+    let cy: f32 = (ay + by) * 0.5f32
+    let radius: f32 = std.f32.hypot(bx - ax, by - ay) * 0.5f32 + pad
+    camera.is_circle_visible(cx, cy, radius)
+}
+
+priv fn polyline_bounds_visible(
+    camera: Camera2D,
+    points: [plasma.math.Vec2],
+    pad: f32,
+) -> bool needs {} {
+    if points.len() == 0u64 {
+        return false
+    }
+    let min_x: f32 = points[0].x
+    let max_x: f32 = points[0].x
+    let min_y: f32 = points[0].y
+    let max_y: f32 = points[0].y
+    for i in 1..points.len() {
+        let p: plasma.math.Vec2 = points[i]
+        if p.x < min_x {
+            min_x = p.x
+        }
+        if p.x > max_x {
+            max_x = p.x
+        }
+        if p.y < min_y {
+            min_y = p.y
+        }
+        if p.y > max_y {
+            max_y = p.y
+        }
+    }
+    let cx: f32 = (min_x + max_x) * 0.5f32
+    let cy: f32 = (min_y + max_y) * 0.5f32
+    let radius: f32 = std.f32.hypot(max_x - min_x, max_y - min_y) * 0.5f32 + pad
+    camera.is_circle_visible(cx, cy, radius)
+}
+
+priv fn clamp_curve_segments(segments: u32) -> u32 needs {} {
+    if segments < 1u32 {
+        1u32
+    } else if segments > MAX_CURVE_SEGMENTS {
+        MAX_CURVE_SEGMENTS
+    } else {
+        segments
+    }
+}
+
+priv fn tessellate_cubic_bezier(
+    p0: plasma.math.Vec2,
+    p1: plasma.math.Vec2,
+    p2: plasma.math.Vec2,
+    p3: plasma.math.Vec2,
+    segments: u32,
+) -> Vec<plasma.math.Vec2> needs {} {
+    let steps: u32 = clamp_curve_segments(segments)
+    let count: u64 = steps.to_u64() + 1u64
+    let out: Vec<plasma.math.Vec2> = Vec.with_capacity(count)
+    for i in 0..count {
+        let t: f32 = i.to_f32() / steps.to_f32()
+        let u: f32 = 1.0f32 - t
+        let uu: f32 = u * u
+        let tt: f32 = t * t
+        let b0: f32 = uu * u
+        let b1: f32 = 3.0f32 * uu * t
+        let b2: f32 = 3.0f32 * u * tt
+        let b3: f32 = tt * t
+        out.push(plasma.math.Vec2 {
+            x: b0 * p0.x + b1 * p1.x + b2 * p2.x + b3 * p3.x,
+            y: b0 * p0.y + b1 * p1.y + b2 * p2.y + b3 * p3.y,
+        })
+    }
+    out
+}
+
+priv fn spline_control_point(
+    points: [plasma.math.Vec2],
+    count: u64,
+    closed: bool,
+    index: i64,
+) -> plasma.math.Vec2 needs {} {
+    let n: i64 = count.to_i64()
+    let idx: i64 = if closed {
+        if index < 0i64 {
+            index + n
+        } else if index >= n {
+            index - n
+        } else {
+            index
+        }
+    } else if index < 0i64 {
+        0i64
+    } else if index >= n {
+        n - 1i64
+    } else {
+        index
+    }
+    points[idx.to_u64()]
+}
+
+priv fn tessellate_catmull_rom(
+    points: [plasma.math.Vec2],
+    count: u64,
+    closed: bool,
+    segments_per_span: u32,
+) -> Vec<plasma.math.Vec2> needs {} {
+    let out: Vec<plasma.math.Vec2> = Vec.with_capacity(64u64)
+    if count < 2u64 {
+        return out
+    }
+    let steps: u32 = clamp_curve_segments(segments_per_span)
+    let spans: u64 = if closed { count } else { count - 1u64 }
+    for span in 0..spans {
+        let si: i64 = span.to_i64()
+        let p0: plasma.math.Vec2 = spline_control_point(points, count, closed, si - 1i64)
+        let p1: plasma.math.Vec2 = spline_control_point(points, count, closed, si)
+        let p2: plasma.math.Vec2 = spline_control_point(points, count, closed, si + 1i64)
+        let p3: plasma.math.Vec2 = spline_control_point(points, count, closed, si + 2i64)
+        for j in 0..steps.to_u64() {
+            let t: f32 = j.to_f32() / steps.to_f32()
+            let t2: f32 = t * t
+            let t3: f32 = t2 * t
+            let x: f32 = 0.5f32 * (2.0f32 * p1.x + (-p0.x + p2.x) * t + (2.0f32 * p0.x - 5.0f32 * p1.x + 4.0f32 * p2.x - p3.x) * t2 + (-p0.x + 3.0f32 * p1.x - 3.0f32 * p2.x + p3.x) * t3)
+            let y: f32 = 0.5f32 * (2.0f32 * p1.y + (-p0.y + p2.y) * t + (2.0f32 * p0.y - 5.0f32 * p1.y + 4.0f32 * p2.y - p3.y) * t2 + (-p0.y + 3.0f32 * p1.y - 3.0f32 * p2.y + p3.y) * t3)
+            out.push(plasma.math.Vec2 { x, y })
+        }
+    }
+    if closed {
+        out.push(points[0])
+    } else {
+        out.push(points[count - 1u64])
+    }
+    out
+}
+
+// --- Pure ECS Line, Polyline, and Spline Systems (`needs {}`) ---
+
+/// Pure ECS system (`needs {}`): collects visible `(Transform2D, Line2D)` entities into `list`.
+pub fn sys_collect_lines(
+    transforms: plasma.storage.SparseSet<plasma.math.Transform2D>,
+    lines: plasma.storage.SparseSet<Line2D>,
+    camera: Camera2D,
+    mut list: DrawList2D,
+) needs {} {
+    plasma.storage.query_2(transforms, lines) { _entity, t, l =>
+        if l.width > 0.0f32 {
+            let a: plasma.math.Vec2 = transform_local_point(t, l.start)
+            let b: plasma.math.Vec2 = transform_local_point(t, l.end)
+            if !segment_bounds_visible(camera, a.x, a.y, b.x, b.y, l.width * 0.5f32) {
+                list.record_culled()
+            } else if l.dash_length > 0.0f32 && l.gap_length > 0.0f32 {
+                let _ = list.push_dashed_segment(
+                    a.x,
+                    a.y,
+                    b.x,
+                    b.y,
+                    l.width,
+                    l.rgba,
+                    l.layer,
+                    l.dash_length,
+                    l.gap_length,
+                    0.0f32,
+                )
+            } else {
+                list.push_line_segment(a.x, a.y, b.x, b.y, l.width, l.rgba, l.layer)
+            }
+        }
+    }
+}
+
+/// Pure ECS system (`needs {}`): collects visible `(Transform2D, Polyline2D)` entities into `list`.
+pub fn sys_collect_polylines(
+    transforms: plasma.storage.SparseSet<plasma.math.Transform2D>,
+    polylines: plasma.storage.SparseSet<Polyline2D>,
+    camera: Camera2D,
+    mut list: DrawList2D,
+) needs {} {
+    plasma.storage.query_2(transforms, polylines) { _entity, t, p =>
+        if p.width > 0.0f32 && p.point_count >= 2u32 {
+            let world: Vec<plasma.math.Vec2> = Vec.with_capacity(p.point_count.to_u64())
+            for i in 0..p.point_count.to_u64() {
+                world.push(transform_local_point(t, p.points[i]))
+            }
+            if !polyline_bounds_visible(camera, world.view_of(), p.width * 0.5f32) {
+                list.record_culled()
+            } else {
+                list.push_polyline_world(
+                    world.view_of(),
+                    p.closed,
+                    p.width,
+                    p.rgba,
+                    p.layer,
+                    p.dash_length,
+                    p.gap_length,
+                )
+            }
+        }
+    }
+}
+
+/// Pure ECS system (`needs {}`): tessellates and collects visible `(Transform2D, Bezier2D)` entities into `list`.
+pub fn sys_collect_beziers(
+    transforms: plasma.storage.SparseSet<plasma.math.Transform2D>,
+    beziers: plasma.storage.SparseSet<Bezier2D>,
+    camera: Camera2D,
+    mut list: DrawList2D,
+) needs {} {
+    plasma.storage.query_2(transforms, beziers) { _entity, t, b =>
+        if b.width > 0.0f32 {
+            let p0: plasma.math.Vec2 = transform_local_point(t, b.p0)
+            let p1: plasma.math.Vec2 = transform_local_point(t, b.p1)
+            let p2: plasma.math.Vec2 = transform_local_point(t, b.p2)
+            let p3: plasma.math.Vec2 = transform_local_point(t, b.p3)
+            let world: Vec<plasma.math.Vec2> = tessellate_cubic_bezier(p0, p1, p2, p3, b.segments)
+            if !polyline_bounds_visible(camera, world.view_of(), b.width * 0.5f32) {
+                list.record_culled()
+            } else {
+                list.push_polyline_world(
+                    world.view_of(),
+                    false,
+                    b.width,
+                    b.rgba,
+                    b.layer,
+                    0.0f32,
+                    0.0f32,
+                )
+            }
+        }
+    }
+}
+
+/// Pure ECS system (`needs {}`): tessellates and collects visible `(Transform2D, Spline2D)` entities into `list`.
+pub fn sys_collect_splines(
+    transforms: plasma.storage.SparseSet<plasma.math.Transform2D>,
+    splines: plasma.storage.SparseSet<Spline2D>,
+    camera: Camera2D,
+    mut list: DrawList2D,
+) needs {} {
+    plasma.storage.query_2(transforms, splines) { _entity, t, s =>
+        if s.width > 0.0f32 && s.point_count >= 2u32 {
+            let world_controls: Vec<plasma.math.Vec2> = Vec.with_capacity(s.point_count.to_u64())
+            for i in 0..s.point_count.to_u64() {
+                world_controls.push(transform_local_point(t, s.points[i]))
+            }
+            let world: Vec<plasma.math.Vec2> = tessellate_catmull_rom(
+                world_controls.view_of(),
+                world_controls.len(),
+                s.closed,
+                s.segments_per_span,
+            )
+            if !polyline_bounds_visible(camera, world.view_of(), s.width * 0.5f32) {
+                list.record_culled()
+            } else {
+                list.push_polyline_world(
+                    world.view_of(),
+                    false,
+                    s.width,
+                    s.rgba,
+                    s.layer,
+                    0.0f32,
+                    0.0f32,
+                )
+            }
+        }
+    }
+}
+
+// --- Immediate-Mode DebugDraw2D (`needs {}`) ---
+
+/// Default draw layer for `DebugDraw2D`, above typical scene entity layers.
+pub const DEBUG_DRAW_DEFAULT_LAYER: i32 = 1000
+
+/// World-space debug line segment queued by `DebugDraw2D`.
+@derive(Copy, Eq, Show)
+pub struct DebugSegment {
+    pub ax: f32
+    pub ay: f32
+    pub bx: f32
+    pub by: f32
+    pub width: f32
+    pub rgba: u32
+}
+
+/// Immediate-mode 2D debug draw list.
+///
+/// Queue lines, rectangle outlines, circles, arrows, and gizmos during a frame;
+/// `sys_collect_debug_draw` batches the typed segments into the frame's `DrawList2D`
+/// as `INSTANCE_KIND_LINE` instances and clears the queue.
+@derive(Eq)
+pub struct DebugDraw2D {
+    priv segments: Vec<DebugSegment>
+    priv layer: i32
+    priv enabled: bool
+}
+
+/// Constructs an empty enabled `DebugDraw2D` using `DEBUG_DRAW_DEFAULT_LAYER`.
+pub fn DebugDraw2D.new() -> DebugDraw2D needs {} {
+    DebugDraw2D.with_capacity(64u64)
+}
+
+/// Constructs an empty enabled `DebugDraw2D` preallocated for `capacity` segments.
+pub fn DebugDraw2D.with_capacity(capacity: u64) -> DebugDraw2D needs {} {
+    DebugDraw2D {
+        segments: Vec.with_capacity(capacity),
+        layer: DEBUG_DRAW_DEFAULT_LAYER,
+        enabled: true,
+    }
+}
+
+/// Clears all queued debug segments while retaining buffer capacity.
+pub fn DebugDraw2D.clear(mut d: DebugDraw2D) needs {} {
+    d.segments.clear()
+}
+
+/// Enables or disables collection of queued debug segments.
+pub fn DebugDraw2D.set_enabled(mut d: DebugDraw2D, enabled: bool) needs {} {
+    d.enabled = enabled
+}
+
+/// Returns `true` when debug draw collection is enabled.
+pub fn DebugDraw2D.is_enabled(d: DebugDraw2D) -> bool needs {} {
+    d.enabled
+}
+
+/// Sets the draw layer applied to all debug segments.
+pub fn DebugDraw2D.set_layer(mut d: DebugDraw2D, layer: i32) needs {} {
+    d.layer = layer
+}
+
+/// Returns the draw layer applied to all debug segments.
+pub fn DebugDraw2D.layer(d: DebugDraw2D) -> i32 needs {} {
+    d.layer
+}
+
+/// Returns the number of queued debug segments.
+pub fn DebugDraw2D.segment_count(d: DebugDraw2D) -> u64 needs {} {
+    d.segments.len()
+}
+
+/// Borrows the queued debug segments.
+pub fn DebugDraw2D.segments_view(d: DebugDraw2D) -> [DebugSegment] needs {} {
+    d.segments.view_of()
+}
+
+priv fn DebugDraw2D.push_segment(
+    mut d: DebugDraw2D,
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    width: f32,
+    rgba: u32,
+) needs {} {
+    if !d.enabled || width <= 0.0f32 {
+        return
+    }
+    if std.f32.hypot(bx - ax, by - ay) <= 0.000001f32 {
+        return
+    }
+    d.segments.push(DebugSegment { ax, ay, bx, by, width, rgba })
+}
+
+/// Queues a world-space debug line from `(x0, y0)` to `(x1, y1)`.
+pub fn DebugDraw2D.line(
+    mut d: DebugDraw2D,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    width: f32,
+    rgba: u32,
+) needs {} {
+    d.push_segment(x0, y0, x1, y1, width, rgba)
+}
+
+/// Queues a world-space debug line between two points.
+pub fn DebugDraw2D.line_points(
+    mut d: DebugDraw2D,
+    a: plasma.math.Vec2,
+    b: plasma.math.Vec2,
+    width: f32,
+    rgba: u32,
+) needs {} {
+    d.push_segment(a.x, a.y, b.x, b.y, width, rgba)
+}
+
+/// Queues an axis-aligned rectangle outline starting at top-left `(x, y)`.
+pub fn DebugDraw2D.rect_outline(
+    mut d: DebugDraw2D,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    thickness: f32,
+    rgba: u32,
+) needs {} {
+    if width <= 0.0f32 || height <= 0.0f32 {
+        return
+    }
+    let x1: f32 = x + width
+    let y1: f32 = y + height
+    d.push_segment(x, y, x1, y, thickness, rgba)
+    d.push_segment(x1, y, x1, y1, thickness, rgba)
+    d.push_segment(x1, y1, x, y1, thickness, rgba)
+    d.push_segment(x, y1, x, y, thickness, rgba)
+}
+
+/// Queues a rotated rectangle outline centered at `(cx, cy)` with half extents `(half_w, half_h)`.
+pub fn DebugDraw2D.rect_outline_rotated(
+    mut d: DebugDraw2D,
+    cx: f32,
+    cy: f32,
+    half_w: f32,
+    half_h: f32,
+    rotation: f32,
+    thickness: f32,
+    rgba: u32,
+) needs {} {
+    if half_w <= 0.0f32 || half_h <= 0.0f32 {
+        return
+    }
+    let (sin_rot, cos_rot): (f32, f32) = std.f32.sin_cos(rotation)
+    let lx0: f32 = -half_w
+    let lx1: f32 = half_w
+    let ly0: f32 = -half_h
+    let ly1: f32 = half_h
+    let p0x: f32 = cx + lx0 * cos_rot - ly0 * sin_rot
+    let p0y: f32 = cy + lx0 * sin_rot + ly0 * cos_rot
+    let p1x: f32 = cx + lx1 * cos_rot - ly0 * sin_rot
+    let p1y: f32 = cy + lx1 * sin_rot + ly0 * cos_rot
+    let p2x: f32 = cx + lx1 * cos_rot - ly1 * sin_rot
+    let p2y: f32 = cy + lx1 * sin_rot + ly1 * cos_rot
+    let p3x: f32 = cx + lx0 * cos_rot - ly1 * sin_rot
+    let p3y: f32 = cy + lx0 * sin_rot + ly1 * cos_rot
+    d.push_segment(p0x, p0y, p1x, p1y, thickness, rgba)
+    d.push_segment(p1x, p1y, p2x, p2y, thickness, rgba)
+    d.push_segment(p2x, p2y, p3x, p3y, thickness, rgba)
+    d.push_segment(p3x, p3y, p0x, p0y, thickness, rgba)
+}
+
+/// Queues a circle outline centered at `(cx, cy)` approximated by `segments` edges.
+/// Values below `3` default to `16` edges, and values above `128` clamp to `128`.
+pub fn DebugDraw2D.circle_outline(
+    mut d: DebugDraw2D,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    segments: u32,
+    thickness: f32,
+    rgba: u32,
+) needs {} {
+    if radius <= 0.0f32 {
+        return
+    }
+    let n: u32 = if segments < 3u32 {
+        16u32
+    } else if segments > 128u32 {
+        128u32
+    } else {
+        segments
+    }
+    for i in 0..n.to_u64() {
+        let a0: f32 = (plasma.math.TAU * i.to_f32()) / n.to_f32()
+        let a1: f32 = (plasma.math.TAU * (i + 1u64).to_f32()) / n.to_f32()
+        let (s0, c0): (f32, f32) = std.f32.sin_cos(a0)
+        let (s1, c1): (f32, f32) = std.f32.sin_cos(a1)
+        d.push_segment(cx + c0 * radius, cy + s0 * radius, cx + c1 * radius, cy + s1 * radius, thickness, rgba)
+    }
+}
+
+/// Queues a plus-shaped cross centered at `(cx, cy)` with half extent `size`.
+pub fn DebugDraw2D.cross(
+    mut d: DebugDraw2D,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    thickness: f32,
+    rgba: u32,
+) needs {} {
+    if size <= 0.0f32 {
+        return
+    }
+    d.push_segment(cx - size, cy, cx + size, cy, thickness, rgba)
+    d.push_segment(cx, cy - size, cx, cy + size, thickness, rgba)
+}
+
+/// Queues an arrow from `(x0, y0)` to `(x1, y1)` with two arrowhead wings of length `head_length`.
+pub fn DebugDraw2D.arrow(
+    mut d: DebugDraw2D,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    head_length: f32,
+    thickness: f32,
+    rgba: u32,
+) needs {} {
+    let dx: f32 = x1 - x0
+    let dy: f32 = y1 - y0
+    let length: f32 = std.f32.hypot(dx, dy)
+    if length <= 0.000001f32 || thickness <= 0.0f32 {
+        return
+    }
+    d.push_segment(x0, y0, x1, y1, thickness, rgba)
+    if head_length > 0.0f32 {
+        let angle: f32 = std.f32.atan2(dy, dx)
+        let spread: f32 = 0.5f32
+        let (s_left, c_left): (f32, f32) = std.f32.sin_cos(angle + spread)
+        let (s_right, c_right): (f32, f32) = std.f32.sin_cos(angle - spread)
+        d.push_segment(x1, y1, x1 - c_left * head_length, y1 - s_left * head_length, thickness, rgba)
+        d.push_segment(x1, y1, x1 - c_right * head_length, y1 - s_right * head_length, thickness, rgba)
+    }
+}
+
+/// Queues a 2D origin gizmo at `(x, y)` with red +X and green +Y arrows of length `size`.
+pub fn DebugDraw2D.gizmo(mut d: DebugDraw2D, x: f32, y: f32, size: f32) needs {} {
+    if size <= 0.0f32 {
+        return
+    }
+    let thickness: f32 = if size * 0.04f32 > 1.0f32 { size * 0.04f32 } else { 1.0f32 }
+    let head: f32 = size * 0.22f32
+    let red: u32 = plasma.rhi.pack_rgba(255u8, 72u8, 72u8, 255u8)
+    let green: u32 = plasma.rhi.pack_rgba(72u8, 255u8, 128u8, 255u8)
+    d.arrow(x, y, x + size, y, head, thickness, red)
+    d.arrow(x, y, x, y + size, head, thickness, green)
+}
+
+/// Pure ECS system (`needs {}`): batches queued world-space debug segments into `list`
+/// as line instances and clears the debug queue.
+pub fn sys_collect_debug_draw(
+    mut debug: DebugDraw2D,
+    mut list: DrawList2D,
+) needs {} {
+    if !debug.enabled {
+        debug.segments.clear()
+        return
+    }
+    let layer: i32 = debug.layer
+    let n: u64 = debug.segments.len()
+    for i in 0..n {
+        let seg: DebugSegment = debug.segments[i]
+        list.push_line_segment(seg.ax, seg.ay, seg.bx, seg.by, seg.width, seg.rgba, layer)
+    }
+    debug.segments.clear()
+}

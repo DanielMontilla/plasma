@@ -9,6 +9,8 @@ pub const INSTANCE_KIND_CIRCLE: u32 = plasma.rhi.drawlist.INSTANCE_KIND_CIRCLE
 pub const INSTANCE_KIND_RING: u32 = plasma.rhi.drawlist.INSTANCE_KIND_RING
 pub const INSTANCE_KIND_SPRITE: u32 = plasma.rhi.drawlist.INSTANCE_KIND_SPRITE
 
+pub const INSTANCE_KIND_LINE: u32 = plasma.rhi.drawlist.INSTANCE_KIND_LINE
+
 // --- 3D Draw-List ABI Constants ---
 
 pub const MESH_KIND_BOX: u32 = plasma.rhi.drawlist.MESH_KIND_BOX

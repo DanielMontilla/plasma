@@ -1,0 +1,16 @@
+/// `examples.lines_showcase`: standalone browser WASM32 showcase for 2D lines, polylines, curves, and `DebugDraw2D`.
+Package {
+    name: "examples.lines_showcase"
+    caps: []
+    ffi: Ffi {
+        symbols: ["lines_*", "blood_alloc", "blood_free"]
+    }
+    deps: [
+        Dep { name: "plasma.entity" }
+        Dep { name: "plasma.storage" }
+        Dep { name: "plasma.math" }
+        Dep { name: "plasma.rhi" }
+        Dep { name: "plasma.rhi.drawlist" }
+        Dep { name: "plasma.render_2d" }
+    ]
+}

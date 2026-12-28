@@ -53,6 +53,13 @@ pub const INSTANCE_KIND_CIRCLE: u32 = 1u32
 pub const INSTANCE_KIND_RING: u32 = 2u32
 /// Instance primitive kind for a textured sprite quad.
 pub const INSTANCE_KIND_SPRITE: u32 = 3u32
+/// Instance primitive kind for a thick line segment with round caps.
+///
+/// For `INSTANCE_KIND_LINE`: `(pos_x, pos_y)` is the segment midpoint,
+/// `half_w` is the half-length along the segment, `half_h` is the half-thickness
+/// (stroke radius), and `(cos_rot, sin_rot)` is the unit direction from start to end.
+/// `corner_radius`, `stroke_width`, UVs, and `atlas_id` are unused.
+pub const INSTANCE_KIND_LINE: u32 = 4u32
 
 // --- `@repr(C)` Linear-Memory Draw-List Structures (`needs {}`) ---
 
