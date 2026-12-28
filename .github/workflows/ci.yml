@@ -64,12 +64,14 @@ jobs:
           LSAN_OPTIONS="suppressions=$PWD/ci/lsan_lavapipe.supp" \
             blood test --asan engine/packages/targets/linux/
 
-      - name: Build and smoke-run the native 2D example under Xvfb
+      - name: Build and smoke-run the native 2D and 3D examples under Xvfb
         run: |
           set -euo pipefail
           LVP_JSON=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' | head -n 1)
           blood build examples.native_2d.main --dev -o /tmp/native_2d
           xvfb-run -a env VK_ICD_FILENAMES="$LVP_JSON" /tmp/native_2d 2
+          blood build examples.native_3d.main --dev -o /tmp/native_3d
+          xvfb-run -a env VK_ICD_FILENAMES="$LVP_JSON" /tmp/native_3d 2
 
   macos:
     runs-on: macos-15
@@ -113,7 +115,8 @@ jobs:
           blood test engine/packages/targets/macos/
           ASAN_OPTIONS="verify_asan_link_order=0" blood test --asan engine/packages/targets/macos/
 
-      - name: Build the native 2D example
+      - name: Build the native 2D and 3D examples
         run: |
           set -euo pipefail
           blood build examples.native_2d.main --dev -o /tmp/native_2d
+          blood build examples.native_3d.main --dev -o /tmp/native_3d
