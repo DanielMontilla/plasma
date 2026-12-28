@@ -1,0 +1,147 @@
+namespace plasma.target.macos
+
+
+/// Minimal audited macOS native boundary: AppKit windowing, Metal presentation, and readback.
+pub extern service MacosSys {
+    fn context_create(headless: u32, title: std.ffi.CStr, width: u32, height: u32) -> u64 = "plasma_macos_context_create"
+    fn context_destroy(handle: u64) = "plasma_macos_context_destroy"
+    fn width(handle: u64) -> u32 = "plasma_macos_width"
+    fn height(handle: u64) -> u32 = "plasma_macos_height"
+    fn poll_events(handle: u64, mut out: [plasma.target.native.NativeEvent]) -> u32 = "plasma_macos_poll_events"
+    fn set_shader_msl(handle: u64, vertex_source: std.ffi.CStr, fragment_source: std.ffi.CStr) -> i32 = "plasma_macos_set_shader_msl"
+    fn present_2d(
+        handle: u64,
+        header: plasma.rhi.drawlist.DrawListHeader,
+        uniforms: plasma.rhi.drawlist.SceneUniforms,
+        instances: [plasma.rhi.drawlist.Instance2D],
+        texture_uploads: [plasma.rhi.drawlist.TextureUploadDesc],
+        texture_pixels: [plasma.rhi.texture.Texel],
+    ) -> i32 = "plasma_macos_present_2d"
+    fn readback(handle: u64, mut out: [plasma.rhi.texture.Texel]) -> i32 = "plasma_macos_readback"
+    fn present(handle: u64) -> i32 = "plasma_macos_present"
+    fn metal_available() -> i32 = "plasma_macos_metal_available"
+}
+
+/// Owns one macOS Metal context (offscreen or AppKit window). Structurally linear until `close`.
+pub linear struct MacosPresenter {
+    priv handle: u64
+    priv headless: bool
+}
+
+/// Returns `true` when a Metal device can be created on this machine.
+pub fn is_metal_available() -> bool needs { MacosSys } {
+    MacosSys.metal_available() != 0i32
+}
+
+/// Opens a native macOS window with a Metal renderer, returning `.None` when Metal is unavailable.
+pub fn MacosPresenter.open(title: str, width: u32, height: u32) -> Option<MacosPresenter> needs { MacosSys } {
+    provide { std.mem.Arena } {
+        let c_title: std.ffi.CStr = try { std.ffi.CStr.from_str(title)? } catch { std.Malformed { .. } => c"Plasma" }
+        let handle: u64 = MacosSys.context_create(0u32, c_title, width, height)
+        if handle == 0u64 {
+            .None
+        } else {
+            .Some(MacosPresenter { handle, headless: false })
+        }
+    }
+}
+
+/// Opens a headless Metal context for offscreen rendering and golden readback.
+pub fn MacosPresenter.open_offscreen(width: u32, height: u32) -> Option<MacosPresenter> needs { MacosSys } {
+    let handle: u64 = MacosSys.context_create(1u32, c"Plasma", width, height)
+    if handle == 0u64 {
+        .None
+    } else {
+        .Some(MacosPresenter { handle, headless: true })
+    }
+}
+
+/// Destroys the Metal device and window owned by `presenter`.
+pub fn MacosPresenter.close(move presenter: MacosPresenter) needs { MacosSys } {
+    let MacosPresenter { handle, headless: _ } = move presenter
+    if handle != 0u64 {
+        MacosSys.context_destroy(handle)
+    }
+}
+
+/// Returns `true` for an offscreen presenter.
+pub fn MacosPresenter.is_offscreen(presenter: MacosPresenter) -> bool needs {} {
+    presenter.headless
+}
+
+/// Returns the current render surface size.
+pub fn MacosPresenter.size(presenter: MacosPresenter) -> (u32, u32) needs { MacosSys } {
+    (MacosSys.width(presenter.handle), MacosSys.height(presenter.handle))
+}
+
+/// Polls AppKit/keyboard/mouse events and translates them into `plasma.target.native.TargetInputEvent` values.
+pub fn MacosPresenter.poll_events(
+    presenter: MacosPresenter,
+    mut out: Vec<plasma.target.native.TargetInputEvent>,
+) -> u32 needs { MacosSys } {
+    out.clear()
+    let raw: Vec<plasma.target.native.NativeEvent> = Vec.filled(64u64, plasma.target.native.NativeEvent.empty())
+    let count: u32 = MacosSys.poll_events(presenter.handle, mut raw)
+    let limit: u64 = std.num.min(count.to_u64(), raw.len())
+    for i in 0u64..limit {
+        if plasma.target.native.translate_event(raw[i]) is .Some(ev) {
+            out.push(ev)
+        }
+    }
+    count
+}
+
+/// Installs MSL vertex/fragment shader sources from the #26 transpiler seam.
+/// Empty source for a stage selects the built-in Plasma 2D shader for that stage.
+pub fn MacosPresenter.set_shader_msl(
+    presenter: MacosPresenter,
+    vertex_source: str,
+    fragment_source: str,
+) -> bool needs { MacosSys } {
+    provide { std.mem.Arena } {
+        let vs: std.ffi.CStr = try { std.ffi.CStr.from_str(vertex_source)? } catch { std.Malformed { .. } => c"" }
+        let fs: std.ffi.CStr = try { std.ffi.CStr.from_str(fragment_source)? } catch { std.Malformed { .. } => c"" }
+        MacosSys.set_shader_msl(presenter.handle, vs, fs) == 0i32
+    }
+}
+
+/// Validates and renders one finalized 2D draw list by the native Metal presenter.
+pub fn MacosPresenter.present_2d(
+    presenter: MacosPresenter,
+    header: plasma.rhi.drawlist.DrawListHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms,
+    instances: [plasma.rhi.drawlist.Instance2D],
+    texture_uploads: [plasma.rhi.drawlist.TextureUploadDesc],
+    texture_pixels: [plasma.rhi.texture.Texel],
+) -> bool needs { MacosSys } {
+    if plasma.target.native.validate_draw_list_2d_abi(header, instances.len()) is .Some(_) {
+        return false
+    }
+    MacosSys.present_2d(
+        presenter.handle,
+        header,
+        uniforms,
+        instances,
+        texture_uploads,
+        texture_pixels,
+    ) == 0i32
+}
+
+/// Copies the last rendered frame into a new typed `Vec<plasma.rhi.texture.Texel>` (row-major RGBA8, top-left origin).
+pub fn MacosPresenter.readback(presenter: MacosPresenter) -> Option<Vec<plasma.rhi.texture.Texel>> needs { MacosSys } {
+    let (width, height): (u32, u32) = presenter.size()
+    if width == 0u32 || height == 0u32 {
+        return .None
+    }
+    let count: u64 = width.to_u64() * height.to_u64()
+    let out: Vec<plasma.rhi.texture.Texel> = Vec.filled(count, plasma.rhi.texture.Texel.new(0u8, 0u8, 0u8, 0u8))
+    if MacosSys.readback(presenter.handle, mut out) != 0i32 {
+        return .None
+    }
+    .Some(out)
+}
+
+/// Presents the last rendered frame to the AppKit window (no-op for offscreen contexts).
+pub fn MacosPresenter.present(presenter: MacosPresenter) -> bool needs { MacosSys } {
+    MacosSys.present(presenter.handle) == 0i32
+}
