@@ -1,0 +1,14 @@
+/// `examples.custom_shader_web`: native WGSL custom shader demo compiling to zero-import WASM32.
+Package {
+    name: "examples.custom_shader_web"
+    caps: []
+    ffi: Ffi {
+        symbols: ["customshader_*", "blood_alloc", "blood_free"]
+    }
+    deps: [
+        Dep { name: "plasma.render_shaders" }
+    ]
+    test_deps: [
+        Dep { name: "plasma.rhi.software" }
+    ]
+}
