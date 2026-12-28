@@ -1,0 +1,50 @@
+namespace examples.native_2d
+
+priv fn frame_to_software(
+    list: plasma.render_2d.DrawList2D,
+    textures: plasma.rhi.texture.TextureRegistry,
+) -> plasma.rhi.software.Framebuffer needs {} {
+    let fb: plasma.rhi.software.Framebuffer = plasma.rhi.software.Framebuffer.new(
+        list.header().viewport_width,
+        list.header().viewport_height,
+    )
+    plasma.rhi.software.rasterize_2d_with_textures(
+        mut fb,
+        list.header(),
+        list.uniforms(),
+        list.instances_view(),
+        textures,
+        .None,
+    )
+    fb
+}
+
+priv fn frame_checksum(
+    list: plasma.render_2d.DrawList2D,
+    textures: plasma.rhi.texture.TextureRegistry,
+) -> u64 needs {} {
+    frame_to_software(list, textures).checksum()
+}
+
+test "NativeScene systems build a deterministic 2D draw list for software and native targets" {
+    let scene: NativeScene = NativeScene.new(160u32, 80u32)
+    assert scene.transforms.len() > 0u32
+    assert scene.orbiters.len() == 6u32
+    sys_step_scene(mut scene, 1.0f32 / 60.0f32)
+    sys_build_scene_draw_list(mut scene, 0.25f32)
+    let header: plasma.rhi.drawlist.DrawListHeader = scene.draw_list.header()
+    assert header.magic == plasma.rhi.drawlist.DRAW_LIST_MAGIC
+    assert header.viewport_width == 160u32 && header.viewport_height == 80u32
+    assert header.instance_count > 0u32
+    assert scene.draw_list.instances_view().len() == header.instance_count.to_u64()
+
+    let first_checksum: u64 = frame_checksum(scene.draw_list, scene.textures)
+    let scene2: NativeScene = NativeScene.new(160u32, 80u32)
+    sys_step_scene(mut scene2, 1.0f32 / 60.0f32)
+    sys_build_scene_draw_list(mut scene2, 0.25f32)
+    assert frame_checksum(scene2.draw_list, scene2.textures) == first_checksum
+
+    let software: plasma.rhi.software.Framebuffer = frame_to_software(scene.draw_list, scene.textures)
+    assert software.width == 160u32 && software.height == 80u32
+    assert plasma.rhi.software.count_non_bg_pixels(software, plasma.rhi.software.Rgba8.new(9u8, 13u8, 24u8, 255u8)) > 100u64
+}

@@ -1,0 +1,336 @@
+namespace examples.native_2d
+
+// --- ECS Components and Scene (`needs {}`) ---
+
+/// Orbital motion and self-spin component for animated 2D entities.
+@derive(Copy, Eq, Show)
+pub struct Orbiter {
+    pub center_x: f32
+    pub center_y: f32
+    pub orbit_radius: f32
+    pub angle: f32
+    pub angular_speed: f32
+    pub spin_speed: f32
+}
+
+/// Pure ECS scene whose systems build a `plasma.render_2d.DrawList2D` every frame.
+pub struct NativeScene {
+    pub entities: plasma.entity.EntityAllocator
+    pub transforms: plasma.storage.SparseSet<plasma.math.Transform2D>
+    pub quads: plasma.storage.SparseSet<plasma.render_2d.Quad>
+    pub sprites: plasma.storage.SparseSet<plasma.render_2d.Sprite>
+    pub orbiters: plasma.storage.SparseSet<Orbiter>
+    pub camera: plasma.render_2d.Camera2D
+    pub textures: plasma.rhi.texture.TextureRegistry
+    pub draw_list: plasma.render_2d.DrawList2D
+    pub keyboard: plasma.input.KeyboardState
+    pub mouse: plasma.input.MouseState
+    pub sim_time_sec: f32
+    pub paused: bool
+}
+
+priv fn make_checker_texture() -> Vec<plasma.rhi.texture.Texel> needs {} {
+    let pixels: Vec<plasma.rhi.texture.Texel> = Vec.with_capacity(64u64)
+    for y in 0..8u32 {
+        for x in 0..8u32 {
+            if ((x + y) & 1u32) == 0u32 {
+                pixels.push(plasma.rhi.texture.Texel.new(70u8, 205u8, 255u8, 255u8))
+            } else {
+                pixels.push(plasma.rhi.texture.Texel.new(255u8, 104u8, 190u8, 255u8))
+            }
+        }
+    }
+    pixels
+}
+
+priv fn register_checker_texture(mut reg: plasma.rhi.texture.TextureRegistry) -> plasma.rhi.texture.TextureId needs {} {
+    match (try reg.create_rgba(
+        8u32,
+        8u32,
+        make_checker_texture(),
+        .Linear,
+        plasma.rhi.texture.TextureSampler.nearest_clamp(),
+    )) {
+        .Ok(id) => id,
+        .Err(_) => plasma.rhi.texture.TextureId.procedural(),
+    }
+}
+
+/// Constructs the ECS scene with quads, rings, and orbiting textured sprites.
+pub fn NativeScene.new(width: u32, height: u32) -> NativeScene needs {} {
+    let entities: plasma.entity.EntityAllocator = plasma.entity.EntityAllocator.new()
+    let transforms: plasma.storage.SparseSet<plasma.math.Transform2D> = plasma.storage.SparseSet.with_capacity(64u64)
+    let quads: plasma.storage.SparseSet<plasma.render_2d.Quad> = plasma.storage.SparseSet.with_capacity(64u64)
+    let sprites: plasma.storage.SparseSet<plasma.render_2d.Sprite> = plasma.storage.SparseSet.with_capacity(16u64)
+    let orbiters: plasma.storage.SparseSet<Orbiter> = plasma.storage.SparseSet.with_capacity(16u64)
+    let textures: plasma.rhi.texture.TextureRegistry = plasma.rhi.texture.TextureRegistry.new()
+    let texture_id: plasma.rhi.texture.TextureId = register_checker_texture(mut textures)
+
+    let clear_rgba: u32 = plasma.rhi.pack_rgba(9u8, 13u8, 24u8, 255u8)
+    let camera: plasma.render_2d.Camera2D = plasma.render_2d.Camera2D {
+        x: 0.0f32,
+        y: 0.0f32,
+        zoom: 1.0f32,
+        rotation: 0.0f32,
+        viewport_width: width,
+        viewport_height: height,
+        clear_rgba,
+    }
+
+    if (try entities.spawn()).ok() is .Some(center) {
+        transforms.insert(center, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+        quads.insert(center, plasma.render_2d.Quad.rounded_rect(
+            168.0f32,
+            168.0f32,
+            28.0f32,
+            plasma.rhi.pack_rgba(22u8, 34u8, 58u8, 255u8),
+        ))
+    }
+    if (try entities.spawn()).ok() is .Some(ring) {
+        transforms.insert(ring, plasma.math.Transform2D.new(0.0f32, 0.0f32))
+        quads.insert(ring, plasma.render_2d.Quad.ring(
+            118.0f32,
+            5.0f32,
+            plasma.rhi.pack_rgba(84u8, 220u8, 255u8, 220u8),
+        ))
+    }
+
+    for i in 0..6u64 {
+        if (try entities.spawn()).ok() is .Some(e) {
+            let angle: f32 = i.to_f32() * 1.047_197_6f32
+            let radius: f32 = 118.0f32
+            let px: f32 = std.f32.cos(angle) * radius
+            let py: f32 = std.f32.sin(angle) * radius
+            transforms.insert(e, plasma.math.Transform2D.from_xy_rot_scale(px, py, angle, 1.0f32, 1.0f32))
+            if (i % 2u64) == 0u64 {
+                quads.insert(e, plasma.render_2d.Quad.rounded_rect(
+                    34.0f32,
+                    34.0f32,
+                    9.0f32,
+                    plasma.rhi.pack_rgba(255u8, 112u8, 92u8, 255u8),
+                ))
+            } else {
+                sprites.insert(e, plasma.render_2d.Sprite.textured(
+                    40.0f32,
+                    40.0f32,
+                    texture_id,
+                    plasma.rhi.pack_rgba(255u8, 255u8, 255u8, 255u8),
+                ))
+            }
+            orbiters.insert(e, Orbiter {
+                center_x: 0.0f32,
+                center_y: 0.0f32,
+                orbit_radius: radius,
+                angle,
+                angular_speed: if (i % 2u64) == 0u64 { 0.8f32 } else { -0.55f32 },
+                spin_speed: 1.4f32,
+            })
+        }
+    }
+
+    NativeScene {
+        entities,
+        transforms,
+        quads,
+        sprites,
+        orbiters,
+        camera,
+        textures,
+        draw_list: plasma.render_2d.DrawList2D.with_capacity(64u64),
+        keyboard: plasma.input.KeyboardState.new(true),
+        mouse: plasma.input.MouseState.new(),
+        sim_time_sec: 0.0f32,
+        paused: false,
+    }
+}
+
+/// Pure ECS input system: ingests one translated native event; returns `true` when the window asks to close.
+pub fn sys_ingest_scene_event(
+    mut scene: NativeScene,
+    ev: plasma.target.native.TargetInputEvent,
+) -> bool needs {} {
+    match ev {
+        .Keyboard(k) => {
+            scene.keyboard.ingest(k)
+        },
+        .Mouse(m) => {
+            scene.mouse.ingest(m)
+        },
+        .Focus(f) => {
+            scene.keyboard.ingest_focus(f)
+            scene.mouse.ingest_focus(f)
+        },
+        .Resize { width, height } => {
+            if width > 0u32 && height > 0u32 {
+                scene.camera.viewport_width = width
+                scene.camera.viewport_height = height
+            }
+        },
+        .Close => {
+            return true
+        },
+    }
+    false
+}
+
+/// Pure ECS simulation system: advances orbiters, pans the camera with arrows, and toggles pause with Space.
+pub fn sys_step_scene(mut scene: NativeScene, dt: f32) needs {} {
+    if scene.keyboard.just_pressed(.Space) {
+        scene.paused = !scene.paused
+    }
+    let pan: f32 = 260.0f32 * dt
+    if scene.keyboard.is_held(.ArrowLeft) {
+        scene.camera.x -= pan
+    }
+    if scene.keyboard.is_held(.ArrowRight) {
+        scene.camera.x += pan
+    }
+    if scene.keyboard.is_held(.ArrowUp) {
+        scene.camera.y -= pan
+    }
+    if scene.keyboard.is_held(.ArrowDown) {
+        scene.camera.y += pan
+    }
+    if !scene.paused {
+        scene.sim_time_sec += dt
+        plasma.storage.query_2_mut(mut scene.transforms, mut scene.orbiters) { _entity, mut t, mut orb =>
+            orb.angle += orb.angular_speed * dt
+            t.x = orb.center_x + std.f32.cos(orb.angle) * orb.orbit_radius
+            t.y = orb.center_y + std.f32.sin(orb.angle) * orb.orbit_radius
+            t.rotation += orb.spin_speed * dt
+        }
+    }
+}
+
+/// Pure ECS render system: builds the z-sorted, culled draw list with staged texture uploads.
+pub fn sys_build_scene_draw_list(mut scene: NativeScene, time_sec: f32) needs {} {
+    plasma.render_2d.sys_build_draw_list_with_textures(
+        scene.transforms,
+        scene.quads,
+        scene.sprites,
+        scene.camera,
+        time_sec,
+        scene.textures,
+        mut scene.draw_list,
+    )
+}
+
+// --- Native Target Entrypoints (`needs { ... }`) ---
+
+priv fn parse_frame_limit(args: Vec<str>) -> u64 needs {} {
+    if args.len() == 0u64 {
+        return 0u64
+    }
+    try { std.num.parse_u64(args[0u64])? } catch {
+        std.Malformed { .. } => 0u64,
+        std.Overflow { .. } => 0u64,
+    }
+}
+
+priv fn run_linux(width: u32, height: u32, frame_limit: u64) -> u8 needs { std.sys.Stdio, plasma.target.linux.LinuxSys } {
+    let .Some(presenter) = plasma.target.linux.LinuxPresenter.open("Plasma Native 2D", width, height) else {
+        std.sys.Stdio.eprintln("native_2d: no X11 display or Vulkan device")
+        return 1u8
+    }
+    defer plasma.target.linux.LinuxPresenter.close(move presenter)
+
+    let scene: NativeScene = NativeScene.new(width, height)
+    let events: Vec<plasma.target.native.TargetInputEvent> = Vec.with_capacity(32u64)
+    let start_ns: u64 = std.perf.now_ns()
+    let frames: u64 = 0u64
+    let close_requested: bool = false
+    while (frame_limit == 0u64 || frames < frame_limit) && !close_requested {
+        let _ = plasma.target.linux.LinuxPresenter.poll_events(presenter, mut events)
+        for i in 0..events.len() {
+            if sys_ingest_scene_event(mut scene, events[i]) {
+                close_requested = true
+            }
+        }
+        sys_step_scene(mut scene, 1.0f32 / 60.0f32)
+        let elapsed_ns: u64 = std.perf.now_ns() - start_ns
+        let time_sec: f32 = elapsed_ns.to_f32() / 1_000_000_000.0f32
+        sys_build_scene_draw_list(mut scene, time_sec)
+        if !plasma.target.linux.LinuxPresenter.present_2d(
+            presenter,
+            scene.draw_list.header(),
+            scene.draw_list.uniforms(),
+            scene.draw_list.instances_view(),
+            scene.draw_list.texture_uploads_view(),
+            scene.draw_list.texture_pixels_view(),
+        ) {
+            return 2u8
+        }
+        if !plasma.target.linux.LinuxPresenter.present(presenter) {
+            return 3u8
+        }
+        scene.keyboard.clear_edges()
+        scene.mouse.clear_edges()
+        frames += 1u64
+    }
+    0u8
+}
+
+priv fn run_macos(width: u32, height: u32, frame_limit: u64) -> u8 needs { std.sys.Stdio, plasma.target.macos.MacosSys } {
+    let .Some(presenter) = plasma.target.macos.MacosPresenter.open("Plasma Native 2D", width, height) else {
+        std.sys.Stdio.eprintln("native_2d: no Metal device")
+        return 1u8
+    }
+    defer plasma.target.macos.MacosPresenter.close(move presenter)
+
+    let scene: NativeScene = NativeScene.new(width, height)
+    let events: Vec<plasma.target.native.TargetInputEvent> = Vec.with_capacity(32u64)
+    let start_ns: u64 = std.perf.now_ns()
+    let frames: u64 = 0u64
+    let close_requested: bool = false
+    while (frame_limit == 0u64 || frames < frame_limit) && !close_requested {
+        let _ = plasma.target.macos.MacosPresenter.poll_events(presenter, mut events)
+        for i in 0..events.len() {
+            if sys_ingest_scene_event(mut scene, events[i]) {
+                close_requested = true
+            }
+        }
+        sys_step_scene(mut scene, 1.0f32 / 60.0f32)
+        let elapsed_ns: u64 = std.perf.now_ns() - start_ns
+        let time_sec: f32 = elapsed_ns.to_f32() / 1_000_000_000.0f32
+        sys_build_scene_draw_list(mut scene, time_sec)
+        if !plasma.target.macos.MacosPresenter.present_2d(
+            presenter,
+            scene.draw_list.header(),
+            scene.draw_list.uniforms(),
+            scene.draw_list.instances_view(),
+            scene.draw_list.texture_uploads_view(),
+            scene.draw_list.texture_pixels_view(),
+        ) {
+            return 2u8
+        }
+        if !plasma.target.macos.MacosPresenter.present(presenter) {
+            return 3u8
+        }
+        scene.keyboard.clear_edges()
+        scene.mouse.clear_edges()
+        frames += 1u64
+    }
+    0u8
+}
+
+/// Runs the native 2D example window on Linux (Vulkan) or macOS (Metal).
+/// Pass an optional frame count as the first argument to exit after N frames.
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio } {
+        let width: u32 = 800u32
+        let height: u32 = 600u32
+        let frame_limit: u64 = parse_frame_limit(std.os.args())
+        if std.os.target() is .Linux {
+            provide { plasma.target.linux.LinuxSys } {
+                run_linux(width, height, frame_limit)
+            }
+        } else if std.os.target() is .MacOs {
+            provide { plasma.target.macos.MacosSys } {
+                run_macos(width, height, frame_limit)
+            }
+        } else {
+            std.sys.Stdio.eprintln("native_2d: unsupported target platform")
+            1u8
+        }
+    }
+}
