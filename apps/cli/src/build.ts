@@ -26,6 +26,7 @@ export const generateWebShimPackage = (params: {
         Dep { name: "plasma.platform.web" }
         Dep { name: "plasma.rhi" }
         Dep { name: "plasma.rhi.drawlist" }
+        Dep { name: "plasma.rhi.texture" }
     ]
 }
 `
@@ -121,6 +122,34 @@ priv fn sync_draw_list_3d(mut host: WasmAppHost) needs { WasmAlloc, std.Unsafe }
     u_f32.write_at(29u64, u.viewport_h)
     u_f32.write_at(30u64, u.time_sec)
     u_u32.write_at(31u64, u.instance_count)
+    u_f32.write_at(32u64, u.ambient_r)
+    u_f32.write_at(33u64, u.ambient_g)
+    u_f32.write_at(34u64, u.ambient_b)
+    u_f32.write_at(35u64, u.ambient_intensity)
+    for li in 0..4u64 {
+        let light: plasma.rhi.drawlist.PunctualLight3D = u.lights[li]
+        let base_w: u64 = 36u64 + li * 16u64
+        u_f32.write_at(base_w, light.position_x)
+        u_f32.write_at(base_w + 1u64, light.position_y)
+        u_f32.write_at(base_w + 2u64, light.position_z)
+        u_f32.write_at(base_w + 3u64, light.kind)
+        u_f32.write_at(base_w + 4u64, light.direction_x)
+        u_f32.write_at(base_w + 5u64, light.direction_y)
+        u_f32.write_at(base_w + 6u64, light.direction_z)
+        u_f32.write_at(base_w + 7u64, light.range)
+        u_f32.write_at(base_w + 8u64, light.color_r)
+        u_f32.write_at(base_w + 9u64, light.color_g)
+        u_f32.write_at(base_w + 10u64, light.color_b)
+        u_f32.write_at(base_w + 11u64, light.intensity)
+        u_f32.write_at(base_w + 12u64, light.inner_cone_cos)
+        u_f32.write_at(base_w + 13u64, light.outer_cone_cos)
+        u_f32.write_at(base_w + 14u64, light.pad0)
+        u_f32.write_at(base_w + 15u64, light.pad1)
+    }
+    u_u32.write_at(100u64, u.light_count)
+    u_u32.write_at(101u64, u.pbr_flags)
+    u_u32.write_at(102u64, u.pad0)
+    u_u32.write_at(103u64, u.pad1)
 
     let inst_base: u64 = base_addr + header.instance_offset_bytes.to_u64()
     let inst_stride: u64 = header.instance_stride_bytes.to_u64()
@@ -136,9 +165,14 @@ priv fn sync_draw_list_3d(mut host: WasmAppHost) needs { WasmAlloc, std.Unsafe }
         row_u32.write_at(17u64, instances[i].mesh_kind)
         row_u32.write_at(18u64, instances[i].material_flags)
         row_u32.write_at(19u64, instances[i].mesh_id)
+        row_u32.write_at(20u64, instances[i].material_id)
+        row_u32.write_at(21u64, instances[i].pad0)
+        row_u32.write_at(22u64, instances[i].pad1)
+        row_u32.write_at(23u64, instances[i].pad2)
     }
 
     let sections: [plasma.rhi.drawlist.DrawListSectionDesc] = host.app.draw_list_3d.sections_view()
+    let had_texture_uploads: bool = false
     if header.section_count > 0u32 && header.section_table_offset_bytes > 0u32 {
         let sec_ptr: std.ffi.MutPtr<plasma.rhi.drawlist.DrawListSectionDesc> = std.ffi.MutPtr.from_raw<plasma.rhi.drawlist.DrawListSectionDesc>(
             base_addr + header.section_table_offset_bytes.to_u64(),
@@ -165,6 +199,31 @@ priv fn sync_draw_list_3d(mut host: WasmAppHost) needs { WasmAlloc, std.Unsafe }
                 for ii in 0..idxs.len() {
                     dst.write_at(ii, idxs[ii])
                 }
+            } else if sec.kind == plasma.rhi.drawlist.SECTION_KIND_PBR_MATERIALS_3D {
+                let materials: [plasma.rhi.drawlist.PbrMaterial3D] = host.app.draw_list_3d.materials_view()
+                let dst: std.ffi.MutPtr<plasma.rhi.drawlist.PbrMaterial3D> = std.ffi.MutPtr.from_raw<plasma.rhi.drawlist.PbrMaterial3D>(sec_addr)
+                for mi in 0..materials.len() {
+                    dst.write_at(mi, materials[mi])
+                }
+            } else if sec.kind == plasma.rhi.drawlist.SECTION_KIND_TEXTURE_UPLOADS_3D {
+                had_texture_uploads = true
+                let uploads: [plasma.rhi.drawlist.TextureUploadDesc] = host.app.draw_list_3d.texture_uploads_view()
+                let up_ptr: std.ffi.MutPtr<plasma.rhi.drawlist.TextureUploadDesc> = std.ffi.MutPtr.from_raw<plasma.rhi.drawlist.TextureUploadDesc>(sec_addr)
+                let all_pixels: [plasma.rhi.texture.Texel] = host.app.draw_list_3d.texture_pixels_view()
+                for ui in 0..uploads.len() {
+                    let desc: plasma.rhi.drawlist.TextureUploadDesc = uploads[ui]
+                    up_ptr.write_at(ui, desc)
+                    if desc.data_bytes > 0u32 && desc.data_offset_bytes > 0u32 {
+                        let pixel_start: u64 = host.app.draw_list_3d.texture_upload_pixel_start(ui)
+                        let pixel_count: u64 = desc.width.to_u64() * desc.height.to_u64()
+                        let dst: std.ffi.MutPtr<plasma.rhi.texture.Texel> = std.ffi.MutPtr.from_raw<plasma.rhi.texture.Texel>(
+                            base_addr + desc.data_offset_bytes.to_u64(),
+                        )
+                        for pi in 0..pixel_count {
+                            dst.write_at(pi, all_pixels[pixel_start + pi])
+                        }
+                    }
+                }
             } else if sec.kind == plasma.rhi.drawlist.SECTION_KIND_POST_FX_3D {
                 let passes: [plasma.rhi.drawlist.PostFxPass] = host.app.draw_list_3d.post_fx_view()
                 let dst: std.ffi.MutPtr<plasma.rhi.drawlist.PostFxPass> = std.ffi.MutPtr.from_raw<plasma.rhi.drawlist.PostFxPass>(sec_addr)
@@ -173,6 +232,9 @@ priv fn sync_draw_list_3d(mut host: WasmAppHost) needs { WasmAlloc, std.Unsafe }
                 }
             }
         }
+    }
+    if had_texture_uploads {
+        host.app.textures.clear_pending_uploads()
     }
 }
 

@@ -166,6 +166,74 @@ priv fn parse_accessors(root: std.json.Value) -> Vec<GlbAccessor> needs {} fails
     out
 }
 
+priv fn read_json_f32(value: std.json.Value, fallback: f32) -> f32 needs {} {
+    (value.as_f64() ?? fallback.to_f64()).to_f32()
+}
+
+priv fn parse_material_pbr(m: std.json.Value) -> PbrMaterial needs {} {
+    let pbr: PbrMaterial = PbrMaterial.default()
+    // glTF metallic-roughness defaults: metallicFactor = 1.0, roughnessFactor = 1.0.
+    pbr.metallic = 1.0f32
+    pbr.roughness = 1.0f32
+
+    if m.get_view("pbrMetallicRoughness") is .Some(mr) {
+        if mr.get_view("baseColorFactor") is .Some(bcf) && bcf.is_array() && bcf.len() >= 4u64 {
+            if bcf.at_view(0u64) is .Some(v0) {
+                pbr.base_color_r = read_json_f32(v0, 1.0f32)
+            }
+            if bcf.at_view(1u64) is .Some(v1) {
+                pbr.base_color_g = read_json_f32(v1, 1.0f32)
+            }
+            if bcf.at_view(2u64) is .Some(v2) {
+                pbr.base_color_b = read_json_f32(v2, 1.0f32)
+            }
+            if bcf.at_view(3u64) is .Some(v3) {
+                pbr.base_color_a = read_json_f32(v3, 1.0f32)
+            }
+        }
+        if mr.get_view("metallicFactor") is .Some(v) {
+            pbr.metallic = read_json_f32(v, 1.0f32)
+        }
+        if mr.get_view("roughnessFactor") is .Some(v) {
+            pbr.roughness = read_json_f32(v, 1.0f32)
+        }
+    }
+
+    if m.get_view("normalTexture") is .Some(nt) {
+        if nt.get_view("scale") is .Some(v) {
+            pbr.normal_scale = read_json_f32(v, 1.0f32)
+        }
+    }
+    if m.get_view("occlusionTexture") is .Some(ot) {
+        if ot.get_view("strength") is .Some(v) {
+            pbr.occlusion_strength = read_json_f32(v, 1.0f32)
+        }
+    }
+    if m.get_view("emissiveFactor") is .Some(ef) && ef.is_array() && ef.len() >= 3u64 {
+        if ef.at_view(0u64) is .Some(v0) {
+            pbr.emissive_r = read_json_f32(v0, 0.0f32)
+        }
+        if ef.at_view(1u64) is .Some(v1) {
+            pbr.emissive_g = read_json_f32(v1, 0.0f32)
+        }
+        if ef.at_view(2u64) is .Some(v2) {
+            pbr.emissive_b = read_json_f32(v2, 0.0f32)
+        }
+    }
+
+    if m.get_view("extensions") is .Some(ext) {
+        if ext.get_view("KHR_materials_unlit") is .Some(_) {
+            pbr.unlit = true
+        }
+        if ext.get_view("KHR_materials_emissive_strength") is .Some(ems) {
+            if ems.get_view("emissiveStrength") is .Some(v) {
+                pbr.emissive_strength = read_json_f32(v, 1.0f32)
+            }
+        }
+    }
+    pbr
+}
+
 priv fn parse_materials(root: std.json.Value) -> Vec<Material3D> needs {} {
     let out: Vec<Material3D> = Vec.new()
     let .Some(mats) = root.get_view("materials") else {
@@ -175,33 +243,318 @@ priv fn parse_materials(root: std.json.Value) -> Vec<Material3D> needs {} {
         return out
     }
     for i in 0..mats.len() {
-        let r: f32 = 1.0f32
-        let g: f32 = 1.0f32
-        let b: f32 = 1.0f32
-        let a: f32 = 1.0f32
         if mats.at_view(i) is .Some(m) {
-            if m.get_view("pbrMetallicRoughness") is .Some(pbr) {
-                if pbr.get_view("baseColorFactor") is .Some(bcf) && bcf.is_array() && bcf.len() >= 4u64 {
-                    if bcf.at_view(0u64) is .Some(v0) {
-                        r = (v0.as_f64() ?? 1.0).to_f32()
+            let pbr: PbrMaterial = parse_material_pbr(m)
+            out.push(Material3D.from_pbr(pbr))
+        } else {
+            out.push(Material3D.from_pbr(PbrMaterial.default()))
+        }
+    }
+    out
+}
+
+// --- Optional Embedded Image / Sampler / Texture Parsing (`parse_glb_with_textures`) ---
+
+priv struct GlbImageData {
+    bytes: Vec<u8>
+    valid: bool
+}
+
+@derive(Copy)
+priv struct GlbTextureRef {
+    source: i64
+    sampler: plasma.rhi.texture.TextureSampler
+}
+
+@derive(Copy)
+priv struct GlbTextureCacheEntry {
+    texture_index: u64
+    color_space: plasma.rhi.texture.TextureColorSpace
+    id: plasma.rhi.texture.TextureId
+}
+
+priv fn decode_data_uri(uri: str) -> Vec<u8> needs {} {
+    if !uri.starts_with("data:") {
+        return Vec.new()
+    }
+    let comma: u64 = uri.find(",") catch {
+        NotFound => return Vec.new()
+    }
+    let payload: str = uri[comma + 1u64..uri.len()]
+    let raw: Vec<u8> = std.bytes.of_str(payload)
+    (try std.enc.base64_decode_vec(raw.view_of(), .Standard)).ok() ?? Vec.new()
+}
+
+priv fn parse_images(
+    root: std.json.Value,
+    bin: [u8],
+    bvs: [GlbBufferView],
+) -> Vec<GlbImageData> needs {} {
+    let out: Vec<GlbImageData> = Vec.new()
+    let .Some(images) = root.get_view("images") else {
+        return out
+    }
+    if !images.is_array() {
+        return out
+    }
+    for i in 0..images.len() {
+        let bytes: Vec<u8> = Vec.new()
+        let valid: bool = false
+        if images.at_view(i) is .Some(img) {
+            if img.get_view("bufferView") is .Some(bv_v) && bv_v.as_u64() is .Some(bv_idx) {
+                if bv_idx < bvs.len() {
+                    let bv: GlbBufferView = bvs[bv_idx]
+                    if bv.byte_offset + bv.byte_length <= bin.len() && bv.byte_length > 0u64 {
+                        for bi in 0..bv.byte_length {
+                            bytes.push(bin[bv.byte_offset + bi])
+                        }
+                        valid = true
                     }
-                    if bcf.at_view(1u64) is .Some(v1) {
-                        g = (v1.as_f64() ?? 1.0).to_f32()
+                }
+            } else if img.get_view("uri") is .Some(uri_v) && uri_v.as_str() is .Some(uri_str) {
+                let decoded: Vec<u8> = decode_data_uri(uri_str)
+                if !decoded.is_empty() {
+                    for bi in 0..decoded.len() {
+                        bytes.push(decoded[bi])
                     }
-                    if bcf.at_view(2u64) is .Some(v2) {
-                        b = (v2.as_f64() ?? 1.0).to_f32()
-                    }
-                    if bcf.at_view(3u64) is .Some(v3) {
-                        a = (v3.as_f64() ?? 1.0).to_f32()
-                    }
+                    valid = true
                 }
             }
         }
-        let ru: u8 = plasma.math.clamp_f32(r * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
-        let gu: u8 = plasma.math.clamp_f32(g * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
-        let bu: u8 = plasma.math.clamp_f32(b * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
-        let au: u8 = plasma.math.clamp_f32(a * 255.0f32 + 0.5f32, 0.0f32, 255.0f32).to_u8()
-        out.push(Material3D.solid(plasma.rhi.pack_rgba(ru, gu, bu, au)))
+        out.push(GlbImageData { bytes, valid })
+    }
+    out
+}
+
+priv fn parse_wrap_mode(raw: u64) -> plasma.rhi.texture.TextureWrap needs {} {
+    if raw == 33071u64 {
+        .ClampToEdge
+    } else if raw == 33648u64 {
+        .MirroredRepeat
+    } else {
+        .Repeat
+    }
+}
+
+priv fn parse_filter_mode(raw: u64) -> plasma.rhi.texture.TextureFilter needs {} {
+    if raw == 9728u64 {
+        .Nearest
+    } else {
+        .Linear
+    }
+}
+
+priv fn parse_sampler(s: std.json.Value) -> plasma.rhi.texture.TextureSampler needs {} {
+    let filter: plasma.rhi.texture.TextureFilter = .Linear
+    if s.get_view("magFilter") is .Some(v) {
+        if v.as_u64() is .Some(raw) {
+            filter = parse_filter_mode(raw)
+        }
+    } else if s.get_view("minFilter") is .Some(v) {
+        if v.as_u64() is .Some(raw) {
+            filter = parse_filter_mode(raw)
+        }
+    }
+    let wrap_u: plasma.rhi.texture.TextureWrap = .Repeat
+    let wrap_v: plasma.rhi.texture.TextureWrap = .Repeat
+    if s.get_view("wrapS") is .Some(v) {
+        if v.as_u64() is .Some(raw) {
+            wrap_u = parse_wrap_mode(raw)
+        }
+    }
+    if s.get_view("wrapT") is .Some(v) {
+        if v.as_u64() is .Some(raw) {
+            wrap_v = parse_wrap_mode(raw)
+        }
+    }
+    plasma.rhi.texture.TextureSampler { filter, wrap_u, wrap_v }
+}
+
+priv fn parse_samplers(root: std.json.Value) -> Vec<plasma.rhi.texture.TextureSampler> needs {} {
+    let out: Vec<plasma.rhi.texture.TextureSampler> = Vec.new()
+    let .Some(samplers) = root.get_view("samplers") else {
+        return out
+    }
+    if !samplers.is_array() {
+        return out
+    }
+    for i in 0..samplers.len() {
+        if samplers.at_view(i) is .Some(s) {
+            out.push(parse_sampler(s))
+        } else {
+            out.push(plasma.rhi.texture.TextureSampler.linear_repeat())
+        }
+    }
+    out
+}
+
+priv fn parse_textures(
+    root: std.json.Value,
+    samplers: [plasma.rhi.texture.TextureSampler],
+) -> Vec<GlbTextureRef> needs {} {
+    let out: Vec<GlbTextureRef> = Vec.new()
+    let .Some(textures) = root.get_view("textures") else {
+        return out
+    }
+    if !textures.is_array() {
+        return out
+    }
+    for i in 0..textures.len() {
+        let source: i64 = -1i64
+        let sampler: plasma.rhi.texture.TextureSampler = plasma.rhi.texture.TextureSampler.linear_repeat()
+        if textures.at_view(i) is .Some(t) {
+            if t.get_view("source") is .Some(v) {
+                if v.as_u64() is .Some(idx) {
+                    source = idx.to_i64()
+                }
+            }
+            if t.get_view("sampler") is .Some(v) {
+                if v.as_u64() is .Some(idx) && idx < samplers.len() {
+                    sampler = samplers[idx]
+                }
+            }
+        }
+        out.push(GlbTextureRef { source, sampler })
+    }
+    out
+}
+
+priv fn parse_texture_info_index(obj: std.json.Value, key: str) -> Option<u64> needs {} {
+    let .Some(info) = obj.get_view(key) else {
+        return .None
+    }
+    let .Some(idx_v) = info.get_view("index") else {
+        return .None
+    }
+    idx_v.as_u64()
+}
+
+priv fn resolve_material_texture(
+    mut textures: plasma.rhi.texture.TextureRegistry,
+    images: [GlbImageData],
+    texture_refs: [GlbTextureRef],
+    mut cache: Vec<GlbTextureCacheEntry>,
+    texture_index: u64,
+    color_space: plasma.rhi.texture.TextureColorSpace,
+) -> plasma.rhi.texture.TextureId needs {} {
+    if texture_index >= texture_refs.len() {
+        return plasma.rhi.texture.TextureId.procedural()
+    }
+    for ci in 0..cache.len() {
+        let entry: GlbTextureCacheEntry = cache[ci]
+        if entry.texture_index == texture_index && entry.color_space == color_space {
+            return entry.id
+        }
+    }
+    let tref: GlbTextureRef = texture_refs[texture_index]
+    if tref.source < 0i64 {
+        return plasma.rhi.texture.TextureId.procedural()
+    }
+    let src: u64 = tref.source.to_u64()
+    if src >= images.len() || !images[src].valid || images[src].bytes.is_empty() {
+        return plasma.rhi.texture.TextureId.procedural()
+    }
+    let decoded: Option<plasma.rhi.texture.TextureId> = (try textures.decode_bytes(
+        images[src].bytes.view_of(),
+        color_space,
+        tref.sampler,
+    )).ok()
+    if decoded is .Some(id) {
+        cache.push(GlbTextureCacheEntry { texture_index, color_space, id })
+        return id
+    }
+    plasma.rhi.texture.TextureId.procedural()
+}
+
+priv fn parse_materials_with_textures(
+    root: std.json.Value,
+    bin: [u8],
+    bvs: [GlbBufferView],
+    mut textures: plasma.rhi.texture.TextureRegistry,
+) -> Vec<Material3D> needs {} {
+    let out: Vec<Material3D> = Vec.new()
+    let .Some(mats) = root.get_view("materials") else {
+        return out
+    }
+    if !mats.is_array() {
+        return out
+    }
+    let images: Vec<GlbImageData> = parse_images(root, bin, bvs)
+    let samplers: Vec<plasma.rhi.texture.TextureSampler> = parse_samplers(root)
+    let texture_refs: Vec<GlbTextureRef> = parse_textures(root, samplers.view_of())
+    let cache: Vec<GlbTextureCacheEntry> = Vec.new()
+
+    for i in 0..mats.len() {
+        let pbr: PbrMaterial = if mats.at_view(i) is .Some(m) {
+            parse_material_pbr(m)
+        } else {
+            PbrMaterial.default()
+        }
+        if mats.at_view(i) is .Some(m) {
+            let base_tex_idx: Option<u64> = if m.get_view("pbrMetallicRoughness") is .Some(mr) {
+                parse_texture_info_index(mr, "baseColorTexture")
+            } else {
+                .None
+            }
+            if base_tex_idx is .Some(idx) {
+                pbr.albedo_texture = resolve_material_texture(
+                    mut textures,
+                    images.view_of(),
+                    texture_refs.view_of(),
+                    mut cache,
+                    idx,
+                    .Srgb,
+                )
+            }
+
+            let mr_tex_idx: Option<u64> = if m.get_view("pbrMetallicRoughness") is .Some(mr) {
+                parse_texture_info_index(mr, "metallicRoughnessTexture")
+            } else {
+                .None
+            }
+            if mr_tex_idx is .Some(idx) {
+                pbr.metallic_roughness_texture = resolve_material_texture(
+                    mut textures,
+                    images.view_of(),
+                    texture_refs.view_of(),
+                    mut cache,
+                    idx,
+                    .Linear,
+                )
+            }
+
+            if parse_texture_info_index(m, "normalTexture") is .Some(idx) {
+                pbr.normal_texture = resolve_material_texture(
+                    mut textures,
+                    images.view_of(),
+                    texture_refs.view_of(),
+                    mut cache,
+                    idx,
+                    .Linear,
+                )
+            }
+            if parse_texture_info_index(m, "occlusionTexture") is .Some(idx) {
+                pbr.occlusion_texture = resolve_material_texture(
+                    mut textures,
+                    images.view_of(),
+                    texture_refs.view_of(),
+                    mut cache,
+                    idx,
+                    .Linear,
+                )
+            }
+            if parse_texture_info_index(m, "emissiveTexture") is .Some(idx) {
+                pbr.emissive_texture = resolve_material_texture(
+                    mut textures,
+                    images.view_of(),
+                    texture_refs.view_of(),
+                    mut cache,
+                    idx,
+                    .Srgb,
+                )
+            }
+        }
+        out.push(Material3D.from_pbr(pbr))
     }
     out
 }
@@ -536,7 +889,25 @@ priv fn traverse_glb_node(
 }
 
 /// Parses a glTF 2.0 binary (`.glb`) payload into a `Model3D` with tangents, materials, node transforms, and bounds.
+/// Parses PBR factors but leaves material texture maps as procedural (no images decoded).
 pub fn parse_glb(bytes: [u8]) -> Model3D needs {} fails { ModelError } {
+    let dummy_textures: plasma.rhi.texture.TextureRegistry = plasma.rhi.texture.TextureRegistry.new()
+    parse_glb_impl(bytes, false, mut dummy_textures)?
+}
+
+/// Parses a glTF 2.0 binary (`.glb`) payload and decodes embedded SAMPLER/TEXTURE/IMAGE maps into `textures`.
+pub fn parse_glb_with_textures(
+    bytes: [u8],
+    mut textures: plasma.rhi.texture.TextureRegistry,
+) -> Model3D needs {} fails { ModelError } {
+    parse_glb_impl(bytes, true, mut textures)?
+}
+
+priv fn parse_glb_impl(
+    bytes: [u8],
+    decode_textures: bool,
+    mut textures: plasma.rhi.texture.TextureRegistry,
+) -> Model3D needs {} fails { ModelError } {
     if bytes.len() < 12u64 {
         fail .InvalidGlb
     }
@@ -593,7 +964,11 @@ pub fn parse_glb(bytes: [u8]) -> Model3D needs {} fails { ModelError } {
 
     let bvs: Vec<GlbBufferView> = parse_buffer_views(root)?
     let accs: Vec<GlbAccessor> = parse_accessors(root)?
-    let mats: Vec<Material3D> = parse_materials(root)
+    let mats: Vec<Material3D> = if decode_textures {
+        parse_materials_with_textures(root, bin_slice, bvs.view_of(), mut textures)
+    } else {
+        parse_materials(root)
+    }
 
     let .Some(meshes_val) = root.get_view("meshes") else {
         fail .InvalidGlb

@@ -1,0 +1,18 @@
+/// `examples.pbr_showcase`: Pure PBR materials, embedded GLB texture maps, and four-light showcase built on `plasma.app` & `plasma.render_3d`.
+Package {
+    name: "examples.pbr_showcase"
+    caps: []
+    deps: [
+        Dep { name: "plasma.app" }
+        Dep { name: "plasma.entity" }
+        Dep { name: "plasma.storage" }
+        Dep { name: "plasma.math" }
+        Dep { name: "plasma.rhi" }
+        Dep { name: "plasma.rhi.texture" }
+        Dep { name: "plasma.render_3d" }
+    ]
+    test_deps: [
+        Dep { name: "plasma.rhi.drawlist" }
+        Dep { name: "plasma.rhi.software" }
+    ]
+}

@@ -23,17 +23,28 @@ test "DrawList3DHeader, SceneUniforms3D, and Instance3D C-ABI sizes and alignmen
     assert std.mem.align_of<DrawList3DHeader>() == 4u64
 
     assert std.mem.size_of<SceneUniforms3D>() == SCENE_UNIFORMS_3D_BYTES.to_u64()
-    assert std.mem.size_of<SceneUniforms3D>() == 128u64
+    assert std.mem.size_of<SceneUniforms3D>() == 416u64
     assert std.mem.align_of<SceneUniforms3D>() == 4u64
 
     assert std.mem.size_of<Instance3D>() == INSTANCE_3D_BYTES.to_u64()
-    assert std.mem.size_of<Instance3D>() == 80u64
+    assert std.mem.size_of<Instance3D>() == 96u64
     assert std.mem.align_of<Instance3D>() == 4u64
+
+    assert std.mem.size_of<PbrMaterial3D>() == PBR_MATERIAL_3D_BYTES.to_u64()
+    assert std.mem.size_of<PbrMaterial3D>() == 80u64
+    assert std.mem.align_of<PbrMaterial3D>() == 4u64
+
+    assert std.mem.size_of<PunctualLight3D>() == PUNCTUAL_LIGHT_3D_BYTES.to_u64()
+    assert std.mem.size_of<PunctualLight3D>() == 64u64
+    assert std.mem.align_of<PunctualLight3D>() == 4u64
 
     assert UNIFORM_3D_OFFSET_BYTES % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
     assert INSTANCE_3D_OFFSET_BYTES % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    assert INSTANCE_3D_OFFSET_BYTES >= UNIFORM_3D_OFFSET_BYTES + SCENE_UNIFORMS_3D_BYTES
     assert SCENE_UNIFORMS_3D_BYTES % 16u32 == 0u32
     assert INSTANCE_3D_BYTES % 16u32 == 0u32
+    assert PBR_MATERIAL_3D_BYTES % 16u32 == 0u32
+    assert PUNCTUAL_LIGHT_3D_BYTES % 16u32 == 0u32
 
     assert std.mem.size_of<DrawListSectionDesc>() == DRAW_LIST_SECTION_DESC_BYTES.to_u64()
     assert std.mem.size_of<DrawListSectionDesc>() == 16u64
@@ -56,13 +67,17 @@ test "abi.C and abi.Wgsl declarations verify 2D and 3D draw-list layouts" {
     let c_hdr3d: str = abi.C.c_decl(Option<DrawList3DHeader>.None)
     let c_uni3d: str = abi.C.c_decl(Option<SceneUniforms3D>.None)
     let c_inst3d: str = abi.C.c_decl(Option<Instance3D>.None)
+    let c_pbr3d: str = abi.C.c_decl(Option<PbrMaterial3D>.None)
+    let c_light3d: str = abi.C.c_decl(Option<PunctualLight3D>.None)
 
     assert c_hdr2d.contains("DrawListHeader") && c_hdr2d.contains("64")
     assert c_uni2d.contains("SceneUniforms") && c_uni2d.contains("64")
     assert c_inst2d.contains("Instance2D") && c_inst2d.contains("64")
     assert c_hdr3d.contains("DrawList3DHeader") && c_hdr3d.contains("64")
-    assert c_uni3d.contains("SceneUniforms3D") && c_uni3d.contains("128")
-    assert c_inst3d.contains("Instance3D") && c_inst3d.contains("80")
+    assert c_uni3d.contains("SceneUniforms3D") && c_uni3d.contains("416")
+    assert c_inst3d.contains("Instance3D") && c_inst3d.contains("96")
+    assert c_pbr3d.contains("PbrMaterial3D") && c_pbr3d.contains("80")
+    assert c_light3d.contains("PunctualLight3D") && c_light3d.contains("64")
 
     let w_hdr2d: str = abi.Wgsl.wgsl_decl(Option<DrawListHeader>.None)
     let w_uni2d: str = abi.Wgsl.wgsl_decl(Option<SceneUniforms>.None)
@@ -70,13 +85,17 @@ test "abi.C and abi.Wgsl declarations verify 2D and 3D draw-list layouts" {
     let w_hdr3d: str = abi.Wgsl.wgsl_decl(Option<DrawList3DHeader>.None)
     let w_uni3d: str = abi.Wgsl.wgsl_decl(Option<SceneUniforms3D>.None)
     let w_inst3d: str = abi.Wgsl.wgsl_decl(Option<Instance3D>.None)
+    let w_pbr3d: str = abi.Wgsl.wgsl_decl(Option<PbrMaterial3D>.None)
+    let w_light3d: str = abi.Wgsl.wgsl_decl(Option<PunctualLight3D>.None)
 
     assert w_hdr2d.contains("DrawListHeader") && w_hdr2d.contains("64")
     assert w_uni2d.contains("SceneUniforms") && w_uni2d.contains("64")
     assert w_inst2d.contains("Instance2D") && w_inst2d.contains("64")
     assert w_hdr3d.contains("DrawList3DHeader") && w_hdr3d.contains("64")
-    assert w_uni3d.contains("SceneUniforms3D") && w_uni3d.contains("128")
-    assert w_inst3d.contains("Instance3D") && w_inst3d.contains("80")
+    assert w_uni3d.contains("SceneUniforms3D") && w_uni3d.contains("416")
+    assert w_inst3d.contains("Instance3D") && w_inst3d.contains("96")
+    assert w_pbr3d.contains("PbrMaterial3D") && w_pbr3d.contains("80")
+    assert w_light3d.contains("PunctualLight3D") && w_light3d.contains("64")
 
     let c_sec: str = abi.C.c_decl(Option<DrawListSectionDesc>.None)
     let c_desc: str = abi.C.c_decl(Option<MeshDesc3D>.None)

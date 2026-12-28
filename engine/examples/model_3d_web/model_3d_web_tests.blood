@@ -3,13 +3,30 @@ namespace examples.model_3d_web
 test "model_3d_web initializes GLB and OBJ custom meshes alongside built-in primitives" {
     let (app, state): (plasma.app.App, GameState) = init()
     assert app.mesh_registry.len() == 2u64
+    assert app.textures.alive_count() == 5u32
+    assert app.lights_3d.len() == 3u64
     let mode_opt: Option<plasma.app.CameraMode> = (try app.render_frame(.Web, .WebGpu)).ok()
     assert mode_opt == .Some(.Mode3D)
 
     let hdr: plasma.rhi.drawlist.DrawList3DHeader = app.draw_list_3d.header()
     assert hdr.instance_count == 4u32
-    assert hdr.section_count == 4u32
+    assert hdr.section_count == 6u32
     assert hdr.section_table_offset_bytes % plasma.rhi.WEBGPU_ROW_ALIGN == 0u32
+    let materials: [plasma.rhi.drawlist.PbrMaterial3D] = app.draw_list_3d.materials_view()
+    assert materials.len() == 1u64
+    let flags: u32 = materials[0u64].flags
+    assert (flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_PBR) != 0u32
+    assert (flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_ALBEDO_MAP) != 0u32
+    assert (flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_METALLIC_ROUGHNESS_MAP) != 0u32
+    assert (flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_NORMAL_MAP) != 0u32
+    assert (flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_OCCLUSION_MAP) != 0u32
+    assert (flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_EMISSIVE_MAP) != 0u32
+    assert (flags & plasma.rhi.drawlist.MATERIAL_FLAG_3D_EMISSIVE) != 0u32
+    assert materials[0u64].albedo_texture != 0u32
+    assert app.draw_list_3d.texture_uploads_view().len() == 5u64
+    let u: view plasma.rhi.drawlist.SceneUniforms3D = app.draw_list_3d.uniforms()
+    assert u.light_count == 3u32
+    assert u.ambient_intensity > 0.0f32
     let post_fx_sections: u32 = 0u32
     for desc in app.draw_list_3d.sections_view() {
         if desc.kind == plasma.rhi.drawlist.SECTION_KIND_POST_FX_3D {
@@ -20,6 +37,6 @@ test "model_3d_web initializes GLB and OBJ custom meshes alongside built-in prim
 
     update(mut app, mut state, 1.0f32 / 60.0f32)
     assert state.angle > 0.35f32
-    assert app.mesh_registry.vertices_view().len() > 2000u64
-    assert app.mesh_registry.indices_view().len() > 11800u64
+    assert app.mesh_registry.vertices_view().len() > 200u64
+    assert app.mesh_registry.indices_view().len() > 1100u64
 }

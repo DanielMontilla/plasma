@@ -382,7 +382,10 @@ pub struct App {
     pub debug_draw: plasma.render_2d.DebugDraw2D
     pub transforms_3d: plasma.storage.SparseSet<plasma.math.Transform3D>
     pub meshes_3d: plasma.storage.SparseSet<plasma.render_3d.Mesh3D>
+    pub lights_3d: plasma.storage.SparseSet<plasma.render_3d.Light3D>
+    pub ambient_light: plasma.render_3d.AmbientLight
     pub mesh_registry: plasma.render_3d.MeshRegistry
+    pub textures: plasma.rhi.texture.TextureRegistry
     pub cameras: plasma.storage.SparseSet<Camera>
     pub keyboard: plasma.input.KeyboardState
     pub mouse: plasma.input.MouseState
@@ -420,7 +423,10 @@ pub fn App.new(move config: AppConfig) -> App needs {} {
         debug_draw: plasma.render_2d.DebugDraw2D.new(),
         transforms_3d: plasma.storage.SparseSet.new(),
         meshes_3d: plasma.storage.SparseSet.new(),
+        lights_3d: plasma.storage.SparseSet.new(),
+        ambient_light: plasma.render_3d.AmbientLight.default(),
         mesh_registry: plasma.render_3d.MeshRegistry.new(),
+        textures: plasma.rhi.texture.TextureRegistry.new(),
         cameras: plasma.storage.SparseSet.new(),
         keyboard: plasma.input.KeyboardState.new(true),
         mouse: plasma.input.MouseState.new(),
@@ -457,6 +463,22 @@ pub fn App.spawn_camera(mut app: App, camera: Camera) -> Option<plasma.entity.En
     app.cameras.insert(id, camera)
     app.dirty = true
     .Some(id)
+}
+
+/// Spawns a new entity with `light` in `app.lights_3d`.
+pub fn App.spawn_light(mut app: App, light: plasma.render_3d.Light3D) -> Option<plasma.entity.EntityId> needs {} {
+    let .Some(id) = app.spawn_entity() else {
+        return .None
+    }
+    app.lights_3d.insert(id, light)
+    app.dirty = true
+    .Some(id)
+}
+
+/// Sets the scene ambient light used by the next 3D frame and marks it dirty.
+pub fn App.set_ambient_light(mut app: App, ambient: plasma.render_3d.AmbientLight) needs {} {
+    app.ambient_light = ambient
+    app.dirty = true
 }
 
 /// Returns the first active `Camera` component in `app.cameras`, or `.None` if none is active.
@@ -685,14 +707,42 @@ pub fn App.render_frame(
                 app.config.render_settings_3d.exposure,
             )
             app.draw_list_3d.set_post_fx_chain(chain.view_of())
-            plasma.render_3d.sys_build_draw_list_3d_with_registry(
+            let lights: Vec<plasma.render_3d.Light3D> = Vec.with_capacity(4u64)
+            let stored_lights: [plasma.render_3d.Light3D] = app.lights_3d.as_slice()
+            let max_lights: u64 = plasma.rhi.drawlist.MAX_LIGHTS_3D.to_u64()
+            let light_limit: u64 = if stored_lights.len() < max_lights {
+                stored_lights.len()
+            } else {
+                max_lights
+            }
+            for li in 0..light_limit {
+                lights.push(stored_lights[li])
+            }
+            if lights.is_empty() {
+                let raw_light: plasma.math.Vec3 = plasma.math.Vec3.normalize(app.config.light_dir)
+                let safe_light: plasma.math.Vec3 = if plasma.math.Vec3.length_squared(raw_light) > 0.5f32 {
+                    raw_light
+                } else {
+                    plasma.math.Vec3.normalize(plasma.math.Vec3.new(0.4f32, 0.85f32, 0.5f32))
+                }
+                lights.push(
+                    plasma.render_3d.Light3D.directional(
+                        plasma.math.Vec3.neg(safe_light),
+                        plasma.math.Vec3.one(),
+                        3.0f32,
+                    ),
+                )
+            }
+            plasma.render_3d.sys_build_draw_list_3d_with_lighting_and_textures(
                 app.transforms_3d,
                 app.meshes_3d,
                 app.mesh_registry,
                 cam_3d,
-                app.config.light_dir,
                 app.sim_time_sec,
                 app.config.render_settings_3d,
+                lights.view_of(),
+                app.ambient_light,
+                app.textures,
                 mut app.draw_list_3d,
             )
             app.active_draw_mode = .Mode3D
@@ -715,7 +765,10 @@ pub fn App.reset_world(mut app: App) needs {} {
     app.debug_draw.clear()
     app.transforms_3d.clear()
     app.meshes_3d.clear()
+    app.lights_3d.clear()
+    app.ambient_light = plasma.render_3d.AmbientLight.default()
     app.mesh_registry.clear()
+    app.textures = plasma.rhi.texture.TextureRegistry.new()
     app.cameras.clear()
     app.sim_time_sec = 0.0f32
     app.dirty = true

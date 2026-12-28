@@ -17,6 +17,7 @@ import {
   startStaticServer,
 } from "./server.ts"
 import { generateGameTemplate, scaffoldGame } from "./templates.ts"
+import * as webRuntime from "../../../engine/packages/targets/web/index.js"
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../../..")
 const RUNNER_3D_DIR = path.join(REPO_ROOT, "games", "runner_3d")
@@ -334,4 +335,107 @@ describe("end-to-end build & scaffold integration", () => {
     },
     120_000,
   )
+})
+
+describe("canonical web runtime 3D v2 ABI", () => {
+  test("exported 3D ABI constants and vertex layouts match draw-list v2", () => {
+    expect(webRuntime.DRAW_LIST_3D_VERSION).toBe(2)
+    expect(webRuntime.SCENE_UNIFORMS_3D_BYTES).toBe(416)
+    expect(webRuntime.INSTANCE_3D_BYTES).toBe(96)
+    expect(webRuntime.PBR_MATERIAL_3D_BYTES).toBe(80)
+    expect(webRuntime.SECTION_KIND_POST_FX_3D).toBe(5)
+    expect(webRuntime.SECTION_KIND_PBR_MATERIALS_3D).toBe(6)
+    expect(webRuntime.SECTION_KIND_TEXTURE_UPLOADS_3D).toBe(7)
+    expect(webRuntime.MAX_PBR_TEXTURES_WEB).toBe(8)
+    expect(webRuntime.buildUnitBoxVertices().length).toBe(36 * 12)
+    expect(webRuntime.buildUnitSphereVertices(2, 3).length).toBe(2 * 3 * 6 * 12)
+  })
+
+  test("readDrawList3DView parses v2 uniforms, materials, and staged texture uploads", () => {
+    const ptr = 256
+    const buf = new ArrayBuffer(4096)
+    const u32 = new Uint32Array(buf)
+    const f32 = new Float32Array(buf)
+    const h = ptr / 4
+    u32[h] = 0x504c3347
+    u32[h + 1] = 2
+    u32[h + 2] = 9
+    u32[h + 3] = 31
+    u32[h + 4] = 640
+    u32[h + 5] = 360
+    u32[h + 6] = 0
+    u32[h + 7] = 256
+    u32[h + 8] = 416
+    u32[h + 9] = 1024
+    u32[h + 10] = 1
+    u32[h + 11] = 96
+    u32[h + 12] = 0
+    u32[h + 13] = 2048
+    u32[h + 14] = 1280
+    u32[h + 15] = 2
+
+    f32[(ptr + 256) / 4 + 32] = 0.25
+    const instBase = (ptr + 1024) / 4
+    f32[instBase] = 1
+    f32[instBase + 5] = 1
+    f32[instBase + 10] = 1
+    f32[instBase + 15] = 1
+    u32[instBase + 16] = 0x112233ff
+    u32[instBase + 17] = 2
+    u32[instBase + 18] = 6
+    u32[instBase + 19] = 0
+    u32[instBase + 20] = 0
+
+    const secBase = (ptr + 1280) / 4
+    u32[secBase] = 6
+    u32[secBase + 1] = 1536
+    u32[secBase + 2] = 1
+    u32[secBase + 3] = 80
+    u32[secBase + 4] = 7
+    u32[secBase + 5] = 1792
+    u32[secBase + 6] = 1
+    u32[secBase + 7] = 48
+
+    const matBase = (ptr + 1536) / 4
+    f32[matBase] = 0.8
+    f32[matBase + 1] = 0.6
+    f32[matBase + 2] = 0.4
+    f32[matBase + 3] = 1.0
+    u32[matBase + 17] = 6
+
+    const upBase = (ptr + 1792) / 4
+    u32[upBase] = 1
+    u32[upBase + 1] = 1
+    u32[upBase + 2] = 1
+    u32[upBase + 3] = 1
+    u32[upBase + 4] = 1
+    u32[upBase + 5] = 1
+    u32[upBase + 6] = 1
+    u32[upBase + 7] = 1
+    u32[upBase + 8] = 1840
+    u32[upBase + 9] = 4
+    u32[upBase + 10] = 1
+    u32[upBase + 11] = 0
+    new Uint8Array(buf, ptr + 1840, 4).set([10, 20, 30, 255])
+
+    const view = webRuntime.readDrawList3DView({ buffer: buf }, ptr)
+    expect(view).not.toBeNull()
+    if (view === null) return
+    expect(view.header.version).toBe(2)
+    expect(view.header.revision).toBe(9)
+    expect(view.uniformBytesView.byteLength).toBe(416)
+    expect(view.uniformF32[32]).toBeCloseTo(0.25, 5)
+    expect(view.instanceU32.length).toBe(24)
+    expect(view.instanceU32[17]).toBe(2)
+    expect(view.instanceU32[18]).toBe(6)
+    expect(view.instanceU32[20]).toBe(0)
+    expect(view.pbrMaterialsBytes?.byteLength).toBe(80)
+    expect(view.pbrMaterialsF32?.[0]).toBeCloseTo(0.8, 5)
+    expect(view.pbrMaterialsU32?.[17]).toBe(6)
+    expect(view.textureUploads.length).toBe(1)
+    const upload = view.textureUploads[0]
+    expect(upload?.textureSlot).toBe(1)
+    expect(upload?.format).toBe(1)
+    expect(upload?.pixels ? Array.from(upload.pixels) : null).toEqual([10, 20, 30, 255])
+  })
 })

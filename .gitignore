@@ -6,3 +6,4 @@ node_modules/
 .plasma/
 apps/website/dist/
 apps/website/.astro/
+engine/examples/pbr_showcase/web/

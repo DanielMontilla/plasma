@@ -59,6 +59,19 @@ pub struct Instance2DInput {
     pub flags: u32
 }
 
+/// Pure unpacked punctual light extracted from `PunctualLight3D`.
+@derive(Copy, Eq, Show)
+pub struct PunctualLight3DInput {
+    pub position: plasma.math.Vec3
+    pub kind: f32
+    pub direction: plasma.math.Vec3
+    pub range: f32
+    pub color: plasma.math.Vec3
+    pub intensity: f32
+    pub inner_cone_cos: f32
+    pub outer_cone_cos: f32
+}
+
 /// Pure unpacked 3D frame parameters extracted from `(DrawList3DHeader, SceneUniforms3D)`.
 @derive(Eq, Show)
 pub struct Frame3DInput {
@@ -76,16 +89,47 @@ pub struct Frame3DInput {
     pub depth_fog: bool
     pub specular: bool
     pub backface_cull: bool
+    pub ambient_color: plasma.math.Vec3
+    pub ambient_intensity: f32
+    pub lights: [PunctualLight3DInput; 4]
+    pub light_count: u32
 }
 
 /// Pure unpacked 3D instance record decoupled from the upstream ABI namespace.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub struct Instance3DInput {
     pub model: plasma.math.Mat4
     pub rgba: u32
     pub mesh_kind: u32
     pub material_flags: u32
     pub mesh_id: u32
+    pub material_id: u32
+}
+
+priv fn empty_light_3d_input() -> PunctualLight3DInput needs {} {
+    PunctualLight3DInput {
+        position: plasma.math.Vec3.zero(),
+        kind: plasma.rhi.drawlist.LIGHT_KIND_3D_DIRECTIONAL,
+        direction: plasma.math.Vec3.new(0.0f32, -1.0f32, 0.0f32),
+        range: 0.0f32,
+        color: plasma.math.Vec3.zero(),
+        intensity: 0.0f32,
+        inner_cone_cos: 0.0f32,
+        outer_cone_cos: 0.0f32,
+    }
+}
+
+priv fn decode_light_3d_input(raw: plasma.rhi.drawlist.PunctualLight3D) -> PunctualLight3DInput needs {} {
+    PunctualLight3DInput {
+        position: plasma.math.Vec3.new(raw.position_x, raw.position_y, raw.position_z),
+        kind: raw.kind,
+        direction: plasma.math.Vec3.new(raw.direction_x, raw.direction_y, raw.direction_z),
+        range: raw.range,
+        color: plasma.math.Vec3.new(raw.color_r, raw.color_g, raw.color_b),
+        intensity: raw.intensity,
+        inner_cone_cos: raw.inner_cone_cos,
+        outer_cone_cos: raw.outer_cone_cos,
+    }
 }
 
 /// Extracts `Frame2DInput` from the 2D draw-list header and scene uniforms.
@@ -166,6 +210,17 @@ pub fn frame_3d_input(
         1.0f32
     }
     let (cr, cg, cb, _ca): (f32, f32, f32, f32) = plasma.rhi.unpack_rgba_f32(header.clear_rgba)
+    let lights: [PunctualLight3DInput; 4] = [
+        empty_light_3d_input(),
+        empty_light_3d_input(),
+        empty_light_3d_input(),
+        empty_light_3d_input(),
+    ]
+    for i in 0..4u64 {
+        lights[i] = decode_light_3d_input(uniforms.lights[i])
+    }
+    let raw_count: u32 = uniforms.light_count
+    let light_count: u32 = if raw_count > 4u32 { 4u32 } else { raw_count }
     Frame3DInput {
         view_proj: vp,
         camera_pos: plasma.math.Vec3.new(
@@ -185,6 +240,14 @@ pub fn frame_3d_input(
         depth_fog: (header.flags & RENDER_FLAG_3D_DEPTH_FOG) != 0u32,
         specular: (header.flags & RENDER_FLAG_3D_SPECULAR) != 0u32,
         backface_cull: (header.flags & RENDER_FLAG_3D_BACKFACE_CULL) != 0u32,
+        ambient_color: plasma.math.Vec3.new(
+            uniforms.ambient_r,
+            uniforms.ambient_g,
+            uniforms.ambient_b,
+        ),
+        ambient_intensity: uniforms.ambient_intensity,
+        lights,
+        light_count,
     }
 }
 
@@ -196,6 +259,7 @@ pub fn instance_3d_input(inst: plasma.rhi.drawlist.Instance3D) -> Instance3DInpu
         mesh_kind: inst.mesh_kind,
         material_flags: inst.material_flags,
         mesh_id: inst.mesh_id,
+        material_id: inst.material_id,
     }
 }
 
@@ -298,7 +362,47 @@ pub fn rasterize_3d_with_meshes(
     for i in 0..instances.len() {
         unpacked.push(instance_3d_input(instances[i]))
     }
-    rasterize_3d_frame_with_meshes(mut fb, frame, unpacked.view_of(), mesh_descs, vertices, indices)
+    let empty_materials: Vec<plasma.rhi.drawlist.PbrMaterial3D> = Vec.new()
+    let empty_textures: plasma.rhi.texture.TextureRegistry = plasma.rhi.texture.TextureRegistry.new()
+    rasterize_3d_frame_with_scene(
+        mut fb,
+        frame,
+        unpacked.view_of(),
+        mesh_descs,
+        vertices,
+        indices,
+        empty_materials.view_of(),
+        empty_textures,
+    )
+}
+
+/// Rasterizes a 3D draw list with PBR materials and registered textures.
+pub fn rasterize_3d_with_scene(
+    mut fb: Framebuffer,
+    header: plasma.rhi.drawlist.DrawList3DHeader,
+    uniforms: plasma.rhi.drawlist.SceneUniforms3D,
+    instances: [plasma.rhi.drawlist.Instance3D],
+    mesh_descs: [plasma.rhi.drawlist.MeshDesc3D],
+    vertices: [plasma.rhi.drawlist.Vertex3D],
+    indices: [u32],
+    materials: [plasma.rhi.drawlist.PbrMaterial3D],
+    textures: plasma.rhi.texture.TextureRegistry,
+) needs {} {
+    let frame: Frame3DInput = frame_3d_input(header, uniforms)
+    let unpacked: Vec<Instance3DInput> = Vec.with_capacity(instances.len())
+    for i in 0..instances.len() {
+        unpacked.push(instance_3d_input(instances[i]))
+    }
+    rasterize_3d_frame_with_scene(
+        mut fb,
+        frame,
+        unpacked.view_of(),
+        mesh_descs,
+        vertices,
+        indices,
+        materials,
+        textures,
+    )
 }
 
 
@@ -382,6 +486,10 @@ priv fn frame_3d_without_exposure(frame: Frame3DInput) -> Frame3DInput needs {} 
         depth_fog: frame.depth_fog,
         specular: frame.specular,
         backface_cull: frame.backface_cull,
+        ambient_color: frame.ambient_color,
+        ambient_intensity: frame.ambient_intensity,
+        lights: frame.lights,
+        light_count: frame.light_count,
     }
 }
 

@@ -642,6 +642,34 @@ priv fn sync_draw_list_buffer(mut host: WasmPaddle3DHost) needs { WasmAlloc, std
     u_f32.write_at(29u64, u.viewport_h)
     u_f32.write_at(30u64, u.time_sec)
     u_u32.write_at(31u64, u.instance_count)
+    u_f32.write_at(32u64, u.ambient_r)
+    u_f32.write_at(33u64, u.ambient_g)
+    u_f32.write_at(34u64, u.ambient_b)
+    u_f32.write_at(35u64, u.ambient_intensity)
+    for li in 0..4u64 {
+        let light: plasma.rhi.drawlist.PunctualLight3D = u.lights[li]
+        let base_w: u64 = 36u64 + li * 16u64
+        u_f32.write_at(base_w, light.position_x)
+        u_f32.write_at(base_w + 1u64, light.position_y)
+        u_f32.write_at(base_w + 2u64, light.position_z)
+        u_f32.write_at(base_w + 3u64, light.kind)
+        u_f32.write_at(base_w + 4u64, light.direction_x)
+        u_f32.write_at(base_w + 5u64, light.direction_y)
+        u_f32.write_at(base_w + 6u64, light.direction_z)
+        u_f32.write_at(base_w + 7u64, light.range)
+        u_f32.write_at(base_w + 8u64, light.color_r)
+        u_f32.write_at(base_w + 9u64, light.color_g)
+        u_f32.write_at(base_w + 10u64, light.color_b)
+        u_f32.write_at(base_w + 11u64, light.intensity)
+        u_f32.write_at(base_w + 12u64, light.inner_cone_cos)
+        u_f32.write_at(base_w + 13u64, light.outer_cone_cos)
+        u_f32.write_at(base_w + 14u64, light.pad0)
+        u_f32.write_at(base_w + 15u64, light.pad1)
+    }
+    u_u32.write_at(100u64, u.light_count)
+    u_u32.write_at(101u64, u.pbr_flags)
+    u_u32.write_at(102u64, u.pad0)
+    u_u32.write_at(103u64, u.pad1)
 
     let inst_base: u64 = base_addr + header.instance_offset_bytes.to_u64()
     let inst_stride: u64 = header.instance_stride_bytes.to_u64()
@@ -657,6 +685,10 @@ priv fn sync_draw_list_buffer(mut host: WasmPaddle3DHost) needs { WasmAlloc, std
         row_u32.write_at(17u64, instances[i].mesh_kind)
         row_u32.write_at(18u64, instances[i].material_flags)
         row_u32.write_at(19u64, instances[i].mesh_id)
+        row_u32.write_at(20u64, instances[i].material_id)
+        row_u32.write_at(21u64, instances[i].pad0)
+        row_u32.write_at(22u64, instances[i].pad1)
+        row_u32.write_at(23u64, instances[i].pad2)
     }
 
     let sections: [plasma.rhi.drawlist.DrawListSectionDesc] = host.session.draw_list.sections_view()

@@ -1,3 +1,4 @@
+import * as path from "node:path"
 import {
   Cause,
   Console,
@@ -23,6 +24,7 @@ const WEB_TARGET_NAMES = [
   "custom-shader",
   "pong",
   "tetris-web",
+  "pbr",
 ] as const
 
 const NATIVE_TARGET_NAMES = ["tetris-tui"] as const
@@ -31,12 +33,19 @@ type WebTargetName = (typeof WEB_TARGET_NAMES)[number]
 type NativeTargetName = (typeof NATIVE_TARGET_NAMES)[number]
 type TargetName = WebTargetName | NativeTargetName
 
-type WebTarget = {
-  readonly kind: "web"
-  readonly name: WebTargetName
-  readonly packageDir: string
-  readonly wasmOutput: string
-}
+type WebTarget =
+  | {
+      readonly kind: "web"
+      readonly name: WebTargetName
+      readonly packageDir: string
+      readonly wasmOutput: string
+    }
+  | {
+      readonly kind: "canonical"
+      readonly name: WebTargetName
+      readonly packageDir: string
+      readonly outDir: string
+    }
 
 type NativeTarget = {
   readonly kind: "native"
@@ -93,6 +102,12 @@ const TARGETS = {
     kind: "native",
     name: "tetris-tui",
     packageDir: "engine/examples/tetris_tui",
+  },
+  pbr: {
+    kind: "canonical",
+    name: "pbr",
+    packageDir: "engine/examples/pbr_showcase",
+    outDir: "engine/examples/pbr_showcase/web",
   },
 } satisfies Record<TargetName, TargetSpec>
 
@@ -161,6 +176,7 @@ const resolveDevPlan = (
   for (const spec of specs) {
     switch (spec.kind) {
       case "web":
+      case "canonical":
         webTargets.push(spec)
         break
       case "native":
@@ -187,15 +203,19 @@ const resolveDevPlan = (
   return Effect.succeed({ kind: "web", targets: webTargets })
 }
 
+const REPO_ROOT = path.resolve(import.meta.dir, "..")
+
 const runExternal = (params: {
   readonly command: string
   readonly args: ReadonlyArray<string>
+  readonly cwd?: string
   readonly env?: Record<string, string | undefined>
 }) =>
   Effect.gen(function* () {
     const code = yield* Effect.tryPromise({
       try: async () => {
         const proc = Bun.spawn([params.command, ...params.args], {
+          cwd: params.cwd ?? process.cwd(),
           stdin: "inherit",
           stdout: "inherit",
           stderr: "inherit",
@@ -242,6 +262,22 @@ const buildTarget = (target: TargetSpec) =>
             target.wasmOutput,
           ],
           env: { NIX_HARDENING_ENABLE: "" },
+        })
+        return
+      case "canonical":
+        yield* runExternal({
+          command: "bun",
+          args: [
+            path.join(REPO_ROOT, "apps/cli/src/bin.ts"),
+            "build",
+            "--target",
+            "web",
+            "--release",
+            "-o",
+            path.join(REPO_ROOT, target.outDir),
+          ],
+          cwd: path.join(REPO_ROOT, target.packageDir),
+          env: { ...process.env, NIX_HARDENING_ENABLE: "" },
         })
         return
       case "native":
